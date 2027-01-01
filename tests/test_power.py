@@ -2222,6 +2222,32 @@ class TestSimulateMDE:
         assert result.power_at_mde > 0
         assert len(result.search_path) > 0
 
+    def test_power_never_reaches_target(self):
+        """Without an upper bound, mde is the largest tested effect, with its own power."""
+
+        def no_effect(n_units=40, seed=0, **_):
+            rng = np.random.default_rng(seed)
+            unit, post = np.repeat(np.arange(n_units), 2), np.tile([0, 1], n_units)
+            return pd.DataFrame(
+                {"y": rng.normal(size=2 * n_units), "treated": unit % 2, "post": post}
+            )
+
+        with pytest.warns(UserWarning, match=r"power at effect=512\.0 still below 0\.8"):
+            result = simulate_mde(
+                DifferenceInDifferences(),
+                data_generator=no_effect,
+                estimator_kwargs={"outcome": "y", "treatment": "treated", "post": "post"},
+                n_simulations=10,
+                n_units=40,
+                seed=1,
+                progress=False,
+            )
+
+        assert result.search_path[-1] == {"effect_size": result.mde, "power": result.power_at_mde}
+        assert result.mde == 512.0
+        assert [s["effect_size"] for s in result.search_path] == [0.0] + [2.0**i for i in range(10)]
+        assert result.n_steps == 11
+
     def test_unbracketed_effect_range_warns(self):
         """Tiny effect_range that cannot bracket target power warns."""
         with pytest.warns(UserWarning, match="not bracketed"):

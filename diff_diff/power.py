@@ -2834,7 +2834,8 @@ class SimulationMDEResults(Diagnostic):
     Attributes
     ----------
     mde : float
-        Minimum detectable effect (smallest effect achieving target power).
+        Minimum detectable effect (smallest effect achieving target power). If
+        no tested effect achieves it, the largest one tested, with a warning.
     power_at_mde : float
         Power achieved at the MDE.
     target_power : float
@@ -3214,16 +3215,18 @@ def simulate_mde(
             )
 
         hi = sigma
-        for _ in range(10):
+        for attempt in range(10):
             if _power_at(hi) >= power:
                 break
-            hi *= 2
+            if attempt < 9:
+                hi *= 2
         else:
             warnings.warn(
                 f"Could not bracket MDE (power at effect={hi} still below "
-                f"{power}). Returning best upper bound.",
+                f"{power}). Returning the largest effect tested.",
                 UserWarning,
             )
+            max_steps = 0
 
     # --- Bisect ---
     best_effect = hi
