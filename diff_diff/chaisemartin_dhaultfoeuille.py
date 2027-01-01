@@ -39,8 +39,11 @@ References
   cohort-recentered plug-in variance formula implemented here.
 """
 
+import re
 import warnings
 from dataclasses import dataclass, field
+from functools import cache, partial
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
@@ -50,6 +53,7 @@ from scipy import sparse, stats
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._working_names import _unused_name, _unused_names
+from diff_diff.bootstrap_utils import generate_bootstrap_weights_batch
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
     _DELTA_CANCEL_RTOL,
     _DELTA_CANCEL_WARNING,
@@ -484,9 +488,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     - Inference with few groups: the SE of each effect is corrected for
       cohort means estimated from few groups, and p-values and intervals
       use the t distribution with the effect's Satterthwaite degrees of
-      freedom (very wide with one or two). When groups that are the only
-      one of their cohort carry more than 20% of the variance of an effect,
-      its SE and inference are NaN, with a warning and the reason in
+      freedom (very wide with one or two). An effect that includes the only
+      group of a cohort gets its SE from leaving out one group at a time.
+      When nothing is left to estimate without one of them, its SE and
+      inference are NaN, with a warning and the reason in
       ``results.inference_notes``; the estimate is kept
     - Normalized estimator ``DID^n_l``, cost-benefit aggregate ``delta``,
       and simultaneous confidence bands (Bonferroni)
@@ -1171,9 +1176,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             On every route, bootstrap included, the variance of each effect
             is corrected for the cohort means estimated from few PSUs, and
             p-values and intervals use the t distribution with the
-            Satterthwaite degrees of freedom of that effect. When more than
-            20% of its variance comes from cohorts that lie in a single PSU,
-            its standard error and inference are NaN, with a warning.
+            Satterthwaite degrees of freedom of that effect. An effect that
+            includes a cohort in a single PSU gets its standard error from
+            leaving out one PSU at a time. If PSUs change within groups, its
+            standard error and inference are instead NaN, with a warning, when
+            such cohorts carry more than 20% of its variance.
             **Strata and PSU may vary across cells of a group** but
             must be constant within each ``(g, t)`` cell (trivially
             true in one-obs-per-cell panels; enforced otherwise with
@@ -1863,6 +1870,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         covariate_diagnostics: Optional[Dict[str, Any]] = None
         n_groups_dropped_failed_strata = 0
         _switch_metadata_computed = False
+        _first_stages: Dict[float, _FirstStage] = {}
+        # The groups and periods below, in the arrays of the first stage.
+        _keep_g, _keep_t = (np.ones(n, dtype=bool) for n in D_mat.shape)
+        _n_first_stage = N_mat
 
         if controls is not None:
             # Pivot covariates to (n_groups, n_periods, n_covariates)
@@ -1880,21 +1891,23 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             )
             _switch_metadata_computed = True
 
-            Y_mat_residualized, covariate_diagnostics, _failed_baselines = (
-                _compute_covariate_residualization(
-                    Y_mat=Y_mat,
-                    X_cell=X_cell,
-                    N_mat=N_mat,
-                    baselines=baselines,
-                    first_switch_idx=first_switch_idx_arr,
-                    switch_direction=switch_direction_arr,
-                    T_g=T_g_arr,
-                    L_max=L_max,
-                    names=controls,
-                    set_ids=set_ids_arr,
-                    trends_linear=_is_trends_linear,
-                    rank_deficient_action=self.rank_deficient_action,
-                )
+            _residualize = partial(
+                _compute_covariate_residualization,
+                Y_mat=Y_mat,
+                X_cell=X_cell,
+                baselines=baselines,
+                first_switch_idx=first_switch_idx_arr,
+                switch_direction=switch_direction_arr,
+                T_g=T_g_arr,
+                L_max=L_max,
+                names=controls,
+                set_ids=set_ids_arr,
+                trends_linear=_is_trends_linear,
+            )
+            Y_mat_residualized, covariate_diagnostics, _failed_baselines = _residualize(
+                N_mat=N_mat,
+                rank_deficient_action=self.rank_deficient_action,
+                first_stages=_first_stages,
             )
             if _failed_baselines:
                 # Covariate adjustment is impossible for these groups, so
@@ -1922,6 +1935,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 n_obs_post = int(cell[cn["n_gt"]].sum())
                 y_pivot = y_pivot.loc[all_groups, all_periods]
                 kept = np.ix_(keep_g, keep_t)
+                _keep_g, _keep_t = keep_g, keep_t
                 D_mat, Y_mat, N_mat = D_mat[kept], Y_mat[kept], N_mat[kept]
                 Y_mat_residualized = Y_mat_residualized[kept]
                 baselines = baselines[keep_g]
@@ -2001,7 +2015,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 "ChaisemartinDHaultfoeuille with covariates: the standard errors "
                 "(analytical and bootstrap) treat the estimated covariate "
                 "coefficients of the residualization step as known and omit "
-                "their estimation uncertainty, so the covariate-adjusted "
+                "their estimation uncertainty, except for effects that include the only "
+                "group of a cohort (unless survey PSUs change within groups), so the "
+                "covariate-adjusted "
                 "confidence intervals can be too narrow (95% intervals covered "
                 "0.68-0.71 in a simulation with covariates that shift after "
                 "adoption). See the Methodology Registry, "
@@ -2450,6 +2466,68 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             eligible_mask_var,
             bootstrap=self.n_bootstrap > 0,
         )
+        _y_did_m = (
+            Y_mat_raw
+            if controls is not None
+            else (y_pivot.to_numpy() if _is_trends_linear else Y_mat)
+        )
+        if _survey_effects.nested:
+            _unit = np.maximum(_survey_effects.unit[:, 0], 0)
+            _n_units = len(_survey_effects.form.diagonal)
+
+            def _first_stage_without(d_val: float, j: Optional[int] = None) -> Any:
+                """The covariate regression of a baseline, of the whole sample or
+                fitted again without a unit: None when it then fails."""
+                stages = _first_stages
+                if j is not None:
+                    counts, stages = _n_first_stage.copy(), {}
+                    counts[np.flatnonzero(_keep_g)[_unit == j]] = 0
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        _residualize(
+                            N_mat=counts,
+                            rank_deficient_action="silent",
+                            first_stages=stages,
+                            only_baseline=d_val,
+                        )
+                if d_val not in stages:
+                    return None
+                stage = stages[d_val]
+                return stage._replace(
+                    g=np.cumsum(_keep_g)[stage.g] - 1,
+                    t=np.cumsum(_keep_t)[stage.t] - 1,
+                    members=np.cumsum(_keep_g)[stage.members] - 1,
+                    x=np.nan_to_num(stage.x[:, _keep_t]),
+                )
+
+            _slopes = {
+                d_val: cache(
+                    partial(_Slopes, partial(_first_stage_without, d_val), _unit, _n_units)
+                )
+                for d_val in _first_stages
+            }
+            _survey_effects.deletion = _UnitDeletion(
+                _unit,
+                _survey_effects.form,
+                outcomes=Y_mat,
+                raw=_y_did_m,
+                treatment=D_mat,
+                baselines=baselines,
+                differenced=_is_trends_linear,
+                slopes=_slopes,
+            )
+            if self.n_bootstrap > 0:
+
+                @cache
+                def _draws() -> np.ndarray:
+                    return generate_bootstrap_weights_batch(
+                        n_bootstrap=self.n_bootstrap,
+                        n_units=_n_units,
+                        weight_type=self.bootstrap_weights,
+                        rng=np.random.default_rng(self.seed),
+                    )
+
+                _survey_effects.draws = _draws
         # DID_M and its joiner and leaver parts ignore the state sets.
         _cohorts_did_m = _cohorts.without_sets()
 
@@ -2529,7 +2607,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             _summed = _SummedCoefficients(_survey_effects, _cohorts)
             _horizon_cohorts: Dict[int, _VarianceCohorts] = {}
 
-            def _take_coef(l_h: int, coef: Tuple[np.ndarray, np.ndarray]) -> None:
+            def _take_coef(l_h: int, coef: _Coefficients) -> None:
                 if _is_trends_linear and all(
                     (_masks[k] == _masks[l_h]).all() for k in range(1, l_h)
                 ):
@@ -2579,7 +2657,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
                         def _take_component(
                             k: int,
-                            coef: Tuple[np.ndarray, np.ndarray],
+                            coef: _Coefficients,
                             last: int = l_h,
                             summed: _SummedCoefficients = _summed_l,
                             parts: Dict[int, _VarianceCohorts] = _part_cohorts,
@@ -2619,6 +2697,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             _replicate_n_valid_list,
                         )
                     )
+                    _cumulated_cancels[l_h] &= _cumulated_name(l_h) not in _survey_effects.deleted
                     _cumulated_parts[l_h] = {
                         k: {
                             "effect": float(_scores_l[k][0].sum() / _n_l),
@@ -2814,7 +2893,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             if multi_horizon_placebos is not None:
                 _placebo_cohorts: Dict[int, _VarianceCohorts] = {}
 
-                def _take_placebo_coef(lag: int, coef: Tuple[np.ndarray, np.ndarray]) -> None:
+                def _take_placebo_coef(lag: int, coef: _Coefficients) -> None:
                     _placebo_cohorts[lag] = _survey_effects.cohorts(
                         -lag, coef, _cohorts, _is_trends_linear
                     )
@@ -2987,6 +3066,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     warnings.warn(_a7_msg + ".", UserWarning, stacklevel=2)
 
                 if not _is_trends_linear:
+                    # Every positive weight is N_l over the same total.
+                    _survey_effects.combine(
+                        "delta",
+                        [l_w for l_w, w in cost_benefit_result["weights"].items() if w > 0],
+                    )
                     _cb_se, _cb_n_valid = _cost_benefit_delta_se(
                         delta=float(cost_benefit_result["delta"]),
                         weights=cost_benefit_result.get("weights", {}),
@@ -2999,14 +3083,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         eligible_groups=eligible_groups_var,
                         # Bootstrap fits report the bootstrap's delta and
                         # warn from there; one warning per fit.
-                        warn_on_cancel=self.n_bootstrap == 0,
+                        warn_on_cancel=self.n_bootstrap == 0
+                        and "delta" not in _survey_effects.deleted,
                     )
                     cost_benefit_se_analytical = _cb_se
-                    # Every positive weight is N_l over the same total.
-                    _survey_effects.combine(
-                        "delta",
-                        [l_w for l_w, w in cost_benefit_result["weights"].items() if w > 0],
-                    )
                     if _cb_n_valid is not None:
                         _replicate_n_valid_list.append(_cb_n_valid)
                     if (
@@ -3043,11 +3123,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             D_mat=D_mat,
             # Phase 1 IF uses per-period structure: use raw outcomes
             # when controls or trends_linear transform Y_mat.
-            Y_mat=(
-                Y_mat_raw
-                if controls is not None
-                else (y_pivot.to_numpy() if _is_trends_linear else Y_mat)
-            ),
+            Y_mat=_y_did_m,
             N_mat=N_mat_orig,
             n_10_t_arr=n_10_t_arr,
             n_00_t_arr=n_00_t_arr,
@@ -3474,39 +3550,59 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         _eligible_group_ids, dtype=object
                     ).to_numpy()
 
-            br = self._compute_dcdh_bootstrap(
-                n_groups_for_overall=n_groups_for_overall_var,
-                u_centered_overall=U_centered_overall,
-                divisor_overall=N_S,
-                original_overall=overall_att,
-                joiners_inputs=joiners_inputs,
-                leavers_inputs=leavers_inputs,
-                placebo_inputs=placebo_inputs,
-                multi_horizon_inputs=mh_boot_inputs,
-                cumulated_inputs=_cumulated_boot_inputs,
-                path_cumulated_scores=_path_cumulated_scores,
-                placebo_horizon_inputs=pl_boot_inputs,
-                path_bootstrap_inputs=_path_boot_inputs if path_effects else None,
-                path_placebo_bootstrap_inputs=(
-                    _path_placebo_boot_inputs if path_placebos else None
-                ),
-                group_id_to_psu_code=group_id_to_psu_code_bootstrap,
-                eligible_group_ids=eligible_group_ids_bootstrap,
-                lone=_survey_effects.lone,
-                u_per_period_overall=U_centered_pp_overall,
-                psu_codes_per_cell=psu_codes_per_cell_bootstrap,
-                cost_benefit_inputs=(
-                    (
-                        dict(cost_benefit_result.get("weights", {})),
-                        float(cost_benefit_result["delta"]),
-                    )
-                    if cost_benefit_result is not None
-                    and not _is_trends_linear
-                    and L_max is not None
-                    and L_max >= 2
-                    else None
-                ),
-            )
+            # Effects with scores of their own get their standard error, or the reason
+            # for none, from these, so what the bootstrap says about it is void.
+            _contexts: Dict[Any, str] = {"DID_M": "overall DID_M"}
+            _contexts.update({"DID_+": "joiners DID_+", "DID_-": "leavers DID_-"})
+            for path in (None, *(path_effects or {})):
+                by, at = ("", "") if path is None else ("by_path ", f"path={path} ")
+                for lag in range(1, (L_max or 0) + 1):
+                    kinds = {lag: "", -lag: "placebo ", _cumulated_name(lag): "cumulated "}
+                    for part, kind in kinds.items():
+                        name = part if path is None else (path, part)
+                        _contexts[name] = f"{by}{kind}{at}l={lag}"
+            with warnings.catch_warnings():
+                for name in _contexts.keys() & _survey_effects.deleted.keys():
+                    where = re.escape(f" in dCDH {_contexts[name]} bootstrap.")
+                    warnings.filterwarnings("ignore", "Bootstrap SE is .*" + where)
+                br = self._compute_dcdh_bootstrap(
+                    n_groups_for_overall=n_groups_for_overall_var,
+                    u_centered_overall=U_centered_overall,
+                    divisor_overall=N_S,
+                    original_overall=overall_att,
+                    joiners_inputs=joiners_inputs,
+                    leavers_inputs=leavers_inputs,
+                    placebo_inputs=placebo_inputs,
+                    multi_horizon_inputs=mh_boot_inputs,
+                    cumulated_inputs=_cumulated_boot_inputs,
+                    path_cumulated_scores=_path_cumulated_scores,
+                    placebo_horizon_inputs=pl_boot_inputs,
+                    path_bootstrap_inputs=_path_boot_inputs if path_effects else None,
+                    path_placebo_bootstrap_inputs=(
+                        _path_placebo_boot_inputs if path_placebos else None
+                    ),
+                    group_id_to_psu_code=group_id_to_psu_code_bootstrap,
+                    eligible_group_ids=eligible_group_ids_bootstrap,
+                    lone=_survey_effects.lone,
+                    u_per_period_overall=U_centered_pp_overall,
+                    psu_codes_per_cell=psu_codes_per_cell_bootstrap,
+                    cost_benefit_inputs=(
+                        (
+                            # Without weights no draws of delta: it has scores of its own.
+                            (
+                                {}
+                                if "delta" in _survey_effects.deleted
+                                else dict(cost_benefit_result.get("weights", {}))
+                            ),
+                            float(cost_benefit_result["delta"]),
+                        )
+                        if cost_benefit_result is not None
+                        and not _is_trends_linear
+                        and L_max is not None
+                        and L_max >= 2
+                        else None
+                    ),
+                )
             bootstrap_results = br
             _cumulated_se = br.cumulated_ses or {}
             _path_cumulated_se = br.path_cumulated_ses or {}
@@ -4092,16 +4188,21 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         for _l_r, _row in (normalized_effects_out or {}).items():
             if not np.isfinite(_row["denominator"]):
                 continue
-            _infer(_row, _l_r)
+            _infer(_row, _survey_effects.normalized(_l_r))
 
         def _infer_cumulated(
             row: Dict[str, Any], horizon: int, rows: Any, path: Any = None
         ) -> None:
             # A component without a standard error leaves none here either;
-            # the warning then names that component.
+            # the warning then names that component. Not when units are left out: each
+            # deletion then has all components, over the switchers of ``horizon`` that
+            # are left, and the single horizons can have others.
             restricted = {} if path is not None else _cumulated_parts[horizon]
             names: List[Any] = [_cumulated_name(horizon)]
-            if not _finite_ses({**rows, **restricted}, horizon):
+            own = names[0] if path is None else (path, names[0])
+            if own not in _survey_effects.deleted and not _finite_ses(
+                {**rows, **restricted}, horizon
+            ):
                 row["se"] = np.nan
                 names = [
                     _part_name(k, horizon) if k in restricted else k for k in range(1, horizon + 1)
@@ -4185,41 +4286,43 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         }
 
         _built_from_them = "" if L_max is None else f" {_WITHHELD_PARTS_RULE}"
+        _in_set = ""
+        if _cohorts.pooled is not None:
+            _in_set = ", in the same state set; DID_M, DID_+ and DID_- ignore the state sets"
         if _survey_effects.withheld:
-            _by_psu = _survey_effects.survey
             warnings.warn(
                 f"No standard error for {', '.join(_survey_effects.withheld)}. In "
                 f"parentheses is the part of the variance, with equally variable groups and "
-                f"without the covariance between the parts, that comes from "
-                + (
-                    "cohorts that lie in a single survey PSU (or whose observations "
-                    "share their replicate factors; a group is a PSU of its own "
-                    "when the design names none). "
-                    if _by_psu
-                    else "groups that are the only one of their cohort to contribute to the effect. "
-                )
-                + "A cohort is the groups with the same first-period treatment and the "
-                "same date and direction of the first change"
-                + ("" if _cohorts.pooled is None else ", in the same state set")
-                + (
-                    " (DID_M, DID_+ and DID_- ignore the state sets)"
-                    if _cohorts.pooled is not None
-                    and any(
-                        name.startswith(("DID_M", "DID_+", "DID_-"))
-                        for name in _survey_effects.withheld
-                    )
-                    else ""
-                )
-                + f"; groups that never change form cohorts too. The standard error is "
-                f"built from the differences between the "
-                f"{'PSUs of a cohort' if _by_psu else 'groups of a cohort'}, so the data do not show "
-                f"how much this part varies. Above {_MAX_OMITTED_SHARE:.0%} the standard "
-                f"error could be far too small: it, the t-statistic, the p-value and the "
-                f"confidence interval are NaN.{_built_from_them} The estimates are "
-                f"unaffected. What helps: more "
-                f"{'PSUs per cohort' if _by_psu else 'groups per cohort'}, coarser adoption dates, "
-                f"or more comparison groups. See the Methodology Registry, "
+                f"without the covariance between the parts, that comes from cohorts that lie "
+                f"in a single survey PSU (or whose observations share their replicate "
+                f"factors). A cohort is the groups with the same first-period treatment and "
+                f"the same date and direction of the first change"
+                f"{_in_set}; groups that never change form cohorts too. In this design PSUs change "
+                f"within groups, so the standard error is built from the differences between "
+                f"the PSUs of a cohort, and the data do not show how much this part varies. "
+                f"Above {_MAX_OMITTED_SHARE:.0%} the standard error could be far too small: "
+                f"it, the t-statistic, the p-value and the confidence interval are NaN."
+                f"{_built_from_them} The estimates are unaffected. When each group stays in "
+                f"one PSU, these effects get a standard error from leaving out one PSU at a "
+                f"time. What else helps: more PSUs per cohort, coarser adoption dates, or more "
+                f"comparison groups. See the Methodology Registry, "
                 f"ChaisemartinDHaultfoeuille section.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        if _survey_effects.irreplaceable:
+            _unit_name = "survey PSU" if _survey_effects.survey else "group"
+            warnings.warn(
+                f"No standard error for {', '.join(_survey_effects.irreplaceable)}. A "
+                f"{_unit_name} is the only one of its cohort there (same first-period "
+                f"treatment, same date and direction of the first change{_in_set}), so the standard "
+                f"error compares the estimate with those without one {_unit_name} at a time. "
+                f"Without one of them nothing or too little is left to estimate: the data do "
+                f"not show how much the estimate depends on it. Standard error, t-statistic, p-value and "
+                f"confidence interval are NaN.{_built_from_them} The estimates are "
+                f"unaffected. What helps: more switchers or more comparison groups. See the "
+                f"Methodology Registry, ChaisemartinDHaultfoeuille section.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4466,9 +4569,30 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 # =============================================================================
 
 
+class _Contrast(NamedTuple):
+    """The switchers of one cohort and their controls ``pool`` in the contrast
+    ``sign * (outcome period - reference period)`` of an effect."""
+
+    key: Tuple[Any, ...]
+    sign: float
+    outcome: int
+    reference: int
+    pool: np.ndarray
+    switchers: List[int]
+
+
+class _Coefficients(NamedTuple):
+    """The coefficients of an effect's raw score on the outcome cells and on the
+    reference cells of its contrasts, each as large as the panel, and these."""
+
+    at_outcome: np.ndarray
+    at_reference: np.ndarray
+    contrasts: List[_Contrast]
+
+
 # Per path and horizon: centered score, divisor, estimate, and None (there are no
 # cells, because the bootstrap of paths does not take a survey design).
-_TakeCoef = Callable[[int, Tuple[np.ndarray, np.ndarray]], None]
+_TakeCoef = Callable[[int, _Coefficients], None]
 _PathBootstrapInputs = Dict[Tuple[int, ...], Dict[int, Tuple[np.ndarray, int, float, None]]]
 
 
@@ -4938,6 +5062,8 @@ def _compute_covariate_residualization(
     set_ids: Optional[np.ndarray] = None,
     trends_linear: bool = False,
     rank_deficient_action: str = "warn",
+    first_stages: Optional[Dict[float, "_FirstStage"]] = None,
+    only_baseline: Optional[float] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any], set]:
     """Residualize outcomes by partialling out covariates per baseline treatment.
 
@@ -4977,6 +5103,10 @@ def _compute_covariate_residualization(
         State set per group under ``trends_nonparam``.
     trends_linear : bool
         Whether the effects allow for group-specific linear trends.
+    first_stages : dict, optional
+        When supplied, receives the regression of each baseline value.
+    only_baseline : float, optional
+        The baseline value to fit, instead of all.
 
     Returns
     -------
@@ -5021,7 +5151,7 @@ def _compute_covariate_residualization(
 
     set_codes = np.zeros(n_groups, dtype=int) if set_ids is None else pd.factorize(set_ids)[0]
 
-    for d_val in np.unique(baselines):
+    for d_val in np.unique(baselines) if only_baseline is None else [only_baseline]:
         members = np.flatnonzero(baselines == d_val)
         in_baseline = np.zeros(n_groups, dtype=bool)
         in_baseline[members] = True
@@ -5151,7 +5281,19 @@ def _compute_covariate_residualization(
                     UserWarning,
                     stacklevel=3,
                 )
-            theta_hat = np.where(np.isfinite(theta_hat), theta_hat, 0.0)
+        if first_stages is not None:
+            used = np.isfinite(theta_hat)
+            first_stages[float(d_val)] = _FirstStage(
+                obs_g,
+                obs_t,
+                fe_codes,
+                dX_net[:, used],
+                dY_net,
+                members,
+                X_fs[members][:, :, used],
+                n_covariates,
+            )
+        theta_hat = np.where(np.isfinite(theta_hat), theta_hat, 0.0)
 
         # Residualize Y at levels for all groups with this baseline, on cells
         # that are observed and have finite covariates.
@@ -6158,8 +6300,8 @@ def _variance_cohorts(
     return _VarianceCohorts(ids, pooled)
 
 
-# The inference of an effect is withheld when cohorts of one group (in survey
-# fits: that lie in one survey PSU) carry more than this share of its variance.
+# When survey PSUs change within groups, the inference of an effect is withheld
+# when cohorts that lie in one PSU carry more than this share of its variance.
 _MAX_OMITTED_SHARE = 0.2
 
 
@@ -6178,12 +6320,14 @@ class _VarianceForm(NamedTuple):
     units: the matrix ``diag(diagonal) + left @ right.T``. With replicate
     weights ``left`` and ``right`` are the same dense array and ``diagonal``
     is zero, else they are sparse. The matrix times ``scale ** 2`` is in the
-    units of the variance."""
+    units of the variance. ``centered``, if given, computes the variance without
+    the rounding error of the matrix when units of a stratum have equal totals."""
 
     diagonal: np.ndarray
     left: Any
     right: Any
     scale: float = 1.0
+    centered: Optional[Callable[[np.ndarray], float]] = None
 
     @property
     def weights(self) -> np.ndarray:
@@ -6191,6 +6335,13 @@ class _VarianceForm(NamedTuple):
         if isinstance(self.left, np.ndarray):
             return self.diagonal + (self.left * self.right).sum(axis=1)
         return self.diagonal + np.asarray(self.left.multiply(self.right).sum(axis=1)).ravel()
+
+    def standard_error(self, totals: np.ndarray) -> float:
+        if self.centered is not None:
+            return float(np.sqrt(self.centered(totals)))
+        variance = (self.diagonal * totals**2).sum()
+        variance += (totals @ self.left) @ (totals @ self.right)
+        return float(np.sqrt(max(variance, 0.0))) * self.scale
 
     @classmethod
     def identity(cls, n_units: int) -> "_VarianceForm":
@@ -6227,7 +6378,338 @@ class _VarianceForm(NamedTuple):
             all_alone = (n == 1).sum() / total**2 - alone / total
             left = sparse.hstack([left, np.column_stack([-alone / total, ones])], format="csr")
             right = sparse.hstack([right, np.column_stack([ones, all_alone])], format="csr")
-        return cls(diagonal, left, right)
+        # The same from the shared routine, with one row per PSU of the design.
+        psu = design.groupby(["h", "psu"]).ngroup().to_numpy()
+        row = np.unique(psu, return_index=True)[1]
+        of_psu = psu[rows[np.unique(codes, return_index=True)[1]]]
+        one_row_each = SimpleNamespace(
+            strata=None if resolved.strata is None else stratum[row],
+            psu=psu[row],
+            fpc=None if resolved.fpc is None else np.asarray(resolved.fpc)[row],
+            lonely_psu=resolved.lonely_psu,
+        )
+
+        def centered(totals: np.ndarray) -> float:
+            from diff_diff.survey import _compute_stratified_psu_meat
+
+            scores = np.zeros((len(row), 1))
+            scores[of_psu, 0] = totals
+            meat, computed, n_census = _compute_stratified_psu_meat(scores, one_row_each)
+            # Unknown, not zero, when ``lonely_psu`` removes every stratum.
+            return float(meat[0, 0]) if computed or n_census else np.nan
+
+        return cls(diagonal, left, right, centered=centered)
+
+
+class _FirstStage(NamedTuple):
+    """Regression of the covariate adjustment for one baseline treatment: the
+    groups and periods of its observations, their fixed effects, the first
+    differences of covariates and outcome net of these, the covariates of the
+    baseline's ``members`` as the effects use them (levels, or first differences
+    with linear trends), and how many covariates the user named (``x`` has those
+    with a coefficient)."""
+
+    g: np.ndarray
+    t: np.ndarray
+    fe: np.ndarray
+    dx: np.ndarray
+    dy: np.ndarray
+    members: np.ndarray
+    x: np.ndarray
+    n_named: int
+
+
+class _Slopes:
+    """The covariate slopes of a ``_FirstStage`` without one unit at a time, in
+    closed form. The covariates are scaled so that their cross product is the
+    identity. ``large`` flags the units with most of the variation of a covariate
+    (at most two per covariate). Subtracting their part would leave rounding
+    error, so ``refits`` holds the regression fitted again without each of them.
+    ``gone`` flags the units without which the slopes, and with them all effects
+    of the baseline, cannot be estimated."""
+
+    def __init__(
+        self, fit: Callable[..., Optional[_FirstStage]], unit: np.ndarray, n_units: int
+    ) -> None:
+        stage = fit()
+        assert stage is not None
+        self.g, self.t, self.fe, self.members = stage.g, stage.t, stage.fe, stage.members
+        self.q, upper = np.linalg.qr(stage.dx)
+        n_cells = stage.x.shape[0] * stage.x.shape[1]
+        x = np.linalg.solve(upper.T, stage.x.reshape(n_cells, len(upper)).T).T
+        self.x: np.ndarray = x.reshape(stage.x.shape)
+        self.residual = stage.dy - self.q @ (self.q.T @ stage.dy)
+        self.unit = unit[self.g]
+        # Without a unit, the means of its periods are those of the others.
+        n_fe = int(self.fe.max()) + 1
+        pair, cell = np.unique(self.unit * n_fe + self.fe, return_inverse=True)
+        others = (np.bincount(self.fe)[pair % n_fe] - np.bincount(cell)).astype(float)
+        weight = np.divide(1.0, others, out=np.zeros(len(pair)), where=others > 0)
+        total = np.zeros((len(pair), self.q.shape[1]))
+        np.add.at(total, cell, self.q)
+        self.moved = self.q + (total * weight[:, None])[cell]
+        # One matrix per unit in the regression; without any other unit the slopes stay.
+        self.present, self.row = np.unique(self.unit, return_inverse=True)
+        k = self.q.shape[1]
+        cross = np.zeros((len(self.present), k, k))
+        np.add.at(cross, self.row, self.moved[:, :, None] * self.q[:, None, :])
+        values, vectors = np.linalg.eigh(np.eye(k) - cross)
+        large = values.min(axis=1, initial=1.0) < 0.5
+        self.large = np.zeros(n_units, dtype=bool)
+        self.large[self.present] = large
+        inverse = np.where(large[:, None], 0.0, 1.0 / np.where(values < 0.5, 1.0, values))
+        self.inverse = (vectors * inverse[:, None, :]) @ vectors.transpose(0, 2, 1)
+        n_obs = len(self.g) - np.bincount(self.unit, minlength=n_units)
+        lost_fe = np.bincount(pair[others == 0] // n_fe, minlength=n_units)
+        self.gone = n_obs < n_fe - lost_fe + stage.n_named
+        again = {int(j): fit(int(j)) for j in np.flatnonzero(self.large & ~self.gone)}
+        self.gone[[j for j, refit in again.items() if refit is None]] = True
+        self.refits = {j: refit for j, refit in again.items() if refit is not None}
+
+
+class _Rows:
+    """Sparse rows of coefficients on the group-period cells, and the weight of
+    each row in the score of each unit."""
+
+    def __init__(self, n_units: int, shape: Tuple[int, int]) -> None:
+        self.n_units, self.shape, self.n = n_units, shape, 0
+        self.cells: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        self.weights: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+
+    def add(self, weight: np.ndarray, *cells: Tuple[np.ndarray, Any, Any]) -> None:
+        """A row with the sum of ``cells`` (groups, periods, coefficients)."""
+        units = np.flatnonzero(weight)
+        if len(units):
+            for g, t, value in cells:
+                g, t, value = np.broadcast_arrays(g, t, value)
+                self.cells.append((np.full(len(g), self.n), g * self.shape[1] + t, value))
+            self.weights.append((units, np.full(len(units), self.n), weight[units]))
+            self.n += 1
+
+    def matrices(self) -> Tuple[Any, Any]:
+        out = []
+        for parts, shape in (
+            (self.weights, (self.n_units, self.n)),
+            (self.cells, (self.n, self.shape[0] * self.shape[1])),
+        ):
+            i, j, value = (np.concatenate(x) for x in zip(*parts)) if parts else ([], [], [])
+            out.append(sparse.csr_matrix((value, (i, j)), shape=shape))
+        return out[0], out[1]
+
+
+@dataclass
+class _UnitDeletion:
+    """Scores of effects that include a group (survey fits: PSU) which is the only
+    one of its cohort: the estimate minus the estimate without the unit.
+
+    Nothing is centered on a cohort mean, so such a group counts too. Everything is
+    computed anew without the unit: control means, the switchers that still have
+    controls, doses and covariate slopes. All of it has a closed form: a deletion
+    changes a control mean by one group's distance from it. The scores are
+    ``own``, coefficients on the unit's own cells, plus ``L @ R``, few rows of
+    coefficients that the units share. ``outcomes`` are those of the effects and
+    ``raw`` those of DID_M, DID_+ and DID_-."""
+
+    unit: np.ndarray
+    form: _VarianceForm
+    outcomes: np.ndarray
+    raw: np.ndarray
+    treatment: np.ndarray
+    baselines: np.ndarray
+    differenced: bool
+    slopes: Dict[float, Callable[[], _Slopes]]
+
+    def dose(self, contrast: _Contrast, total: bool) -> np.ndarray:
+        """Treatment change of the switchers in the outcome period, in the direction
+        of the switch; or the size of its sum since the switch."""
+        g = np.array(contrast.switchers)
+        start = contrast.reference + 1 if total else contrast.outcome
+        change = self.treatment[g, start : contrast.outcome + 1] - self.baselines[g, None]
+        return np.asarray(np.abs(change.sum(axis=1)) if total else contrast.sign * change[:, 0])
+
+    def scores(
+        self,
+        effects: List[Tuple[List[_Contrast], Callable[[_Contrast], np.ndarray]]],
+        window: Sequence[_Contrast],
+        per_period: bool,
+    ) -> Optional[Tuple[np.ndarray, float]]:
+        """The score of each unit and the degrees of freedom of their variance;
+        None when the estimate does not exist without one of the units that the
+        variance counts (not those observed with certainty).
+
+        ``effects`` holds the contrasts to sum and the weight of their switchers in
+        the divisor. Switchers with the same key count only while they have controls
+        in all contrasts of that key and in those of ``window``. In DID_M
+        (``per_period``) they stay in the divisor without controls."""
+        unit, n_units = self.unit, len(self.form.diagonal)
+        y = np.nan_to_num(self.raw if per_period else self.outcomes)
+        own, total = np.zeros(y.shape), np.zeros(y.shape)
+        rows = _Rows(n_units, y.shape)
+        size, n_left = 0.0, np.zeros(n_units, dtype=int)
+        left, left_abs = np.zeros(n_units), np.zeros(n_units)
+        large = np.zeros(n_units, dtype=bool)
+        adjusted: Dict[float, _Slopes] = {}
+
+        def count(g: Any, weights: Any = None) -> np.ndarray:
+            return np.bincount(unit[g], weights, minlength=n_units)
+
+        for contrasts, weight in effects:
+            by_key: Dict[Any, List[_Contrast]] = {}
+            for contrast in contrasts:
+                by_key.setdefault(contrast.key, []).append(contrast)
+            for key, parts in by_key.items():
+                movers, weights = np.array(parts[0].switchers), weight(parts[0])
+                pools = [c.pool for c in (*parts, *(c for c in window if c.key == key))]
+                n_out, out = count(movers), [count(pool) for pool in pools]
+                alive = n_out < len(movers)
+                touched = n_out > 0
+                for pool, n in zip(pools, out):
+                    alive, touched = alive & (n < len(pool)), touched | (n > 0)
+                if self.slopes and not per_period:
+                    baseline = float(self.baselines[movers[0]])
+                    adjusted[baseline] = self.slopes[baseline]()
+                    gone = adjusted[baseline].gone
+                    alive, touched = alive & ~gone, touched | gone
+                n_left += alive
+                size += weights.sum()
+                for sums, w in ((left, weights), (left_abs, np.abs(weights))):
+                    # Added up from the others: a difference could lose small doses.
+                    w = np.concatenate([[0.0], count(movers, w), [0.0]])
+                    others = np.cumsum(w)[:-2] + np.cumsum(w[::-1])[::-1][2:]
+                    sums += (alive | per_period) * others
+                for c, n in zip(parts, out):
+                    if not len(c.pool):
+                        continue
+                    ratio = np.where(
+                        alive, (len(movers) - n_out) / np.maximum(len(c.pool) - n, 1), 0
+                    )
+                    for t, sign in ((c.outcome, c.sign), (c.reference, -c.sign)):
+                        own[movers, t] += sign * alive[unit[movers]]
+                        own[c.pool, t] -= sign * ratio[unit[c.pool]]
+                        total[movers, t] += sign
+                        total[c.pool, t] -= sign * len(movers) / len(c.pool)
+                    periods, signs = np.array([[c.outcome], [c.reference]]), np.array(
+                        [[1.0], [-1.0]]
+                    )
+                    for g, value in (
+                        (c.pool, touched * (ratio * len(c.pool) - len(movers)) / len(c.pool)),
+                        (movers, 1.0 * (touched & ~alive)),
+                    ):
+                        cells = np.broadcast_arrays(g, periods, signs)
+                        rows.add(c.sign * value, tuple(x.ravel() for x in cells))
+        exists = (n_left > 0) & (left > 1e-9 * left_abs)
+        counted = self.form.weights
+        if (~exists & (counted > 1e-12 * counted.max(initial=0.0))).any():
+            return None
+        # One row is shared by all units, the divisor's: every other row stays within
+        # a baseline. The degrees of freedom take it apart.
+        g, t = np.nonzero(total)
+        n_before, shared, by_size = rows.n, total.copy(), left / size - 1.0
+        rows.add(by_size, (g, t, total[g, t]))
+        share = np.divide(1.0, left, out=np.zeros(n_units), where=exists)
+        own *= share[unit, None]
+        rows.weights = [(j, row, value * share[j]) for j, row, value in rows.weights]
+        L, R = rows.matrices()
+
+        def apply(values: np.ndarray) -> np.ndarray:
+            return np.asarray(
+                count(slice(None), (own * values).sum(axis=1)) + L @ (R @ values.ravel())
+            )
+
+        scores = apply(y)
+        sizes = count(slice(None), np.abs(own * y).sum(axis=1)) + abs(L) @ (
+            abs(R) @ np.abs(y).ravel()
+        )
+        slope_part = np.zeros(y.shape)
+        for s in adjusted.values():
+            # The estimate without the unit uses other slopes; the outcomes ``y`` are
+            # net of the covariates at the slopes of the whole sample.
+            large |= s.large
+            load = np.zeros((n_units, s.x.shape[2]))
+            for k in range(load.shape[1]):
+                x = np.zeros(y.shape)
+                x[s.members] = s.x[:, :, k]
+                load[:, k] = apply(x)
+            reach = np.einsum("gt,gtk->k", total[s.members], s.x) / size - load
+            reach = (reach * (exists & ~s.gone)[:, None])[s.present]
+            step = (s.inverse @ reach[:, :, None])[:, :, 0]
+            change = (s.moved * step[s.row]).sum(axis=1)
+            scores -= np.bincount(s.unit, change * s.residual, minlength=n_units)
+            slope_part[s.g, s.t] -= change
+            slope_part[s.g, s.t - 1] += change
+            differences = ((s.t, 1.0), (s.t - 1, -1.0))
+            on_slopes = s.q.T @ sparse.csr_matrix(
+                (change, (np.arange(len(change)), s.unit)), shape=(len(change), n_units)
+            )
+            for level in range(int(s.fe.max()) + 1):
+                i = s.fe == level
+                weights = np.bincount(s.unit[i], change[i], minlength=n_units) / i.sum()
+                rows.add(weights, *((s.g[i], t[i], sign) for t, sign in differences))
+            for j, refit in s.refits.items():
+                # Weights of the remaining groups in the estimate without unit j, for
+                # the covariates and then for the outcomes of the regression.
+                without = total / size - np.asarray((L[[j]] @ R).todense()).reshape(y.shape)
+                without[unit == j] = 0.0
+                reach = np.einsum("gt,gtk->k", without[s.members], refit.x)
+                q, upper = np.linalg.qr(refit.dx)
+                i, change = s.unit != j, q @ np.linalg.solve(upper.T, reach)
+                largest = np.abs(change).max(initial=0.0)
+                if exists[j] and largest > 0:
+                    scores[j] += change @ s.residual[i]
+                    on_slopes[:, j] = -change @ s.q[i]
+                    weights = largest * (np.arange(n_units) == j)
+                    change = change / largest
+                    rows.add(weights, *((s.g[i], t[i], sign * change) for t, sign in differences))
+            inside = count(s.members) > 0
+            for k, q in enumerate(s.q.T):
+                by_divisor = (total[s.members] * s.x[:, :, k]).sum()
+                local = on_slopes[k] - load[:, k] + by_size * share * by_divisor
+                rows.add(local * inside, *((s.g, t, sign * q) for t, sign in differences))
+                for t, sign in differences:
+                    shared[s.g, t] -= sign * by_divisor * q
+        # A score below the rounding error of the outcomes is zero.
+        rounding = 16 * np.finfo(float).eps * sizes
+        scores[np.abs(scores) <= rounding] = 0.0
+        # So are all when their rounding errors could produce the variance.
+        if (self.form.standard_error(scores) / self.form.scale) ** 2 <= (
+            counted * rounding**2
+        ).sum():
+            scores[:] = 0.0
+        L, R = rows.matrices()
+        if by_size.any():
+            others = np.arange(rows.n) != n_before
+            L = sparse.hstack([L[:, others], L[:, [n_before]]], format="csr")
+            R = sparse.vstack([R[others], sparse.csr_matrix(shared.reshape(1, -1))], format="csr")
+        own += slope_part
+        if self.differenced and not per_period:
+            own = _differenced_to_level_coef(own)
+            i = np.arange(y.size)
+            before = i[i % y.shape[1] > 0]
+            ones = np.concatenate([np.ones(y.size), -np.ones(len(before))])
+            cells = (np.concatenate([i, before]), np.concatenate([i, before - 1]))
+            R = R @ sparse.csr_matrix((ones, cells), shape=(y.size, y.size))
+        # Shocks per group and period, and per unit and period if that differs.
+        D, owner = [own.ravel()], [np.repeat(unit, y.shape[1])]
+        if np.bincount(unit).max() > 1:
+            shock = (unit[:, None] * y.shape[1] + np.arange(y.shape[1])).ravel()
+            shape = (y.size, n_units * y.shape[1])
+            R = sparse.hstack(
+                [R, R @ sparse.csr_matrix((np.ones(y.size), (np.arange(y.size), shock)), shape)]
+            )
+            D.append(np.bincount(shock, D[0], minlength=shape[1]))
+            owner.append(np.repeat(np.arange(n_units), y.shape[1]))
+        # The degrees of freedom do not depend on the scale, their fourth powers do.
+        scale = max(np.abs(D[0]).max(), abs(L).max() if L.nnz else 0.0) or 1.0
+        df = _low_rank_df(
+            np.concatenate(D) / scale,
+            np.concatenate(owner),
+            -L / scale,
+            R.tocsr(),
+            large,
+            self.form,
+            shared=bool(by_size.any()),
+        )
+        return scores, df if scores.any() or np.isposinf(df) else np.nan
 
 
 class _SurveyEffects:
@@ -6248,6 +6730,11 @@ class _SurveyEffects:
     say little when they cancel between the cohorts of a PSU, and count each
     PSU as the reported variance does (``form``).
 
+    An effect that includes a group (PSU) which is the only one of its cohort gets
+    other scores, those of ``deletion``: ``deleted`` holds them, None when the
+    estimate does not exist without one of the units. When PSUs change within
+    groups there is no such score, and ``omitted`` decides.
+
     Without a survey design the factor of a cohort of ``n`` groups is
     ``sqrt(n / (n - 1))``, and cohorts with a single PSU are those with one
     group that enters the effect.
@@ -6266,6 +6753,8 @@ class _SurveyEffects:
         low = np.where(cell_psu >= 0, cell_psu, np.iinfo(cell_psu.dtype).max).min(axis=1)
         high = cell_psu.max(axis=1)
         self.by_period = not (low >= high)[eligible].all()
+        # DID_M also uses groups that are not eligible.
+        self.nested = bool((low >= high).all())
         self.unit = cell_psu if self.by_period else high[:, None]
         self.form, self.bootstrap, self.survey = form, bootstrap, survey
         self.df: Dict[Any, float] = {}
@@ -6279,7 +6768,13 @@ class _SurveyEffects:
         self.notes: Dict[str, str] = {}
         self.withheld: Dict[str, None] = {}
         self.undetermined: Dict[str, None] = {}
+        self.irreplaceable: Dict[str, None] = {}
         self._kept: Optional[_KeptEffects] = None
+        self.deletion: Optional[_UnitDeletion] = None
+        self.deleted: Dict[Any, Optional[np.ndarray]] = {}
+        self.contrasts: Dict[Any, List[_Contrast]] = {}  # per horizon
+        # Of the bootstrap: a multiplier per draw and unit, shared by the effects.
+        self.draws: Optional[Callable[[], np.ndarray]] = None
 
     @classmethod
     def from_design(
@@ -6327,7 +6822,7 @@ class _SurveyEffects:
     def cohorts(
         self,
         name: Any,
-        coef: Tuple[np.ndarray, np.ndarray],
+        coef: _Coefficients,
         cohorts: _VarianceCohorts,
         differenced: bool,
         keep: bool = False,
@@ -6340,7 +6835,7 @@ class _SurveyEffects:
         groups, a contrast's score belongs to the PSU of its outcome cell,
         and only the shocks of these cells enter. ``keep`` adds the effect to
         those that a later ``combine`` sums."""
-        at_outcome, at_reference = coef
+        at_outcome, at_reference, contrasts = coef
         level = at_outcome.copy() if self.by_period else at_outcome + at_reference
         if differenced and not self.by_period:
             level = _differenced_to_level_coef(level)
@@ -6358,8 +6853,37 @@ class _SurveyEffects:
         omitted = np.asarray(result.omitted)
         if level.any() and not level[~omitted].any():
             self.lone.add(name)
+        if isinstance(name, int):
+            self.contrasts[name] = contrasts
+        if self.deletion is not None and not self.by_period and level[omitted].any():
+            # A path's switchers need controls at all of its horizons.
+            window = [c for l_h in self.contrasts if l_h > 0 for c in self.contrasts[l_h]]
+            self._delete_units(
+                name,
+                [(contrasts, lambda c: np.ones(len(c.switchers)))],
+                window if isinstance(name, tuple) else (),
+                per_period=isinstance(name, str) and name.startswith("DID_"),
+            )
+            return result
         self._set_df(name, (level, omitted), (level, ~omitted), [(level, result)])
         return result
+
+    def _delete_units(
+        self, name: Any, effects: Any, window: Sequence[_Contrast] = (), per_period: bool = False
+    ) -> None:
+        assert self.deletion is not None
+        found = self.deletion.scores(effects, window, per_period)
+        self.deleted[name], self.df[name] = (None, np.nan) if found is None else found
+
+    def normalized(self, horizon: int) -> Any:
+        """The name of the normalized effect at ``horizon``. It has scores of its own
+        when the effect has such: its divisor changes with the units too."""
+        if self.deleted.get(horizon) is None or np.isnan(self.df[horizon]):
+            return horizon
+        assert self.deletion is not None
+        name, dose = f"the normalized effect at horizon {horizon}", self.deletion.dose
+        self._delete_units(name, [(self.contrasts[horizon], lambda c: dose(c, True))])
+        return name
 
     def spread(
         self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray, error: bool = False
@@ -6385,6 +6909,12 @@ class _SurveyEffects:
         release these; without parts there is no such effect."""
         if parts:
             assert self._kept is not None and self._kept.names == set(parts)
+            if self.deletion is not None and not self.deleted.keys().isdisjoint(parts):
+                dose = self.deletion.dose
+                summed = [(self.contrasts[k], lambda c: dose(c, False)) for k in parts]
+                self._delete_units(name, summed)
+                self._kept = None
+                return
             every = np.ones(len(self._kept.lost), dtype=bool)
             lost, rest = ((coef, every) for coef in (self._kept.lost, self._kept.rest))
             self._set_df(name, lost, rest, self._kept.layers())
@@ -6409,8 +6939,9 @@ class _SurveyEffects:
         )
 
     def withholds(self, name: Any) -> bool:
-        """Whether too much of the variance of ``name`` is left out."""
-        return self.omitted.get(name, 0.0) > _MAX_OMITTED_SHARE
+        """Whether cohort means leave out too much of the variance of ``name``, which
+        then has no standard error or one from ``deleted``."""
+        return name in self.deleted or self.omitted.get(name, 0.0) > _MAX_OMITTED_SHARE
 
     def _uncentered_variance(self, parts: List[Tuple[np.ndarray, np.ndarray]]) -> float:
         """Under the working model with noise, up to a constant, for ``parts``
@@ -6450,6 +6981,12 @@ class _SurveyEffects:
             relay("path_placebo", -1, rows, path)
         for prefix, (effect, name) in single.items():
             se = getattr(results, f"{prefix}_se")
+            if prefix == "overall" and name in self.deleted:
+                found = self.deleted[name]
+                assert self.draws is not None
+                shown = results.overall_target != "DID_1" and np.isfinite(effect)
+                draws = effect + self.draws() @ found if shown and found is not None else None
+                results.bootstrap_distribution = draws
             if se is not None:
                 row = {"effect": effect, "se": se}
                 nested = bool(horizons) and str(name).startswith("DID_")
@@ -6514,6 +7051,14 @@ class _SurveyEffects:
         from diff_diff.utils import safe_inference
 
         own = [self.df.get(name, np.inf) for name in names]
+        scores = self.deleted.get(names[0]) if len(names) == 1 else None
+        if scores is not None and np.isfinite(row["effect"]):
+            se = self.form.standard_error(scores)
+            if self.draws is not None:
+                se = float(np.std(self.draws() @ scores, ddof=1))
+            # Zero: the design has no variance (a census), or the data have none.
+            row["se"] = se
+            own = [np.nan] if se == 0 and not np.isposinf(own).all() else own
         if np.isposinf(own).all() and row["se"] > 0:
             # The model says that no outcome reaches this variance.
             own = [np.nan] * len(names)
@@ -6522,16 +7067,20 @@ class _SurveyEffects:
             for name, value in zip(names, own):
                 if np.isnan(value) and np.isfinite(row["effect"]):
                     label, share = _effect_label(name) + where, self.omitted.get(name, 0.0)
-                    if self.withholds(name):
+                    unit = "survey PSU" if self.survey else "group"
+                    if name in self.deleted and self.deleted[name] is None:
+                        self.irreplaceable[label] = None
+                        reasons[label] = (
+                            f"without one of its {unit}s nothing or too little is left to "
+                            f"estimate, so the data do not show how much the estimate depends on that {unit}"
+                        )
+                    elif self.withholds(name) and name not in self.deleted:
                         self.withheld[f"{label} ({share:.0%})"] = None
                         reasons[label] = (
                             f"{share:.0%} of its variance comes from "
-                            + (
-                                "cohorts that lie in a single survey PSU"
-                                if self.survey
-                                else "groups that are the only one of their cohort to contribute"
-                            )
-                            + ", so the data do not show how uncertain the estimate is"
+                            "cohorts that lie in a single survey PSU, so the data do not show "
+                            "how uncertain the estimate is; PSUs change within groups in this "
+                            "design, so no standard error from leaving out one PSU at a time"
                         )
                     else:
                         self.undetermined[label] = None
@@ -6764,6 +7313,26 @@ def _satterthwaite_df(
             entries = (np.tile(coef[g, t], len(shocks)), (np.tile(mean, len(shocks)), columns))
             right.append(sparse.csr_matrix(entries, shape=(shape[1], D.size)))
     L, R = sparse.hstack(left, format="csr"), sparse.vstack(right, format="csr")
+    return _low_rank_df(D, owner, L, R, large, form)
+
+
+def _low_rank_df(
+    D: np.ndarray,
+    owner: np.ndarray,
+    L: Any,
+    R: Any,
+    large: np.ndarray,
+    form: Optional[_VarianceForm],
+    shared: bool = False,
+) -> float:
+    """``_satterthwaite_df`` for the matrix ``A`` whose column ``s`` is ``D[s]`` in
+    row ``owner[s]``, minus ``L @ R``. The rows ``large`` are written out. With
+    ``shared`` the last row of ``R`` enters most units: it is kept apart, so that
+    the products of the others stay sparse."""
+    n_units = len(large)
+    if shared:
+        common, L = L[:, [-1]].toarray()[:, 0], L[:, :-1]
+        u, R = R[[-1]].toarray()[0], R[:-1]
     RRt = R @ R.T
     # Per unit, what its rows of ``A`` would hold if nothing cancelled.
     uncentered = np.bincount(owner, weights=D**2, minlength=n_units)
@@ -6777,15 +7346,23 @@ def _satterthwaite_df(
         by_unit = sparse.csr_matrix((D[s], (owner[s], s)), shape=(n_units, D.size))
         L, R = (
             sparse.hstack([keep @ L, rows.T], format="csr"),
-            sparse.vstack([R, rows @ (L @ R - by_unit)], format="csr"),
+            sparse.vstack([R, (rows @ L) @ R - rows @ by_unit], format="csr"),
         )
         RRt = R @ R.T
+    if shared:
+        # Here the rows written out have no small error: the shared one is not in them.
+        p = L @ (R @ u)
+        uncentered += np.maximum(2.0 * common * p, 0.0) + common**2 * (u @ u) * 1e-10 / tolerance
     D[large[owner]] = 0.0
     d = np.bincount(owner, weights=D**2, minlength=n_units)
     R_coo = R.tocoo()
     W = sparse.csr_matrix((R_coo.data * D[R_coo.col], (owner[R_coo.col], R_coo.row)), shape=L.shape)
     X = sparse.hstack([W, L], format="csr")
     Y = sparse.hstack([-L, L @ RRt - W], format="csr")
+    if shared:
+        p -= np.bincount(owner, weights=D * u, minlength=n_units)
+        X = sparse.hstack([X, np.column_stack([common, p])], format="csr")
+        Y = sparse.hstack([Y, np.column_stack([common * (u @ u) + p, common])], format="csr")
     if form is not None and isinstance(form.left, np.ndarray):
         # The scale of a replicate form is common to all units. Those outside
         # this effect do not count, and could be so large that the squares of
@@ -7262,6 +7839,7 @@ def _compute_per_group_if_multi_horizon(
         )
         # The part of the coefficients on the reference cells.
         rcoef_l = None if coef_l is None else np.zeros_like(coef_l)
+        contrasts: Dict[Tuple[Any, ...], _Contrast] = {}
         pairs_l: Optional[Dict[Tuple[int, int], np.ndarray]] = None
         if delta_contrasts is not None and delta_contrasts.track and l in delta_contrasts.horizons:
             pairs_l = delta_contrasts.pairs
@@ -7331,13 +7909,16 @@ def _compute_per_group_if_multi_horizon(
             if coef_l is not None and rcoef_l is not None:
                 coef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
                 rcoef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
+                key = (f_g, d_base, S_g, None if set_ids is None else set_ids[g])
+                contrast = _Contrast(key, S_g, out_idx, ref_idx, ctrl_pool, [])
+                contrasts.setdefault(key, contrast).switchers.append(g)
             if pair_mask is not None:
                 pair_mask[ctrl_pool] = True
 
         results[l] = (U_l, U_per_period_l)
 
         if take_coef is not None and coef_l is not None and rcoef_l is not None:
-            take_coef(l, (coef_l, rcoef_l))
+            take_coef(l, _Coefficients(coef_l, rcoef_l, list(contrasts.values())))
 
     return results
 
@@ -7555,16 +8136,17 @@ class _SummedCoefficients:
 
     def __init__(self, survey_effects: _SurveyEffects, cohorts: _VarianceCohorts) -> None:
         self.survey_effects, self.base = survey_effects, cohorts
-        self.total: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self.total: Optional[_Coefficients] = None
         self.cohorts: Dict[int, _VarianceCohorts] = {}
 
-    def add(self, l_h: int, coef: Tuple[np.ndarray, np.ndarray], name: Any = None) -> None:
+    def add(self, l_h: int, coef: _Coefficients, name: Any = None) -> None:
         """Add the component at ``l_h``; ``name`` is that of the effect which ends there."""
         if self.total is None:
-            self.total = (coef[0].copy(), coef[1].copy())
+            self.total = _Coefficients(*(part.copy() for part in coef))
         else:
-            for total, part in zip(self.total, coef):
-                total += part
+            self.total.at_outcome[:] += coef.at_outcome
+            self.total.at_reference[:] += coef.at_reference
+            self.total.contrasts.extend(coef.contrasts)
         if name is not None:
             self.cohorts[l_h] = self.survey_effects.cohorts(name, self.total, self.base, True)
 
@@ -7793,7 +8375,7 @@ def _compute_path_effects(
         summed = _SummedCoefficients(survey_effects, cohorts)
         path_cohorts: Dict[int, _VarianceCohorts] = {}
 
-        def take_coef(l_h: int, coef_l: Tuple[np.ndarray, np.ndarray], path: Any = path) -> None:
+        def take_coef(l_h: int, coef_l: _Coefficients, path: Any = path) -> None:
             if cumulated_out is not None:
                 summed.add(l_h, coef_l, (path, _cumulated_name(l_h)))
             path_cohorts[l_h] = survey_effects.cohorts((path, l_h), coef_l, cohorts, differenced)
@@ -7917,7 +8499,10 @@ def _compute_path_effects(
                 for l_h in range(1, L_max + 1)
             }
             cumulated_out[0][path] = {l_h: entry[0] for l_h, entry in cumulated.items()}
-            cumulated_out[1][path] = {l_h: entry[1] for l_h, entry in cumulated.items()}
+            cumulated_out[1][path] = {
+                l_h: entry[1] and (path, _cumulated_name(l_h)) not in survey_effects.deleted
+                for l_h, entry in cumulated.items()
+            }
             if bootstrap_inputs_out is not None:
                 cumulated_out[2][path] = {l_h: entry[2] for l_h, entry in cumulated.items()}
 
@@ -8159,7 +8744,7 @@ def _compute_path_placebos(
 
         path_cohorts: Dict[int, _VarianceCohorts] = {}
 
-        def take_coef(lag: int, coef: Tuple[np.ndarray, np.ndarray], path: Any = path) -> None:
+        def take_coef(lag: int, coef: _Coefficients, path: Any = path) -> None:
             path_cohorts[lag] = survey_effects.cohorts((path, -lag), coef, cohorts, differenced)
 
         per_path_pl_if = _compute_per_group_if_placebo_horizon(
@@ -8434,6 +9019,7 @@ def _compute_per_group_if_placebo_horizon(
             if take_coef is None
             else (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
         )
+        contrasts: Dict[Tuple[Any, ...], _Contrast] = {}
         U_per_period_pl: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if compute_per_period else None
         )
@@ -8501,10 +9087,13 @@ def _compute_per_group_if_placebo_horizon(
                 for sign, coef, idx in zip((1.0, -1.0), coef_l, (backward_idx, ref_idx)):
                     coef[g, idx] += sign * S_g
                     coef[ctrl_pool, idx] -= sign * S_g / n_ctrl
+                key = (f_g, d_base, S_g, None if set_ids is None else set_ids[g])
+                contrast = _Contrast(key, S_g, backward_idx, ref_idx, ctrl_pool, [])
+                contrasts.setdefault(key, contrast).switchers.append(g)
 
         results[l] = (U_pl, U_per_period_pl)
         if take_coef is not None and coef_l is not None:
-            take_coef(l, coef_l)
+            take_coef(l, _Coefficients(*coef_l, list(contrasts.values())))
 
     return results
 
@@ -8844,7 +9433,7 @@ def _compute_full_per_group_contributions(
     a11_minus_zeroed_arr: np.ndarray,
     side: str = "overall",
     compute_per_period: bool = True,
-    coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    coef_out: Optional[_Coefficients] = None,
 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """
     Compute the per-group influence function ``U^G_g`` for ``DID_M``,
@@ -8889,11 +9478,12 @@ def _compute_full_per_group_contributions(
           (only the joiners + stable_0 terms)
         - ``"leavers"``: returns ``U^G_g`` such that ``U.sum() == leaver_total * DID_-``
           (only the leavers + stable_1 terms, with the leavers side's sign convention)
-    coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
+    coef_out : _Coefficients, optional
         When supplied, the score is also accumulated as signed coefficients
         on the outcome levels: a coefficient ``c`` on ``(Y_{g,t} -
         Y_{g,t-1})`` adds ``+c`` at ``t`` of the first array and ``-c`` at
-        ``t - 1`` of the second.
+        ``t - 1`` of the second. Its contrasts include, with an empty pool,
+        switchers without a stable control: they count in the divisor.
 
     Returns
     -------
@@ -8949,6 +9539,16 @@ def _compute_full_per_group_contributions(
         n_01_t = int(n_01_t_arr[t_idx - 1])
         n_11_t = int(n_11_t_arr[t_idx - 1])
 
+        if coef_out is not None:
+            for included, side_sign, movers, stable in (
+                (include_joiners_side, 1.0, joiner_mask, stable0_mask),
+                (include_leavers_side, -1.0, leaver_mask, stable1_mask),
+            ):
+                if included and movers.any():
+                    pair = (np.flatnonzero(stable), list(np.flatnonzero(movers)))
+                    key = (t_idx, side_sign)
+                    coef_out.contrasts.append(_Contrast(key, side_sign, t_idx, t_idx - 1, *pair))
+
         # Joiners side (+y_diff for joiners; -(n_10/n_00)*y_diff for stable_0)
         if (
             include_joiners_side
@@ -8962,7 +9562,7 @@ def _compute_full_per_group_contributions(
                 U_per_period[joiner_mask, t_idx] += y_diff[joiner_mask]
                 U_per_period[stable0_mask, t_idx] -= (n_10_t / n_00_t) * y_diff[stable0_mask]
             if coef_out is not None:
-                for sign, coef, col in zip((1.0, -1.0), coef_out, (t_idx, t_idx - 1)):
+                for sign, coef, col in zip((1.0, -1.0), coef_out[:2], (t_idx, t_idx - 1)):
                     coef[joiner_mask, col] += sign
                     coef[stable0_mask, col] -= sign * n_10_t / n_00_t
 
@@ -8979,7 +9579,7 @@ def _compute_full_per_group_contributions(
                 U_per_period[leaver_mask, t_idx] -= y_diff[leaver_mask]
                 U_per_period[stable1_mask, t_idx] += (n_01_t / n_11_t) * y_diff[stable1_mask]
             if coef_out is not None:
-                for sign, coef, col in zip((1.0, -1.0), coef_out, (t_idx, t_idx - 1)):
+                for sign, coef, col in zip((1.0, -1.0), coef_out[:2], (t_idx, t_idx - 1)):
                     coef[leaver_mask, col] -= sign
                     coef[stable1_mask, col] += sign * n_01_t / n_11_t
 
@@ -9169,7 +9769,7 @@ def _compute_cohort_recentered_inputs(
     # question tracked in DEFERRED.md. It is not allocated without a survey.
     centered: Dict[str, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
     for side, name in (("overall", "DID_M"), ("joiners", "DID_+"), ("leavers", "DID_-")):
-        coef = (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
+        coef = _Coefficients(np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)), [])
         U_full, U_per_period_full = _compute_full_per_group_contributions(
             D_mat=D_mat,
             Y_mat=Y_mat,
