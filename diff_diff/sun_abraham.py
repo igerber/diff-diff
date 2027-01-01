@@ -10,11 +10,12 @@ regression with cohort × relative-time interactions.
 """
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
     Any,
+    Callable,
     Dict,
     List,
     Literal,
@@ -41,6 +42,13 @@ from diff_diff._cohort_shares import (
 from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
+)
+from diff_diff._lone_clusters import (
+    LEVEL_IN_VARIANCE,
+    NOT_COUNTED,
+    WHY_NOT_COUNTED,
+    LoneSides,
+    moving_outcomes,
 )
 from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff._working_names import _unused_name
@@ -94,6 +102,8 @@ class _SaturatedFitStats(NamedTuple):
     n_clusters: Optional[int]
     covariates: Tuple[str, ...] = ()
     share_fit: Optional[_ShareFit] = None
+    #: the rows whose outcomes move each cell, in a fit with covariates
+    moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None
 
 
 def _observed_relative_times(
@@ -1400,6 +1410,8 @@ class SunAbraham(BaseEstimator):
             _validate_unit_constant_survey,
             _warn_lonely_implicit_psu,
             _warn_zero_survey_df,
+            rao_wu_design,
+            variance_status,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -2233,6 +2245,10 @@ class SunAbraham(BaseEstimator):
         # survey design its PSUs count alone. Replicate weights are not checked.
         _withheld: Set[Optional[int]] = set()
         _lone_cells: Set[Tuple[Any, int]] = set()
+        _cells_by_count: Dict[str, Set[Tuple[Any, int]]] = {
+            LEVEL_IN_VARIANCE: set(),
+            NOT_COUNTED: set(),
+        }
         _withheld_reason: Optional[str] = None
         _psu = getattr(resolved_survey, "psu", None)
         if coef_index_map and not _uses_replicate_sa:
@@ -2252,31 +2268,73 @@ class SunAbraham(BaseEstimator):
             if not any(_nested(_unit_codes, codes) for codes in _named.values()) and _psu is None:
                 _named[unit] = _unit_codes
             _by_level: Dict[Any, Set[Optional[int]]] = {}
+            _estimates: Dict[Optional[int], float] = {
+                **{e: row["effect"] for e, row in event_study_effects.items()},
+                None: overall_att,
+            }
+            _cell_effects = {cell: cohort_effects[cell] for cell in coef_index_map}
+            _names = dict(unit=unit, time=time, first_treat=first_treat, rel_col=rel_col)
             for _level, _blocks in _named.items():
-                _by_level[_level], _cells_lost = self._rest_on_one_cluster(
-                    df_reg,
-                    _blocks,
-                    resolved_survey,
-                    survey_weights,
-                    {cell: cohort_effects[cell] for cell in coef_index_map},
-                    {
-                        **{e: row["effect"] for e, row in event_study_effects.items()},
-                        None: overall_att,
-                    },
-                    outcome=outcome,
-                    unit=unit,
-                    time=time,
-                    first_treat=first_treat,
-                    treatment_groups=treatment_groups,
-                    rel_periods_to_estimate=rel_periods_to_estimate,
-                    covariates=list(_sa_fit_stats.covariates),
-                    rel_col=rel_col,
-                )
-                _withheld |= _by_level[_level]
-                _lone_cells |= _cells_lost
-            self._warn_one_cluster(_by_level, len(_lone_cells))
+                # The cells keep analytical standard errors in a bootstrap fit too
+                _designs = [resolved_survey]
+                if resolved_survey is not None and self.n_bootstrap > 0:
+                    # Without a PSU the draws resample units
+                    _draws = replace(resolved_survey, psu=_blocks) if _psu is None else None
+                    _draws = rao_wu_design(_draws or resolved_survey)
+                    if _draws is not resolved_survey:
+                        _designs.append(_draws)
+                _statuses = [None if d is None else variance_status(d) for d in _designs]
+                for _status in _statuses:
+                    _lost, _cells_lost, _few, _few_cells = self._rest_on_one_cluster(
+                        df_reg,
+                        _blocks,
+                        _status,
+                        survey_weights,
+                        _cell_effects,
+                        _estimates,
+                        outcome=outcome,
+                        treatment_groups=treatment_groups,
+                        rel_periods_to_estimate=rel_periods_to_estimate,
+                        covariates=list(_sa_fit_stats.covariates),
+                        **_names,
+                    )
+                    _by_count: Dict[str, Set[Optional[int]]] = {LEVEL_IN_VARIANCE: _few}
+                    _more_cells = {LEVEL_IN_VARIANCE: _few_cells}
+                    if _status is not None:
+                        for _why, _few, _few_cells in self._too_few_psus(
+                            df_reg,
+                            _blocks,
+                            _status,
+                            survey_weights,
+                            _cell_effects,
+                            _estimates,
+                            _sa_fit_stats.moves,
+                            **_names,
+                        ):
+                            _by_count[_why] = _by_count.get(_why, set()) | _few
+                            _more_cells[_why] = _more_cells.get(_why, set()) | _few_cells
+                    if _status is _statuses[0]:
+                        _lone_cells |= _cells_lost
+                        for _why, _few_cells in _more_cells.items():
+                            _cells_by_count[_why] |= _few_cells
+                _by_level[_level] = _lost
+                _withheld |= _lost
+                for _why, _few in _by_count.items():
+                    if _few - _lost:
+                        _by_level[_why] = _few - _lost
+                    _withheld |= _few
+            _n_by_count = {}
+            _n_lone = len(_lone_cells)
+            for _why, _few_cells in _cells_by_count.items():
+                _n_by_count[_why] = len(_few_cells - _lone_cells)
+                _lone_cells |= _few_cells
+            self._warn_one_cluster(_by_level, _n_lone, _n_by_count)
             _headline_level = next((k for k, lost in _by_level.items() if None in lost), None)
-            if _headline_level is not None:
+            if _headline_level == LEVEL_IN_VARIANCE:
+                _withheld_reason = f"one side of it rests on a single {LEVEL_IN_VARIANCE}"
+            elif _headline_level == NOT_COUNTED:
+                _withheld_reason = f"its PSUs could not be counted: {WHY_NOT_COUNTED}"
+            elif _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
         if _withheld_reason is None and None in _negative_variance:
             _withheld_reason = _NEGATIVE_VARIANCE_REASON
@@ -2984,7 +3042,13 @@ class SunAbraham(BaseEstimator):
         else:
             bm_artifacts = None
 
+        def moves() -> Dict[Tuple[Any, int], np.ndarray]:
+            keys = [key for key in coef_index_map if np.isfinite(cohort_effects[key])]
+            at = [coef_offset + coef_index_map[key] for key in keys]
+            return dict(zip(keys, moving_outcomes(X, at, coefficients, survey_weights).T))
+
         fit_stats = _SaturatedFitStats(
+            moves=moves if covariates and not nan_if_confounded else None,
             df_residual=df_residual,
             n_clusters=n_clusters,
             covariates=tuple(
@@ -3338,8 +3402,14 @@ class SunAbraham(BaseEstimator):
         )
 
     @staticmethod
-    def _warn_one_cluster(by_level: Dict[Any, Set[Optional[int]]], n_cells: int) -> None:
-        """One warning for the event times and overall ATT (by cluster column) and the cells."""
+    def _warn_one_cluster(
+        by_level: Dict[Any, Set[Optional[int]]], n_cells: int, n_by_count: Dict[str, int]
+    ) -> None:
+        """One warning for the event times and overall ATT (by cluster column) and the cells.
+
+        ``n_cells`` cannot be estimated without some cluster, and ``n_by_count`` others have a
+        side with fewer than two PSUs that the variance uses, or that could not be counted.
+        """
         parts = []
         told: Set[Optional[int]] = set()
         for level, lost in by_level.items():
@@ -3349,7 +3419,19 @@ class SunAbraham(BaseEstimator):
             named = [f"event time(s) {periods}"] if periods else []
             if None in withheld:
                 named.append("the overall ATT")
-            if named:
+            if named and level == LEVEL_IN_VARIANCE:
+                parts.append(
+                    f"One side of {' and '.join(named)} rests on a single {level}, so the data do "
+                    "not show how that side varies. The standard errors, p-values and "
+                    "confidence intervals are NaN; the estimates are unaffected."
+                )
+            elif named and level == NOT_COUNTED:
+                parts.append(
+                    f"The PSUs on the sides of {' and '.join(named)} could not be counted, because "
+                    f"{WHY_NOT_COUNTED}. The standard errors, p-values and confidence intervals "
+                    "are NaN; the estimates are unaffected."
+                )
+            elif named:
                 parts.append(
                     f"Without one of the {level!r} clusters, {' and '.join(named)} cannot be "
                     "estimated, so the data do not show how that part of the comparison varies "
@@ -3361,6 +3443,16 @@ class SunAbraham(BaseEstimator):
                 f"The standard errors of {n_cells} cohort_effects cell(s) are NaN because the "
                 "cell cannot be estimated without one cluster or unit."
             )
+        reasons = {
+            LEVEL_IN_VARIANCE: f"one side of the cell rests on a single {LEVEL_IN_VARIANCE}",
+            NOT_COUNTED: f"its PSUs could not be counted ({WHY_NOT_COUNTED})",
+        }
+        for level, n in n_by_count.items():
+            if n:
+                parts.append(
+                    f"The standard errors of {n} cohort_effects cell(s) are NaN because "
+                    f"{reasons[level]}."
+                )
         if parts:
             warnings.warn(
                 " ".join(parts),
@@ -3372,7 +3464,7 @@ class SunAbraham(BaseEstimator):
         self,
         df: pd.DataFrame,
         clusters: np.ndarray,
-        resolved_survey: Optional["ResolvedSurveyDesign"],
+        status: Optional[np.ndarray],
         weights: Optional[np.ndarray],
         cells: Dict[Tuple[Any, int], float],
         original: Dict[Optional[int], float],
@@ -3382,31 +3474,46 @@ class SunAbraham(BaseEstimator):
         first_treat: str,
         covariates: List[str],
         rel_col: str,
+        drop_left_out: bool = False,
         **refit: Any,
-    ) -> Tuple[Set[Optional[int]], Set[Tuple[Any, int]]]:
+    ) -> Tuple[Set[Optional[int]], Set[Tuple[Any, int]], Set[Optional[int]], Set[Tuple[Any, int]]]:
         """Event times (``None``: the overall ATT) and cells that need some cluster.
 
         The data then do not show how that side of the comparison varies between
         clusters, whatever the variance estimator: the regression fits what the cluster
-        alone identifies exactly. A cluster that the survey design fixes does not count.
+        alone identifies exactly. In a survey fit a cluster without sampling variance does
+        not count. The search runs twice if the variance leaves out others
+        (``status``, ``survey.variance_status``): with them, and (``drop_left_out``) without them.
+        What only the second search finds comes last: the variance uses a single cluster for
+        it, or none, but the data would identify it without that one.
         ``clusters`` are codes 0, 1, ... by row, ``cells`` holds the coefficient of each
         (cohort, event time) pair, and ``original`` the pooled estimates. Only
         rows with a positive weight count. A cohort may leave with a cluster: the pooled
         estimate then rests on the other cohorts.
         """
         used = np.ones(len(df), dtype=bool) if weights is None else np.asarray(weights) > 0
+        lost: Set[Optional[int]] = set()
+        lost_cells: Set[Tuple[Any, int]] = set()
+        from diff_diff.survey import LEFT_OUT, SAMPLED
+
+        status = np.full(len(df), SAMPLED) if status is None else status
+        left_out = used & (status == LEFT_OUT)
+        if drop_left_out:
+            used = used & ~left_out
         rows = df[used]
-        keys = pd.MultiIndex.from_arrays([rows[first_treat], rows[rel_col]])
-        needed = _clusters_an_estimate_may_need(
-            pd.factorize(rows[unit])[0],
-            pd.factorize(rows[time], sort=True)[0],
-            pd.MultiIndex.from_tuples(list(cells)).get_indexer(keys),
-            clusters[used],
-            rows[covariates].to_numpy(dtype=float) if covariates else None,
-        )
         # Without never-treated (or treated) units there is no estimate, even where
         # untreated rows of later cohorts would keep every coefficient.
         treated = rows[first_treat].to_numpy() > 0
+        needed: List[int] = []
+        if treated.any() and not treated.all():
+            keys = pd.MultiIndex.from_arrays([rows[first_treat], rows[rel_col]])
+            needed = _clusters_an_estimate_may_need(
+                pd.factorize(rows[unit])[0],
+                pd.factorize(rows[time], sort=True)[0],
+                pd.MultiIndex.from_tuples(list(cells)).get_indexer(keys),
+                clusters[used],
+                rows[covariates].to_numpy(dtype=float) if covariates else None,
+            )
         for arm in (treated, ~treated):
             alone = np.unique(clusters[used][arm])
             if len(alone) == 1:
@@ -3415,19 +3522,11 @@ class SunAbraham(BaseEstimator):
         if weights is not None:
             wt_name = _unused_name("_weight", df)
             rows = rows.assign(**{wt_name: np.asarray(weights, dtype=float)[used]})
-        if needed and resolved_survey is not None:
-            from diff_diff.survey import varying_clusters
-
-            # The cells keep analytical standard errors in a bootstrap fit too.
-            # A unit is in one stratum throughout: fit() refuses a strata or fpc column that
-            # varies within units. So all rows of a unit are sampled, or none is.
-            for_cells = varying_clusters(resolved_survey, clusters, needed, False)
-            needed = varying_clusters(resolved_survey, clusters, needed, self.n_bootstrap > 0)
-        else:
-            for_cells = needed
-        lost: Set[Optional[int]] = set()
-        lost_cells: Set[Tuple[Any, int]] = set()
-        for k in sorted({*needed, *for_cells}):
+        sampled = np.bincount(clusters[used], weights=status[used] == SAMPLED) > 0
+        needed = [k for k in needed if sampled[k]]
+        if drop_left_out:
+            needed.append(-1)  # without only those that the variance leaves out
+        for k in needed:
             try:
                 without = self._refit_draw(
                     rows[clusters[used] != k].reset_index(drop=True),
@@ -3443,19 +3542,103 @@ class SunAbraham(BaseEstimator):
                 )
             except _NothingToEstimate:
                 without = _Draw()
-            if k in needed:
-                lost |= {
-                    e
-                    for e, effect in original.items()
-                    if np.isfinite(effect) and not np.isfinite(without.value(e))
-                }
-            if k in for_cells:
-                lost_cells |= {
-                    cell
-                    for cell, effect in cells.items()
-                    if np.isfinite(effect) and not np.isfinite(without.cells.get(cell, np.nan))
-                }
-        return lost, lost_cells
+            lost |= {
+                e
+                for e, effect in original.items()
+                if np.isfinite(effect) and not np.isfinite(without.value(e))
+            }
+            lost_cells |= {
+                cell
+                for cell, effect in cells.items()
+                if np.isfinite(effect) and not np.isfinite(without.cells.get(cell, np.nan))
+            }
+        if left_out.any() and not drop_left_out:
+            more, more_cells, _, _ = self._rest_on_one_cluster(
+                df,
+                clusters,
+                status,
+                weights,
+                cells,
+                original,
+                unit=unit,
+                time=time,
+                first_treat=first_treat,
+                covariates=covariates,
+                rel_col=rel_col,
+                drop_left_out=True,
+                **refit,
+            )
+            return lost, lost_cells, more - lost, more_cells - lost_cells
+        return lost, lost_cells, set(), set()
+
+    @staticmethod
+    def _too_few_psus(
+        df: pd.DataFrame,
+        clusters: np.ndarray,
+        status: np.ndarray,
+        weights: Optional[np.ndarray],
+        cells: Dict[Tuple[Any, int], float],
+        original: Dict[Optional[int], float],
+        moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None,
+        *,
+        unit: str,
+        time: str,
+        first_treat: str,
+        rel_col: str,
+    ) -> List[Tuple[str, Set[Optional[int]], Set[Tuple[Any, int]]]]:
+        """The estimates, and the cells, with fewer than two PSUs on a side that the variance
+        uses (``LEVEL_IN_VARIANCE``), and those of which the PSUs are ``NOT_COUNTED``.
+
+        The other PSUs of the side identify the estimate, so no refit shows it.
+        """
+        sides = LoneSides(
+            df[first_treat].to_numpy() > 0,
+            {"sampled cluster (PSU)": clusters},
+            weights=weights,
+            unit_effects=df[unit].to_numpy(),
+            status=status,
+        )
+        if sides.counts_all:
+            return []
+        cohort, when = df[first_treat].to_numpy(), df[time].to_numpy()
+        names = list(cells)
+        of_cell = pd.MultiIndex.from_tuples(names).get_indexer(
+            pd.MultiIndex.from_arrays([cohort, df[rel_col].to_numpy()])
+        )
+        # Within a cohort the event time says the period
+        used = sides.used & (of_cell >= 0)
+        cell_of_row, period_of_row = of_cell[used], when[used]
+        period = {
+            names[cell]: period_of_row[row]
+            for cell, row in zip(*np.unique(cell_of_row, return_index=True))
+            if np.isfinite(cells[names[cell]])
+        }
+        by_cell = None if moves is None else moves()
+        counts = sides.saturated(
+            cohort,
+            when,
+            of_cell >= 0,
+            None if by_cell is None else {(g, period[g, e]): by_cell[g, e] for g, e in period},
+        )
+
+        def level_of(members: List[Tuple[Any, int]]) -> Optional[str]:
+            side = counts.side_of([(g, period[g, e]) for g, e in members]) if members else None
+            return None if side is None else side.level
+
+        of_estimates = {
+            of: level_of([(g, e) for g, e in period if (e >= 0 if of is None else e == of)])
+            for of, effect in original.items()
+            if np.isfinite(effect)
+        }
+        of_cells = {cell: level_of([cell]) for cell in period}
+        return [
+            (
+                level,
+                {of for of, found in of_estimates.items() if found == level},
+                {cell for cell, found in of_cells.items() if found == level},
+            )
+            for level in (LEVEL_IN_VARIANCE, NOT_COUNTED)
+        ]
 
     def _summarize_draws(
         self,

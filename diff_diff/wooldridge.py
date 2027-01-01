@@ -41,7 +41,13 @@ from scipy.optimize import linprog, nnls
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._cohort_shares import _Conley, _nested, _size_covariance
-from diff_diff._lone_clusters import LoneSide, LoneSides, enough_rows, sampling_levels
+from diff_diff._lone_clusters import (
+    LoneSide,
+    LoneSides,
+    enough_rows,
+    moving_outcomes,
+    sampling_levels,
+)
 from diff_diff.linalg import (
     _HC_LEVERAGE_THRESHOLD,
     _absorbed_fe_vcov_scale,
@@ -3365,7 +3371,15 @@ class WooldridgeDiD(BaseEstimator):
         results._warn_cells_without_slopes()
         results._warn_negative_variances()
         results._withhold_lone_sides(
-            self._lone_sides(sample, unit, time, cohort, results._gt_keys, survey_used)
+            self._lone_sides(
+                sample,
+                unit,
+                time,
+                cohort,
+                results._gt_keys,
+                survey_used,
+                results.__dict__.pop("_moves", None),
+            )
         )
         self._results = results
         self.is_fitted_ = True
@@ -3379,13 +3393,15 @@ class WooldridgeDiD(BaseEstimator):
         cohort: str,
         cells: Sequence[Tuple[Any, Any]],
         design: Optional["ResolvedSurveyDesign"],
+        moves: Optional[Callable[[], np.ndarray]] = None,
     ) -> Dict[Tuple[str, Any], LoneSide]:
         """The estimates of this fit, and of any later ``aggregate()``, that rest on one
         cluster or unit on a side, keyed by (kind, key) as in ``RoundingScreen``.
 
         A cell needs a cluster or unit if the data do not identify its effect without it. An
         average rests on one of the treated side if all its cells need that one, and on one of
-        the comparison side, or with rows of both sides, if any of its cells does.
+        the comparison side, or with rows of both sides, if any of its cells does. ``moves``
+        gives the rows whose outcomes move each cell, in a survey fit with covariates.
         """
         cohorts, periods = sample[cohort].to_numpy(), sample[time].to_numpy()
         units = sample[unit].to_numpy()
@@ -3400,6 +3416,8 @@ class WooldridgeDiD(BaseEstimator):
         )
         coarser = [labels for name, labels in levels.items() if name != "unit"]
         rows = enough_rows(units, [cohorts, periods, weights > 0, *coarser], design)
+        if moves is not None:  # covariates tell units apart
+            rows = np.arange(len(units))
         lone = LoneSides(
             cohorts > 0,
             levels,
@@ -3432,7 +3450,12 @@ class WooldridgeDiD(BaseEstimator):
         means = np.tile(np.arange(n_periods), (len(cohort_names), 1))
         for (g, t), mean in cell_mean.items():
             means[row_of[g], column_of[t]] = mean
-        links = lone.links(means.ravel().take(of_both), cohorts, n_periods + len(cells))
+        mean_of_row = means.ravel().take(of_both)
+        links = lone.links(mean_of_row, cohorts, n_periods + len(cells))
+        counts = None
+        if not lone.counts_all:
+            by_cell = None if moves is None else dict(zip(cells, moves().T))
+            counts = lone.saturated(cohorts, periods, mean_of_row >= n_periods, by_cell)
         needed = {
             side: {
                 (g, t): links.needed(side, cell_mean[g, t], column_of[t], g)
@@ -3447,6 +3470,9 @@ class WooldridgeDiD(BaseEstimator):
             ]
             if not members:
                 return None
+            by_count = None if counts is None else counts.side_of(members)
+            if by_count is not None:
+                return by_count
             in_all = set.intersection(*(needed["treated"][cell] for cell in members))
             if in_all:
                 return LoneSide("treated", min(in_all)[0])
@@ -4514,6 +4540,9 @@ class WooldridgeDiD(BaseEstimator):
                 results.conf_int = ci_b
                 results._bootstrap_used = True
 
+        if resolved is not None and X_design.shape[1] > len(gt_keys):
+            at = [coef_offset + i for i in range(len(gt_keys))]
+            results.__dict__["_moves"] = lambda: moving_outcomes(X, at, coefs, survey_weights)
         return results, resolved
 
     def _fit_logit(

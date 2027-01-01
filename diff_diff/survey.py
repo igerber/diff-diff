@@ -3256,32 +3256,43 @@ def rows_that_vary(design: ResolvedSurveyDesign) -> np.ndarray:
     return np.asarray(varies[layout.psu_stratum[layout.psu_codes]])
 
 
-def varying_clusters(
-    resolved_survey: ResolvedSurveyDesign,
-    clusters: np.ndarray,
-    needed: List[int],
-    bootstrap: bool,
-) -> List[int]:
-    """The clusters in ``needed`` with a row that the survey variance treats as sampled.
+#: What :func:`variance_status` says about a row.
+FIXED, SAMPLED, LEFT_OUT = 0, 1, 2
 
-    ``bootstrap``: by the draws of the bootstrap, not the factors of the Taylor variance
-    (:func:`rows_that_vary`). ``clusters`` are codes 0, 1, ... by row.
+
+def variance_status(design: ResolvedSurveyDesign) -> np.ndarray:
+    """By row: what the design-based variance does with the row's PSU.
+
+    ``SAMPLED``: it uses the PSU (:func:`rows_that_vary`). ``FIXED``: the PSU has no sampling
+    variance (a fully enumerated stratum, or one PSU under ``lonely_psu="certainty"``).
+    ``LEFT_OUT``: it has, but the variance misses it, because ``lonely_psu="remove"`` leaves
+    out a PSU that is alone in its stratum. A population of one PSU (``fpc`` 1) is ``FIXED``.
     """
-    from diff_diff.bootstrap_utils import generate_rao_wu_weights
+    status = rows_that_vary(design).astype(np.int8)
+    if design.lonely_psu != "remove" or design.strata is None:
+        return status
+    strata = pd.factorize(np.asarray(design.strata))[0]
+    psu = np.arange(len(strata)) if design.psu is None else np.asarray(design.psu)
+    alone = pd.Series(psu).groupby(strata).transform("nunique").to_numpy() == 1
+    if design.fpc is not None:
+        alone &= np.asarray(design.fpc) > 1
+    status[alone] = LEFT_OUT
+    return status
 
-    if bootstrap:
-        design = resolved_survey
-        if design.psu is None:  # the draws resample units
-            design = replace(design, psu=clusters)
-        # Every draw changes the weights of every PSU that it resamples.
-        design = replace(design, weights=np.ones(len(clusters)))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            varies = generate_rao_wu_weights(design, np.random.default_rng(0)) != 1.0
-    else:
-        varies = rows_that_vary(resolved_survey)
-    moved = np.bincount(clusters, weights=varies) > 0
-    return [k for k in needed if moved[k]]
+
+def rao_wu_design(design: ResolvedSurveyDesign) -> ResolvedSurveyDesign:
+    """The design whose :func:`variance_status` says which PSUs the draws of
+    :func:`bootstrap_utils.generate_rao_wu_weights` vary.
+
+    ``lonely_psu="adjust"`` pools the PSUs that are alone in their strata. A single one has
+    nothing to be pooled with and keeps its weight in every draw, as under ``"remove"``.
+    """
+    if design.lonely_psu == "adjust" and design.strata is not None:
+        psu = np.arange(len(design.weights)) if design.psu is None else design.psu
+        n_psu = pd.Series(np.asarray(psu)).groupby(np.asarray(design.strata)).nunique()
+        if (n_psu == 1).sum() == 1:
+            return replace(design, lonely_psu="remove")
+    return design
 
 
 def aggregate_to_psu(

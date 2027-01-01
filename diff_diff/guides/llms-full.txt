@@ -1905,8 +1905,8 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
 study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`), `CallawaySantAnna` (except `vcov_type='jackknife'`, which refits), `ChainedDiD` and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
-UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
-fully enumerated stratum, is exempt). Do not
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked). Of survey PSUs only those that the variance uses count: not those that `lonely_psu="remove"` leaves out
+(alone in their stratum; `"adjust"` keeps them), nor certainty or full-census PSUs, except that a side in such PSUs only is exempt. Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical", n_bootstrap=0)`, the one exempt `LWDiD` option, which assumes
 normal errors with equal variance in both arms (staggered: NaN for an average over cells with different units; with

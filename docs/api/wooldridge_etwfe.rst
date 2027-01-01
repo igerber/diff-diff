@@ -39,8 +39,9 @@ a standard error would be several times too small. The estimate is kept; its sta
 error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``,
 for every variance option and the bootstrap. Each ATT(g,t), cohort, period, event time
 and the overall ATT is judged on its own: the cells of a cohort with one unit are
-withheld, the overall ATT is not when other cohorts have several. A survey PSU that the
-design fixes is exempt. Two or three clusters on a side are not withheld, and their
+withheld, the overall ATT is not when other cohorts have several. Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt. Two or three clusters on a side are not withheld, and their
 standard errors are still too small. With ``cohort_trends=True`` the check does not
 look at the trends: when almost all comparison units enter just before treatment, one
 that is seen earlier can carry a cohort's trend alone, and the standard error is then too
