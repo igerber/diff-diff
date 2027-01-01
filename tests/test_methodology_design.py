@@ -663,7 +663,6 @@ class TestPlaceboDatesEvidence:
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EVENT_STUDY_SCRIPT = REPO_ROOT / "benchmarks" / "python" / "placebo_dates_event_study.py"
 _THREAD_VARIABLES = (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -674,17 +673,22 @@ _THREAD_VARIABLES = (
 
 @pytest.fixture(scope="module")
 def event_study_script():
+    return _import_study("placebo_dates_event_study")
+
+
+def _import_study(name):
+    """A script of ``benchmarks/python``, without the thread settings and path it leaves behind."""
     import importlib
     import os
     import sys
 
-    if not EVENT_STUDY_SCRIPT.exists():
-        pytest.skip("benchmarks/python/placebo_dates_event_study.py is absent.")
+    if not (REPO_ROOT / "benchmarks" / "python" / f"{name}.py").exists():
+        pytest.skip(f"benchmarks/python/{name}.py is absent.")
     saved = {name: os.environ.get(name) for name in _THREAD_VARIABLES}
     saved_path = list(sys.path)
     sys.path.insert(0, str(REPO_ROOT))
     try:
-        return importlib.import_module("benchmarks.python.placebo_dates_event_study")
+        return importlib.import_module(f"benchmarks.python.{name}")
     finally:
         sys.path[:] = saved_path
         for name, value in saved.items():
@@ -1545,6 +1549,16 @@ class TestChoosingUnitsEvidence:
                     )
                     < 0.75
                 )
+
+    def test_held_back_weeks_do_not_decide_which_markets_are_largest(self):
+        study = _import_study("market_search_comparison")
+        history = np.random.default_rng(0).normal(size=(208, 50))
+        for weeks, late in ((52, 0), (104, 47), (208, 69)):
+            assert study.late_weeks(weeks) == late
+            used = study.before_holdout(history[:weeks])
+            np.testing.assert_array_equal(used, history[max(0, weeks - late - 104) : weeks - late])
+        # The county list and the category come from weeks that even the first search sees.
+        assert study.FIRST_WEEKS == 104 - study.late_weeks(104)
 
     def test_figures_of_the_api_page(self, study):
         page = (REPO_ROOT / "docs" / "api" / "design.rst").read_text(encoding="utf-8")

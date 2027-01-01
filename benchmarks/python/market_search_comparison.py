@@ -14,9 +14,11 @@ Real panels (logs of weekly totals, 50 markets, before 2020)
   iowa_sales     Iowa Liquor Sales, State of Iowa (CC BY 4.0,
                  https://data.iowa.gov/catalog/dataset/1051): dollars of spirits
                  ordered by stores, 2014-2019, 50 largest counties by the first
-                 104 weeks. Every second week is a launch date.
+                 57 weeks: no launch date holds any of them back from a search.
+                 Every second week is a launch date, from the first with 104
+                 weeks before it.
   iowa_category  The same counties, one category: the category code with the
-                 largest sales in the first 104 weeks. Reported, not judged.
+                 largest sales in those 57 weeks. Reported, not judged.
 
 Simulated panels (truth known, 50 markets): ``stable`` (equal noise, seasons
 that differ by market), ``mixed`` (noise and exposure to two common shocks
@@ -55,9 +57,8 @@ one: both size checks pass on the weeks the promise is computed from.
 
 Setups: ``free``; ``must`` (two largest markets always treated; California and
 New York for the claims); ``both`` (also the next three largest never treated).
-Which markets are largest is decided before any list is scored, on the last 104
-weeks. For ``must``, the setup of the decision rules, leaving out the weeks that a
-holdout keeps back gives the same two markets at every launch date and history length.
+Which markets are largest is decided before any list is scored, on up to 104 weeks
+that end where the weeks of ``holdout_M`` begin.
 
 Measures, over the launch dates where the method and at least one random list
 have a promise, each date with equal weight:
@@ -140,6 +141,7 @@ BASE_SEED = 20261233
 N, N_PRE, N_POST, ALPHA, POWER, DRAWS = 50, 12, 4, 0.05, 0.8, 500
 POOL, SMALL, REPEATS = 10000, 100, 20
 MIN_WEEKS = 47  # 32 placebo dates, the least diagnose_design accepts
+FIRST_WEEKS = 104 - MIN_WEEKS  # what the earliest search on the Iowa panels may see
 HISTORIES, COUNTS = (52, 104, 208), (5, 10, 20)
 SETUPS = ("free", "must", "both")
 REAL_STEPS = {"state_claims": 9, "iowa_sales": 2, "iowa_category": 2}
@@ -313,6 +315,11 @@ def late_weeks(weeks):
     return late if weeks - late >= MIN_WEEKS else 0
 
 
+def before_holdout(history):
+    """The weeks that decide which markets are largest: a holdout keeps none of them back."""
+    return history[: len(history) - late_weeks(len(history))][-104:]
+
+
 def choose(kind, history, k, always, never, rng, seed):
     """Every method's lists and promised effects at one launch date."""
     open_markets = np.setdiff1d(np.arange(N), np.concatenate([always, never]))
@@ -391,7 +398,7 @@ def one_case(task):
     else:
         values, largest_first = PANELS[source]
         history, later = values[index - weeks : index], values[index : index + N_POST][None]
-        largest = largest_first(values[index - min(weeks, 104) : index])
+        largest = largest_first(before_holdout(history))
     always = largest[:2] if setup != "free" else largest[:0]
     never = largest[2:5] if setup == "both" else largest[:0]
     seed = int(rng.integers(2**31))
@@ -424,7 +431,7 @@ def compare_with_library(task):
     source, weeks, k, setup, index, kind = task
     values, largest_first = PANELS[source]
     history = values[index - weeks : index]
-    always = largest_first(history[-104:])[:2]
+    always = largest_first(before_holdout(history))[:2]
     methods, _ = choose(kind, history, k, always, always[:0], np.random.default_rng(index), index)
     late, gaps, promises = late_weeks(weeks), [], 0
     parts = [(f"search_{POOL}", history)]
@@ -516,8 +523,8 @@ def load_panels(folder, pool):
     wide = totals.groupby(level=[0, 2]).sum().unstack(level=0)
     weeks = pd.date_range(wide.index.min(), wide.index.max(), freq="7D")[1:-1]
     wide = wide.reindex(weeks)
-    names = wide.iloc[:104].sum().nlargest(N).index.sort_values()
-    first = totals[totals.index.get_level_values(2).isin(weeks[:104])]
+    names = wide.iloc[:FIRST_WEEKS].sum().nlargest(N).index.sort_values()
+    first = totals[totals.index.get_level_values(2).isin(weeks[:FIRST_WEEKS])]
     category = first.groupby(level=1).sum().idxmax()
     one = totals.xs(category, level=1).unstack(level=0).reindex(weeks)[names]
     claims = pd.read_csv(download(CLAIMS_URL, folder / "ar539.csv"), usecols=["st", "c2", "c3"])
@@ -807,7 +814,7 @@ def main():
         judged = [t for t in tasks if t[0] in REAL_STEPS and t[3] == "must"]
         sample = judged[:: max(1, len(judged) // 24)]
         compared = pool.map(compare_with_library, sample, chunksize=1)
-        difference = max(c[0] for c in compared)
+        difference = max((c[0] for c in compared), default=0.0)  # none in a sparse trial
         print(
             f"diagnose_design: {sum(c[1] for c in compared)} runs, {sum(c[2] for c in compared)} "
             f"with a promise, largest difference {difference:.1e}, "

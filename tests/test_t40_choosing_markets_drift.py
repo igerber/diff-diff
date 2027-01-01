@@ -88,6 +88,7 @@ def test_settings():
         'TwoWayFixedEffects(cluster="state", vcov_type="hc2_bm")',
         "cohort_periods=[N_HISTORY - N_CAMPAIGN + 1]",
         "power=0.8",
+        "effect_sizes=[USEFUL_LIFT],",
         "N_SEARCH, N_RANDOM, N_LATE = 5_000, 20, 47",
         "range(208, len(claims) - N_CAMPAIGN + 1, 9)",
     ):
@@ -220,7 +221,7 @@ def test_steps_for_your_own_data(simulated):
     """The changes the text names are enough to run another panel, with other markets."""
     rng = np.random.default_rng(3)
     weeks = pd.date_range("2020-01-04", periods=260, freq="W-SAT")
-    markets = [f"market {i}" for i in range(30)]
+    markets = [19001 + 2 * i for i in range(30)]  # numbers, such as county codes
     launch = [line for line in cell_with("USEFUL_LIFT = ").splitlines() if "launch = " in line]
     assert len(launch) == 1
     sales = np.exp(8 + rng.normal(0, 1, 30) + rng.normal(0, 0.1, (260, 30)))
@@ -230,7 +231,7 @@ def test_steps_for_your_own_data(simulated):
     for source, _ in code_cells():
         if "def download_claims" in source:
             continue
-        source = source.replace('["CA", "NY"]', '["market 0", "market 1"]')
+        source = source.replace('["CA", "NY"]', "[19001, 19003]")
         source = source.replace(launch[0], "launch = len(claims)")
         source = source.replace("range(208,", "range(N_HISTORY,")
         source = source.replace("SIZES = (5, 10, 20)", "SIZES = (5, 10)")
@@ -244,6 +245,17 @@ def test_steps_for_your_own_data(simulated):
     with pytest.raises(ValueError, match="no past campaign to replay"):
         run(replay, two_years)
 
+    # A search that never finds a passing list keeps its row and its place in the charts.
+    no_winner = dict(namespace)
+    run(cell_with("def choices(").replace("N_LATE = 5_000,", "N_LATE = 200,"), no_winner)
+    no_winner["best_list"] = lambda changes, lists: lists[:0]
+    shown = run(replay, no_winner)
+    assert no_winner["scores"].loc["best of 5,000", "dates"].tolist() == [0, 0]
+    assert no_winner["scores"].loc["best of 5,000", "needed"].isna().all()
+    assert "at least 0 for every way" in shown
+    for cell in ("def chart(", "All five ways"):
+        run(cell_with(cell), no_winner)
+
     # One size, and no list that passes: shown as missing instead of an error.
     namespace["SIZES"] = (5,)
     namespace["chart"](["random", "best of 5,000"], "One size")
@@ -252,6 +264,17 @@ def test_steps_for_your_own_data(simulated):
     assert missing["dates"] == 0 and missing.drop("dates").isna().all()
     namespace["passes"] = lambda estimates, half_widths: np.zeros(estimates.shape[1], dtype=bool)
     assert "no list passes the check" in run(cell_with("one_draw = "), namespace)
+
+
+@pytest.mark.parametrize(
+    "must_have, sizes", [("list('ABCDEF')", "(5, 10)"), ("['A', 'B']", "(5, 20)")]
+)
+def test_sizes_need_room_for_the_must_haves(simulated, must_have, sizes):
+    """Six must-haves do not fit into 5; 20 do not fit into 2 and half of the other 24."""
+    namespace = dict(simulated, STATES=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    source = cell_with("USEFUL_LIFT = ").replace('["CA", "NY"]', must_have)
+    with pytest.raises(ValueError, match="every size needs room for the must-haves"):
+        run(source.replace("SIZES = (5, 10, 20)", f"SIZES = {sizes}"), namespace)
 
 
 # --------------------------------------------------------------------------- #
@@ -272,6 +295,8 @@ STEADY = (
 QUOTES = [
     ("15% is **0.140** in logs", r"15%, which is 0\.140 in logs"),
     ("claims by **43%**, with 10 by **30%**, with 20 by **28%**", r"lift of 43%\n(.*\n)+.*lift of 30%\n(.*\n)+.*lift of 28%"),
+    ("found at **31%**, **55%** and **66%** of the past dates", r"found at 31% of(.*\n)+.*found at 55% of(.*\n)+.*found at 66% of"),
+    ("found at **66%** of the past dates, up from 55%", r"CA NY MA NE VA WV UT GA DE AL\n(.*\n){3} +a rise of 15% is found at 66% of"),
     ("at **20.2%** of the past dates", r"5 states:\n.*\n +placebo_dates +false effects 20\.2%, limit 23\.1%"),
     ("shows an effect of 0.176, give or take 0.114", r" 5 states: estimate \+0\.176 \+/- 0\.114"),
     ("falls from **31%** with 5 states to **20%** with 10 and **16%** with 20", RANDOM),
