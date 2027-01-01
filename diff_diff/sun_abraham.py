@@ -49,7 +49,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
-from diff_diff.conley import _warn_negative_variance
+from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -2281,7 +2281,7 @@ class SunAbraham(BaseEstimator):
             if _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
         if _withheld_reason is None and None in _negative_variance:
-            _withheld_reason = "its estimated variance is negative"
+            _withheld_reason = _NEGATIVE_VARIANCE_REASON
         if self.vcov_type == "conley":
             _negative = [
                 f"cohort effect (g={g}, e={e})"
@@ -2447,6 +2447,8 @@ class SunAbraham(BaseEstimator):
 
         self.results_._headline_se_withheld = _withheld_reason is not None
         self.results_._inference_withheld_reason = _withheld_reason
+        if _withheld_reason == _NEGATIVE_VARIANCE_REASON:
+            self.results_._withheld_for = "variance"
 
         _cells = [cell for cell in coef_index_map if np.isfinite(cohort_effects[cell])]
         _used = np.ones(len(df_reg), dtype=bool) if survey_weights is None else survey_weights > 0

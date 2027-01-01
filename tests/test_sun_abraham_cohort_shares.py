@@ -502,6 +502,7 @@ class TestConley:
         single = res.event_study_effects[first]
         assert_nan_inference({k: getattr(res, k) for k in ("se", "t_stat", "p_value", "conf_int")})
         assert np.isfinite(res.att) and res.inference_df is None
+        assert res._withheld_for == "variance"  # the power functions go by this
         assert_nan_inference({k: single[k] for k in ("se", "t_stat", "p_value", "conf_int")})
         assert np.isnan(res.event_study_df[first])
         at = res.event_study_vcov_index.index(first)
