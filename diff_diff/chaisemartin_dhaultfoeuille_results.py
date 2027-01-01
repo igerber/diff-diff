@@ -1211,8 +1211,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             or path_placebo_has_finite_bootstrap_se
             or path_sup_t_has_finite_crit
         )
-        # Withheld on purpose: the reasons are printed above, the draws did not fail.
-        withheld = bool(getattr(self, "inference_notes", None))
+        # Withheld on purpose: the reasons are printed above, the draws did not fail. A
+        # reason for another effect (one path, say) does not explain the headline.
+        withheld = bool(getattr(self, "_headline_se_withheld", False))
+        if not np.isfinite(self.att) and self.event_study_effects:
+            # trends_linear: there is no headline effect, the horizons are.
+            notes = getattr(self, "inference_notes", None) or {}
+            withheld = all(f"horizon {h}" in notes for h in self.event_study_effects)
         # The delta notes describe the headline interval, so they need one.
         headline_ci_finite = bool(np.isfinite(self.se)) and bool(np.all(np.isfinite(self.conf_int)))
         if (
