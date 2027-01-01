@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from scipy.linalg import hadamard
 
 from diff_diff import (
     BusinessReport,
@@ -25,6 +26,8 @@ from diff_diff import (
     chaisemartin_dhaultfoeuille,
     compute_honest_did,
 )
+from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus
+from diff_diff.survey import _replicate_scale_of_weights
 from tests.conftest import assert_nan_inference
 
 NEVER = 99
@@ -761,6 +764,30 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
     assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
     assert row["p_value"] == pytest.approx(2 * stats.t.sf(abs(row["effect"] / se), df))
+
+
+@pytest.mark.parametrize("mse", [True, False])
+@pytest.mark.parametrize("common", [1.0, 3.0])
+@pytest.mark.parametrize("method", ["SDR", "JK1"])
+def test_a_unit_drawn_with_certainty_with_unbalanced_replicates(method, common, mse):
+    """Unit 0 has the same factor in every replicate; the replicates' total weight is
+    not that of the full weights on average, so the factor is not 1 on their scale."""
+    options = {"replicate_method": method, "mse": mse}
+    if method == "SDR":
+        row = hadamard(16)[:12]
+        factors = np.vstack([np.ones(16), 1 + 2**-1.5 * (row[:11] - row[1:])])
+        weights = np.r_[5.0, 1.0, 2.0, np.tile([5.0, 1.0, 2.0], 3)]
+    else:  # the replicate without the largest sampled unit does not count
+        factors = np.vstack([np.ones(3), 1.5 * (1 - np.eye(3))])
+        weights = np.array([2.0, 1.0, 1.0, 3.0])
+        options["replicate_rscales"] = [2 / 3, 2 / 3, 0]
+    n, columns = len(weights), [f"r{j}" for j in range(factors.shape[1])]
+    data = pd.DataFrame(common * factors * weights[:, None], columns=columns).assign(pw=weights)
+    design = SurveyDesign(weights="pw", replicate_weights=columns, **options).resolve(data)
+    assert _replicate_scale_of_weights(design) != pytest.approx(common, abs=1e-2)
+    codes = _replicate_group_psus(design, np.arange(n), np.arange(n), weights, n)
+    assert codes[0] == -1
+    assert (codes[1:3] >= 0).all() and codes[1] != codes[2]
 
 
 def test_differences_below_the_tolerance_count_as_rounding():

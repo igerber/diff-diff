@@ -5371,11 +5371,10 @@ def _replicate_group_psus(
     The replicate variance of group scores depends on their totals over these groups
     only, as the Taylor variance depends on the totals of the PSUs. ``rows`` are the
     observations with a positive weight and ``group`` their groups. The code is -1 for
-    groups without such rows and for those that no replicate moves: like a PSU drawn
-    with certainty, they add no sampling variance by design.
+    groups without such rows and for those with the same factor in every replicate:
+    like a PSU drawn with certainty, they add no sampling variance by design. The
+    factor need not be 1, since the replicates can be on another scale.
     """
-    from diff_diff.survey import _replicate_scale_of_weights
-
     codes = np.full(n_groups, -1, dtype=np.int64)
     replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
     columns = _variance_replicate_columns(resolved)
@@ -5383,22 +5382,16 @@ def _replicate_group_psus(
     columns = columns[np.asarray((replicates > 0).any(axis=0))[columns]]
     if not len(columns) or not len(rows):
         return codes
-    rep_scale = _replicate_scale_of_weights(resolved)
     present, cell = np.unique(group[rows], return_inverse=True)
     # Columns with scale zero are not in the variance and cannot tell PSUs apart
     unit, _, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
     of_group = np.bincount(cell, weights=weights[rows])
 
     def factor(r: int) -> np.ndarray:
-        col = replicates[rows, r]
-        if rep_scale != 1.0:
-            col = col / rep_scale
-        in_replicate = col * (1.0 if resolved.combined_weights else weights[rows])
+        in_replicate = replicates[rows, r] * (1.0 if resolved.combined_weights else weights[rows])
         return np.bincount(cell, weights=in_replicate) / of_group
 
-    center = np.ones(len(present))
-    if not resolved.mse:
-        center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
+    center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
     moved = np.zeros(len(present), dtype=bool)
     for r in columns:
         value = factor(r)
