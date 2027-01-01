@@ -472,7 +472,7 @@ class TestConsumers:
 
     @pytest.mark.parametrize("launch", [14, 2], ids=["no standard error", "no forecast"])
     def test_sample_size_search_stops_when_every_history_is_too_short(self, launch):
-        """More units do not help, so it stops at the second size and says why."""
+        """It says why when it reaches the largest size."""
         sizes = []
 
         def generator(n_units, seed, **_):
@@ -486,16 +486,16 @@ class TestConsumers:
                     ForecastedTreatmentEffects(3),
                     data_generator=generator,
                     estimator_kwargs=COLUMNS,
-                    n_simulations=3,
+                    n_simulations=1,
                     seed=1,
                     progress=False,
                 )
-        assert sorted(set(sizes)) == [20, 100]
+        assert sorted(set(sizes)) == [20, *(100 * 2**k for k in range(10))]
 
     @pytest.mark.parametrize("short", [14, 2], ids=["no standard error", "no forecast"])
     @pytest.mark.parametrize(
         "enough_from, n_range",
-        [(21, (20, 21)), (23, (20, 26)), (99, (20, 24)), (11, None), (21, None)],
+        [(21, (20, 21)), (23, (20, 26)), (99, (20, 24)), (11, None), (21, None), (101, None)],
     )
     def test_sample_size_search_passes_sizes_with_too_short_histories(
         self, short, enough_from, n_range

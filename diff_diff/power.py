@@ -60,11 +60,11 @@ class _NegativeVarianceError(ValueError):
 
 
 class _AllWithheldError(RuntimeError):
-    """Every replicate was one of the first two errors, which a larger sample can cure."""
+    """Every replicate was one of the first two errors or had too short a history.
 
-
-class _AllShortError(RuntimeError):
-    """Every replicate had too short a history, which more units alone do not cure."""
+    A larger sample can cure the first two, and the third if the data generator gives a
+    larger sample a longer history.
+    """
 
 
 @dataclass
@@ -2750,7 +2750,7 @@ def simulate_power(
                 continue
 
         if n_short and n_short == n_simulations:
-            raise _AllShortError(
+            raise _AllWithheldError(
                 "All simulations failed: the history before the launch is too short. "
                 f"Last error: {last_error}"
             )
@@ -3374,22 +3374,18 @@ def simulate_sample_size(
     RuntimeError
         If every replicate of a search step fails (see :func:`simulate_power`). A
         sample size at which every replicate has a single cluster or unit on one side,
-        or no inference because the slopes of the covariates are not identified, does
-        not stop the search: it counts as power 0, unless it is the largest one tried
-        (the upper end of ``n_range``, or of the automatic range). The same
-        holds for too short a history in every replicate. Without ``n_range``, the search
-        stops if that is so at the first two sizes, because more units do not lengthen a
-        history.
+        no inference because the slopes of the covariates are not identified, or too
+        short a history, does not stop the search: it counts as power 0, unless it is
+        the largest one tried (the upper end of ``n_range``, or of the automatic range).
     ValueError
         If the upper end of ``n_range`` is below the number of units that
         :class:`ForecastedTreatmentEffects` needs.
 
     Notes
     -----
-    A replicate without inference for one of these two reasons, because its
-    estimated variance is negative, or because its history is too short, counts as a
-    non-rejection in the power of a search step if other replicates have inference.
-    ``simulate_power()`` leaves it out of ``power`` and counts it in
+    A replicate without inference for one of these three reasons, or because its
+    estimated variance is negative, counts as a non-rejection in the power of a search
+    step if other replicates have inference. ``simulate_power()`` leaves it out of ``power`` and counts it in
     ``n_simulation_failures``.
 
     Examples
@@ -3475,8 +3471,6 @@ def simulate_sample_size(
         survey_config=survey_config,
     )
 
-    n_all_short: List[int] = []  # sizes at which every history was too short
-
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
@@ -3484,17 +3478,9 @@ def simulate_sample_size(
                 step = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
             pwr = _search_step_power(step)
         except _AllWithheldError:
-            # One unit on a side, or slopes that are not identified: no p-value at this n, so
-            # look at larger samples.
+            # One unit on a side, slopes that are not identified, or too short a history: no
+            # p-value at this n, so look at larger samples.
             if largest:
-                raise
-            pwr = 0.0
-        except _AllShortError:
-            # Only a generator that lengthens the history with n can do better at a larger n.
-            # Without a range, two sizes that are all too short end the search: it would
-            # otherwise double n up to its limit for nothing.
-            n_all_short.append(n)
-            if largest or (n_range is None and len(n_all_short) == len(search_path) + 1 == 2):
                 raise
             pwr = 0.0
         search_path.append({"n_units": float(n), "power": pwr})
