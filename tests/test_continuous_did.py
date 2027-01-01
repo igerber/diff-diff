@@ -4886,7 +4886,8 @@ class TestJackknifeVariance:
 
     @pytest.mark.parametrize("mse", [True, False])
     def test_a_replicate_of_units_without_full_weight(self, mse):
-        """A column that is positive only on them is no replicate."""
+        """A column that is positive only on them is no replicate: the same fit as with
+        combined weights, where the column is all zero."""
         from diff_diff import SurveyDesign
 
         unit, y, periods = self._frame((2,), (1, 2, 3), doses=np.tile([1.0, 2.0], 15))
@@ -4897,17 +4898,13 @@ class TestJackknifeVariance:
         args = {**args, "combined_weights": False, "mse": mse}
         kw = dict(treatment_type="discrete")
         # Not all JK1 columns: the linear contrasts of a full set average 0, so that an
-        # empty column counted among them would not move their centre.
-        args["replicate_weights"] = args["replicate_weights"][:-3]
-        R = len(args["replicate_weights"])
-        more = {
-            **args,
-            "replicate_weights": [*args["replicate_weights"], "empty"],
-            "replicate_scale": (R - 1) / R,
-            "replicate_rscales": np.ones(R + 1),
-        }
-        want = self._fit(unit, y, periods, SurveyDesign(**args), **kw)
-        got = self._fit(unit, y, periods, SurveyDesign(**more), **kw)
+        # estimate of 0 from the empty column would not move their centre.
+        args["replicate_weights"] = names = [*args["replicate_weights"][:-3], "empty"]
+        product = unit.assign(**{name: unit[name] * unit["w"] for name in names})
+        assert (product["empty"] == 0).all()
+        combined = SurveyDesign(**{**args, "combined_weights": True})
+        want = self._fit(product, y, periods, combined, **kw)
+        got = self._fit(unit, y, periods, SurveyDesign(**args), **kw)
         np.testing.assert_allclose(self._got(got), self._got(want), rtol=1e-10)
         assert got.overall_acrt_se == pytest.approx(want.overall_acrt_se, rel=1e-10)
         assert got.overall_acrt_conf_int == pytest.approx(want.overall_acrt_conf_int, rel=1e-10)
