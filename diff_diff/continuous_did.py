@@ -1181,9 +1181,10 @@ def _error_pool(
 _ErrorPool = Tuple[np.ndarray, np.ndarray, float]
 # A peer is drawn from only if its own error makes up this share of its residual's variance.
 _MIN_SHAPE_SHARE = 0.8 - 1e-8
-# Fewer peers than this show too little of the tails: with 200 peers and an event in 2 to 4%
-# of the units, 95% intervals from peer draws covered 90 to 91% (93 to 94% with 500).
-_MIN_SHAPE_PEERS = 500
+# Fewer peers than this show too little of the tails: with 200 peers and a jump in 2 to 4% of
+# the units, 95% intervals from peer draws covered 90 to 91% (93 to 94% with 500). The
+# interval then runs to the outer limits of the ones from peer and from normal draws.
+_MANY_PEERS = 500
 
 
 def _own_error_share(
@@ -1243,6 +1244,11 @@ def _resample_exact_errors(
     peer, prob, mean_variance = pool
     mapped = _error_pool_quantiles(peer, prob, ndtr(draws))
     return (mapped + np.sqrt(mean_variance) * mean_noise) / np.sqrt(1.0 + mean_variance)
+
+
+def _few_peers(pool: _ErrorPool) -> bool:
+    """The variance of the peers' mean is one over their number."""
+    return pool[2] > 1.0 / _MANY_PEERS
 
 
 def _unit_error_sd(sigma: float, w: np.ndarray, weight_type: Optional[str]) -> np.ndarray:
@@ -2383,10 +2389,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Each cell standardizes its own pool and counts frequency weights as
         observations. Overall and dose targets that combine several post-treatment
         cells of the unit keep the normal draws, as does any target whose pool is
-        missing or unusable (fewer than 500 suitable peers). Event-study bins use
-        their own cells. Peers must share the unit's error distribution. For rare
-        events (such as 2% of the units) coverage can be a few points lower than
-        with normal draws.
+        missing or unusable (fewer than 20 suitable peers). With fewer than 500
+        suitable peers the interval runs to the outer limits of the ones from peer
+        and from normal draws: it is never narrower than with normal draws alone,
+        and often covers more than its level. Event-study bins use their own
+        cells. Peers must share the unit's error distribution, and a jump that
+        hardly any of them shows is missed.
         Several cells average, and
         several cohorts add the sampling variability of the cohort shares. With survey
         weights the analytical SE is the square root of the design-based variance
@@ -4196,11 +4204,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "Bootstrap intervals use a reflected, standardized peer residual plus a normal "
                 "term for the error in the peers' mean, rescaled to variance one. Frequency "
                 "weights count as observations. Overall and dose targets that combine several "
-                "post-treatment cells of that unit, and targets with fewer than 500 suitable "
-                "peers, keep the "
-                "normal draw. Each event-study bin uses its own cells. Peers must share the unit's error distribution. For rare "
-                "events (such as 2% of the units) coverage can be a few points lower than with "
-                "normal draws"
+                "post-treatment cells of that unit, and targets with fewer than 20 suitable "
+                "peers, keep the normal draw. With fewer than 500 suitable peers the interval "
+                "runs to the outer limits of the ones from peer and from normal draws. Each "
+                "event-study bin uses its own cells. Peers must share the unit's error "
+                "distribution, and a jump that hardly any of them shows is missed"
                 if _bootstrap_ran
                 else "Intervals that rest on that unit assume its error is close to normal"
             )
@@ -5957,7 +5965,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 rounding = ROUNDING_SE_RTOL * (
                     pool_scales[bool(treated_mask[pool_units[0]])] or 0.0
                 )
-                if count >= _MIN_SHAPE_PEERS and np.max(np.abs(pool_resid[shown])) > rounding:
+                if count >= _MIN_ERROR_DF and np.max(np.abs(pool_resid[shown])) > rounding:
                     me_pool = _standardize_error_pool(
                         peer[shown],
                         None if frequencies is None else frequencies[shown],
@@ -6847,6 +6855,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             mean_noise = rng.standard_normal((self.n_bootstrap, len(me_units)))
         z_overall = z_me
         peer_targets = np.zeros(2 + 2 * n_grid, dtype=bool)
+        outer_targets = np.zeros(2 + 2 * n_grid, dtype=bool)  # few peers: both kinds of draws
         if z_me is not None and mean_noise is not None:
             # A unit with several post-treatment cells keeps its normal draw: the plug-in
             # variance is then a bound, and a skewed draw of that size would move the interval.
@@ -6869,7 +6878,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 mapped = _resample_exact_errors(raw, pool, mean_noise[:, cols])
                 if mapped is not raw:
                     z_overall[:, cols] = mapped
-                    peer_targets |= np.any(m_term[cols] != 0, axis=0)
+                    reached = np.any(m_term[cols] != 0, axis=0)
+                    peer_targets |= reached
+                    if _few_peers(pool):
+                        outer_targets |= reached
         # Jackknife standard errors (Note #21): the multipliers give a score its linear
         # variance exactly, so scaling its draws gives them the jackknife's. Where the
         # linear variance is only rounding, one normal column stands in, drawn after
@@ -6896,6 +6908,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             draws = all_weights @ psi
             if replaced is not None:
                 draws = rescaled(draws, psi, replaced[0])
+            normal_draws = None
+            if z_me is not None and outer_targets.any():
+                normal_draws = draws + z_me @ m_term
             if z_overall is not None:
                 draws = draws + z_overall @ m_term
         boot_att_glob = original_att + draws[:, 0]
@@ -6913,6 +6928,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         estimated_periods = {e for _, e in es_cells}
         es_keys = sorted(estimated_periods.intersection(event_study_effects or {}))
         boot_es: Dict[int, np.ndarray] = {}
+        boot_es_normal: Dict[int, np.ndarray] = {}
         es_withheld: set = set()
         es_peer: set = set()
         for e in es_keys:
@@ -6939,6 +6955,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 if z_me is not None and len(units_bin):
                     cols = [me_col[int(u)] for u in units_bin]
                     z_bin = z_me[:, cols]
+                    few = False
                     for k in np.flatnonzero(m_bin):
                         g = precomp["unit_cohorts"][units_bin[k]]
                         pool = gt_bootstrap_info[es_cells[g, e]].get("missing_error_pool")
@@ -6948,26 +6965,47 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         mapped_bin = _resample_exact_errors(raw, pool, mean_noise[:, cols[k]])
                         if mapped_bin is not raw:
                             es_peer.add(e)
+                            few = few or _few_peers(pool)
                         z_bin[:, k] = mapped_bin
+                    if few:
+                        boot_es_normal[e] = boot_es[e] + z_me[:, cols] @ m_bin
                     boot_es[e] = boot_es[e] + z_bin @ m_bin
 
         # Compute statistics
         result: Dict[str, Any] = {}
 
         def bootstrap_stats(
-            effect: float, samples: np.ndarray, context: str, uses_peers: bool
+            effect: float,
+            samples: np.ndarray,
+            context: str,
+            uses_peers: bool,
+            normal: Optional[np.ndarray],
         ) -> Tuple[float, Tuple[float, float], float]:
-            se, ci, p = compute_effect_bootstrap_stats(
-                effect, samples, alpha=self.alpha, context=context
-            )
-            if uses_peers and np.isfinite(p):
-                # The stats helper already computes the tail picked by the estimate's sign.
-                other_tail = -1.0 if effect >= 0 else 1.0
-                p = min(
-                    p,
-                    compute_bootstrap_pvalue(other_tail, samples[np.isfinite(samples)]),
+            """Statistics of the draws; with ``normal``, the outer limits of both kinds."""
+            sign = 1.0 if effect >= 0 else -1.0
+            stats = []
+            for dist in (samples,) if normal is None else (samples, normal):
+                se, ci, p = compute_effect_bootstrap_stats(
+                    effect, dist, alpha=self.alpha, context=context
                 )
-            return se, ci, p
+                # The helper computes the tail picked by the estimate's sign.
+                other = p
+                if uses_peers and np.isfinite(p):
+                    other = compute_bootstrap_pvalue(-sign, dist[np.isfinite(dist)])
+                stats.append((se, ci, p, other))
+            # Each tail is the larger one, so that the p-value agrees with the outer limits.
+            # The last standard error is that of the normal draws, where there are any.
+            ci = (
+                float(np.min([c[0] for _, c, _, _ in stats])),
+                float(np.max([c[1] for _, c, _, _ in stats])),
+            )
+            p = min(float(np.max([x[2] for x in stats])), float(np.max([x[3] for x in stats])))
+            return stats[-1][0], ci, p
+
+        def normal_samples(effect: float, column: int) -> Optional[np.ndarray]:
+            if normal_draws is None or not outer_targets[column]:
+                return None
+            return effect + normal_draws[:, column]
 
         # Per-grid-point
         att_d_se = np.full(n_grid, np.nan)
@@ -6986,6 +7024,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 boot_att_d[:, idx],
                 f"ATT(d) at grid point {idx}",
                 peer_targets[2 + idx],
+                normal_samples(original_att_d[idx], 2 + idx),
             )
             att_d_se[idx] = se
             att_d_ci_lower[idx] = ci[0]
@@ -6997,6 +7036,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 boot_acrt_d[:, idx],
                 f"ACRT(d) at grid point {idx}",
                 peer_targets[2 + n_grid + idx],
+                normal_samples(original_acrt_d[idx], 2 + n_grid + idx),
             )
             acrt_d_se[idx] = se
             acrt_d_ci_lower[idx] = ci[0]
@@ -7013,13 +7053,23 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         result["acrt_d_p"] = acrt_d_p
 
         # Overall
-        se, ci, p = bootstrap_stats(original_att, boot_att_glob, "overall ATT_loc", peer_targets[0])
+        se, ci, p = bootstrap_stats(
+            original_att,
+            boot_att_glob,
+            "overall ATT_loc",
+            peer_targets[0],
+            normal_samples(original_att, 0),
+        )
         result["overall_att_se"] = se
         result["overall_att_ci"] = ci
         result["overall_att_p"] = p
 
         se, ci, p = bootstrap_stats(
-            original_acrt, boot_acrt_glob, "overall ACRT_glob", peer_targets[1]
+            original_acrt,
+            boot_acrt_glob,
+            "overall ACRT_glob",
+            peer_targets[1],
+            normal_samples(original_acrt, 1),
         )
         result["overall_acrt_se"] = se
         result["overall_acrt_ci"] = ci
@@ -7036,6 +7086,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     boot_es[e],
                     f"event study e={e}",
                     e in es_peer,
+                    boot_es_normal.get(e),
                 )
                 es_se[e] = se_e
                 es_ci[e] = ci_e

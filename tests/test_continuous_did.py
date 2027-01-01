@@ -11772,13 +11772,16 @@ class TestExactFitBootstrapPeerDraws:
         mapped = _resample_exact_errors(draws, weighted, noise)
         np.testing.assert_allclose(mapped, _resample_exact_errors(draws, expanded, noise))
 
-    def test_three_point_coverage(self, monkeypatch):
+    @pytest.mark.parametrize("n_peers", [200, 500])  # 200: both kinds of draws
+    def test_three_point_coverage(self, monkeypatch, n_peers):
         import diff_diff.continuous_did as module
 
         peer_hits, normal_hits = [], []
         for i in range(160):
             rng = np.random.default_rng(1072 + i)
-            data = self._panel(rng.choice([-1.0, 0.0, 1.0], 701, p=[0.1, 0.8, 0.1]))
+            dose = np.repeat([1.0, 2.0, 0.0], [n_peers, 1, 200])
+            errors = rng.choice([-1.0, 0.0, 1.0], len(dose), p=[0.1, 0.8, 0.1])
+            data = self._panel(errors, dose=dose)
             kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=3091 + i)
             peer = _ef_fit(data, **kw).dose_response_att
             with monkeypatch.context() as m:
@@ -11796,6 +11799,45 @@ class TestExactFitBootstrapPeerDraws:
         # Pair the trials so the gain measures intervals on the same panels.
         assert np.mean(peer_hits) > 0.90
         assert np.mean(np.subtract(peer_hits, normal_hits, dtype=int)) >= 0.10
+
+    @pytest.mark.parametrize("lone", [False, True])
+    def test_few_peers_give_the_outer_limits(self, monkeypatch, lone):
+        """Below 500 peers: the limits of both kinds of draws, the SE of the normal ones."""
+        import diff_diff.continuous_did as module
+
+        rng = np.random.default_rng(5)
+        n_peers = 200
+        dose = np.r_[2.0, np.zeros(n_peers)] if lone else np.repeat([1.0, 2, 0], [n_peers, 1, 900])
+        errors = (rng.uniform(size=len(dose)) < 0.1) - 0.1
+        target = 0 if lone else n_peers
+        errors[target] = -3.55  # near zero, so that the p-values differ
+        data = self._panel(errors, dose=dose)
+        kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=999, seed=4)
+
+        def rows():
+            fit = _ef_fit(data, **kw)
+            att = fit.dose_response_att
+            got = [(att.conf_int_lower[0], att.conf_int_upper[0], att.se[0], att.p_value[0])]
+            if lone:
+                es = fit.aggregate("event_study").to_dataframe().set_index("event_time").loc[0]
+                got += [
+                    (*fit.conf_int, fit.se, fit.p_value),
+                    (es["conf_int_lower"], es["conf_int_upper"], es["se"], es["p_value"]),
+                ]
+            return np.array(got)
+
+        got = rows()
+        with monkeypatch.context() as m:
+            m.setattr(module, "_MANY_PEERS", 20)
+            peer = rows()
+        with monkeypatch.context() as m:
+            m.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
+            normal = rows()
+        assert (peer[:, 0] != normal[:, 0]).all() and (peer[:, 1] != normal[:, 1]).all()
+        np.testing.assert_array_equal(got[:, 0], np.minimum(peer[:, 0], normal[:, 0]))
+        np.testing.assert_array_equal(got[:, 1], np.maximum(peer[:, 1], normal[:, 1]))
+        np.testing.assert_array_equal(got[:, 2], normal[:, 2])
+        np.testing.assert_array_equal(got[:, 3], np.maximum(peer[:, 3], normal[:, 3]))
 
     def test_bernoulli_coverage(self):
         rng = np.random.default_rng(1072)
@@ -12007,7 +12049,7 @@ class TestExactFitBootstrapPeerDraws:
         assert got[0][0] > 0
         np.testing.assert_allclose(got[0], got[1], rtol=1e-9)
 
-    @pytest.mark.parametrize("extra", [0, 499, 500])
+    @pytest.mark.parametrize("extra", [0, 19, 20])
     def test_peers_in_pairs_do_not_show_the_error_shape(self, monkeypatch, extra):
         """Two units alone at a dose have opposite residuals, whatever their errors are."""
         import diff_diff.continuous_did as module
@@ -12024,8 +12066,8 @@ class TestExactFitBootstrapPeerDraws:
         kw = dict(treatment_type="discrete", dvals=[42.0], n_bootstrap=199, seed=4)
         fit = _ef_fit(self._panel(errors, dose=dose), **kw).dose_response_att
         assert np.isfinite(fit.se[0]) and fit.se[0] > 0
-        if extra == 500:  # only the units that share a dose with many others are drawn from
-            peers = errors[80:580] - errors[80:580].mean()
+        if extra == 20:  # only the units that share a dose with many others are drawn from
+            peers = errors[80:100] - errors[80:100].mean()
             np.testing.assert_allclose(seen[0][0], np.sort(-peers / peers.std()))
         else:
             assert not seen
