@@ -916,10 +916,13 @@ inference; when that holds for the units at one discrete dose level, only ATT(d)
 on that level (and overall ACRT when it does) do, with one UserWarning. Units in
 certainty or census strata and the universal-base reference cell are exempt.
 With strata, FPC, PSUs or replicate weights `se` (overall ATT) and the event-study SEs come from a
-delete-one-PSU jackknife (or the means computed again per replicate), and so does the control mean's part of ATT(d) and of the
-discrete ACRT(d_1) and overall ACRT. They stay valid when one PSU carries most of a side, and differ from
+delete-one-PSU jackknife (or the means computed again per replicate), and so do, in the dose targets, the control mean's part, the
+cohort shares (several cohorts) and overall ACRT's average over the treated doses. They follow a PSU that carries most of a side, where the linear SEs are far too small, but with few PSUs on a side
+the 95% intervals can still under-cover (about 0.90 for overall ACRT with one dominant PSU among seven). They differ from
 CallawaySantAnna's default SEs (they correspond to its `vcov_type="jackknife"`). `se` and the bins are NaN with a UserWarning for a cohort with
-one treated unit, and when a replicate leaves a cell without treated or control weight (REGISTRY ContinuousDiD, Note 21).
+one treated unit, and when a replicate leaves a cell without treated or control weight. Overall ACRT is NaN too when one PSU
+holds a contributing cohort, or a replicate leaves it without weight. Exempt are a PSU in a census or certainty stratum and, unless one PSU
+holds the whole cohort, a degree-1 spline without knots (the same slope at every dose) (REGISTRY ContinuousDiD, Note 21).
 
 `treatment_type="discrete"` fits a **saturated regression** for a multi-valued dose: one indicator per
 distinct dose level, so without covariates `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
@@ -929,7 +932,7 @@ covariate / survey); without survey weights or covariates and with a single post
 the analytical SE of `ATT(d_j)` is the per-level 2×2 DiD SE (NaN where the control-side variance is not
 identified, above; a level held by a single unit adds the model-based variance of its error, below); several cohorts add the sampling variability of the cohort shares. With survey weights the analytical SE is
 the square root of the design-based variance of the survey-weighted influence function (Taylor
-linearization or replicate weights). Discrete multi-cohort fits need a shared dose
+linearization or replicate weights), with the jackknife parts above under strata, FPC, PSUs or replicate weights. Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside the
 range of every cohort that can contribute (a post-treatment period and a base period in the panel;
@@ -1604,6 +1607,7 @@ WooldridgeDiD(
                                             # with control_group="never_treated".
     df_convention: str = "cluster",         # OLS analytical t/p/CI df (hc1 arms: t): "cluster" (G-1, hc1-clustered only; default), "residual", "normal" (z); survey/BM DOF keep precedence; GLM arms knob-independent (explicit non-default warns); the default changed in 4.0 from "residual"
     unsupported_period_action: str = "drop", # "drop" warns and filters; "error" refuses unsupported periods
+    cohort_shares: str = "estimated",       # SEs of the overall ATT and aggregate() include the sampling error of the cell / cohort sizes; "fixed" treats them as known, as R's etwfe does
 )
 ```
 
@@ -1889,7 +1893,7 @@ the stored bootstrap inference with a NaN df column (the per-level rule).
 A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be told
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
-undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
+undefined survey df, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
 `EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
 `TROP` (not reliably with `method="local"`: its solver error can exceed the limit on noiseless data; a smaller `tol` helps, none is guaranteed), `ChangesInChanges` (quantile effects included),
 `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,

@@ -264,9 +264,8 @@ def plot_event_study(
     # ``effect``) and returns ITSELF from ``aggregate("event_study")``, so
     # convert it to the unified container here - BEFORE extraction and the
     # stored-alpha guard - and let it take the EventStudyResults route end
-    # to end (stored intervals preserved, including the NaN intervals of a
-    # ``weights="cohort_share"`` aggregation, so no misleading error bars
-    # are recomputed from its conditional-on-shares SE). An un-aggregated
+    # to end (stored intervals preserved, including NaN ones, so no error
+    # bars are recomputed from an SE without inference). An un-aggregated
     # fit raises the surface builder's ValueError naming the call to make.
     if results is not None:
         from diff_diff.wooldridge_results import WooldridgeDiDResults as _WooldridgeResults
@@ -306,9 +305,8 @@ def plot_event_study(
         ) = _extract_plot_data(results, periods, pre_periods, post_periods, reference_period)
         # Rows whose STORED inference is undefined (a NaN stored pointwise
         # interval on a route that carries one). Their
-        # inference was disabled by the producer (e.g. WooldridgeDiD
-        # ``weights="cohort_share"``, whose conditional-on-shares SE stays
-        # finite while t/p/CI fail closed to NaN), so no interval may be
+        # inference was disabled by the producer (e.g. an undefined
+        # Bell-McCaffrey df, where the SE stays finite), so no interval may be
         # reconstructed for them from the SE on any later path.
         if pw_lower_override is not None and pw_upper_override is not None:
             undefined_inference = {

@@ -20,10 +20,14 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    over time in the same way for all units of a cohort. Under a survey design
    with strata, a finite-population correction, PSUs or replicate weights the part of the design
    variance that the residuals miss is added instead, also assuming the same noise at all doses.
-   Under these designs the overall ATT, the event study and the control mean's part of ATT(d) use a
-   delete-one-PSU jackknife (or the replicates), which also holds when one PSU carries most of a
-   side. A cohort with a single treated unit then has no standard error for the overall ATT and the
-   event study, and neither has a cell that some replicate leaves without treated or control units.
+   Under these designs the overall ATT, the event study and, in the dose targets, the averages over
+   controls, cohorts and treated doses use a delete-one-PSU jackknife (or the replicates), which
+   follows a PSU that carries most of a side; with few PSUs the intervals can still under-cover. A cohort with a single treated unit then has no
+   standard error for the overall ATT and the event study, and neither has a cell that some
+   replicate leaves without treated or control units. The overall ACRT has none either when
+   one PSU holds a cohort or, where the slope differs between doses, a replicate leaves it without
+   weight.
+   A cohort in one PSU of a census or certainty stratum is exempt (REGISTRY ContinuousDiD Note #21).
 5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): ATT(d) averages the effect at dose
    d over the covariates of all treated units. The curve comes from a regression among the treated
    with a separate covariate slope for each dose level or spline term, so it needs enough treated

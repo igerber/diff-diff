@@ -32,16 +32,15 @@ from scipy.sparse import csr_matrix
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._deprecation import (
-    LEGACY_OVERALL_QUINTET,
-    migrate_renamed_state_keys,
-)
-from diff_diff._sun_abraham_shares import (
-    _combined_bm_df,
+from diff_diff._cohort_shares import (
     _Conley,
     _nested,
     _share_adjusted_covariance,
     _ShareFit,
+)
+from diff_diff._deprecation import (
+    LEGACY_OVERALL_QUINTET,
+    migrate_renamed_state_keys,
 )
 from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff._working_names import _unused_name
@@ -1966,7 +1965,6 @@ class SunAbraham(BaseEstimator):
                     np.array([cohort_effects[cell] for cell in coef_index_map]),
                     vcov_cohort,
                     _sa_fit_stats.share_fit,
-                    stacklevel=3,
                 )
         if _share_variance is not None:
             _cov = _share_variance.vcov
@@ -2075,12 +2073,12 @@ class SunAbraham(BaseEstimator):
                     if _share_variance is not None:
                         for name, k in _share_columns.items():
                             if name is None and _overall_att_contrast_dof is not None:
-                                _overall_att_contrast_dof = _combined_bm_df(
-                                    _share_variance, k, _overall_att_contrast_dof
+                                _overall_att_contrast_dof = _share_variance.bm_df(
+                                    k, _overall_att_contrast_dof
                                 )
                             elif name in _es_contrast_dofs:
-                                _es_contrast_dofs[name] = _combined_bm_df(
-                                    _share_variance, k, _es_contrast_dofs[name]
+                                _es_contrast_dofs[name] = _share_variance.bm_df(
+                                    k, _es_contrast_dofs[name]
                                 )
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     # Rank-deficient or other linalg issue: fall back to

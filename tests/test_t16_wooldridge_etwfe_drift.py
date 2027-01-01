@@ -97,7 +97,7 @@ def test_poisson_recovers_the_effect_in_levels(data):
     assert truth == pytest.approx(223.1, abs=0.05)
     assert fit.att == pytest.approx(222.6, abs=0.05)
     assert fit.conf_int[0] <= truth <= fit.conf_int[1]
-    assert_quotes_in_rendered(NB, ["222.6 with an interval of [203.5, 241.7]", "true 223.1"])
+    assert_quotes_in_rendered(NB, ["222.6 with an interval of [203.4, 241.8]", "true 223.1"])
 
 
 def test_logit_recovers_the_effect_in_probability(data):
@@ -151,20 +151,20 @@ def test_every_unit_eventually_treated():
 def test_mpdta(mpdta):
     fit = WooldridgeDiD().fit(mpdta, **MPDTA)
     assert fit.att == pytest.approx(-0.0477, abs=5e-5)
-    assert fit.se == pytest.approx(0.0133, abs=5e-5)
+    assert fit.se == pytest.approx(0.0135, abs=5e-5)
     fit.aggregate("event_study")
     es = fit.to_dataframe(level="event_study").set_index("event_time")
     np.testing.assert_allclose(es.loc[[2, 3], "att"], [-0.1361, -0.1047], atol=5e-5)
     frame = mpdta.assign(state=mpdta["countyreal"] // 1000)
     by_state = WooldridgeDiD(cluster="state").fit(frame, **MPDTA)
-    assert by_state.se == pytest.approx(0.0190, abs=5e-5)
+    assert by_state.se == pytest.approx(0.0221, abs=5e-5)
     assert frame["state"].nunique() == 29
     poisson = WooldridgeDiD(method="poisson").fit(
         mpdta.assign(emp=np.exp(mpdta["lemp"])), **{**MPDTA, "outcome": "emp"}
     )
     assert poisson.att == pytest.approx(-28.9, abs=0.05)
     assert_quotes_in_rendered(
-        NB, ["-0.048 (SE 0.013)", "from 0.013\nto 0.019", "[-0.087, -0.009] over 29 states"]
+        NB, ["-0.048 (SE 0.014)", "from 0.014\nto 0.022", "[-0.093, -0.002] over 29 states"]
     )
 
 
