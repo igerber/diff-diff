@@ -430,7 +430,11 @@ def one_case(task):
 
 
 def compare_with_library(task):
-    """Differences of promised numbers and size verdicts from ``diagnose_design``."""
+    """Differences of our MDE and size verdicts from ``diagnose_design``, on lists of the searches.
+
+    Both look at the weeks a promise comes from. Whether the search behind a held-back
+    promise had a winner at all is decided in ``choose`` and does not matter here.
+    """
     source, weeks, k, setup, index, kind = task
     values, largest_first = PANELS[source]
     history = values[index - weeks : index]
@@ -441,7 +445,7 @@ def compare_with_library(task):
     if late:
         parts.append((f"holdout_{POOL}", history[-late:]))
     for method, part in parts:
-        lists, promised = methods[method]
+        lists, _ = methods[method]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             result = diagnose_design(
@@ -459,16 +463,16 @@ def compare_with_library(task):
                 progress=False,
             )
         part_changes = placebo_changes(kind, part)
-        rate = score(kind, part_changes, lists)[2][0]
+        passes, own_mde, rate = (found[0] for found in score(kind, part_changes, lists))
         units_pass, units_rate = units_check(kind, part_changes, k, index)
         mde = float(result.mde[kind])
         promises += int(np.isfinite(mde))
-        same = np.isfinite(mde) == np.isfinite(promised[0])
+        same = np.isfinite(mde) == (passes and units_pass)
         gaps.append(
             max(
                 abs(rate - float(result.power_results[kind][0].rejection_rate)),
                 abs(units_rate - float(result._units_cells[kind].rejection_rate)),
-                0.0 if not np.isfinite(mde) else abs(mde - promised[0]),
+                0.0 if not np.isfinite(mde) else abs(mde - own_mde),
                 0.0 if same else np.inf,
             )
         )
@@ -704,7 +708,7 @@ def decide(cells):
             steady = {}
             for method in ("steadiest", "steady_half"):
                 found = [panel[method] for panel in panels]
-                if any("gain" not in f for f in found) or None in searched:
+                if any("gain" not in f for f in found):
                     steady[method] = None  # too few comparable launch dates for a verdict
                     continue
                 steady[method] = dict(
@@ -714,7 +718,11 @@ def decide(cells):
                         and f["power"] >= MIN_POWER
                         for f in found
                     ),
-                    as_good=all(f["detectable"] <= AS_GOOD * s for f, s in zip(found, searched)),
+                    as_good=(
+                        None
+                        if None in searched
+                        else all(f["detectable"] <= AS_GOOD * s for f, s in zip(found, searched))
+                    ),
                 )
             out[f"{weeks}w_K{k}_steady"] = steady
     return out

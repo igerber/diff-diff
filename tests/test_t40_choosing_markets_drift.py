@@ -229,7 +229,6 @@ def test_steps_for_your_own_data(simulated):
     sales = np.exp(8 + rng.normal(0, 1, 30) + rng.normal(0, 0.1, (260, 30)))
     namespace = dict(simulated)
     namespace["claims"] = pd.DataFrame(sales, index=weeks, columns=markets)
-    namespace["STATES"] = markets
     for source, _ in code_cells():
         if "def download_claims" in source:
             continue
@@ -300,13 +299,20 @@ def test_markets_left_out_are_gone_everywhere(simulated):
     assert panel["state"].nunique() == 49 and not (panel["state"] == "TX").any()
     assert "FL" not in namespace["OPEN"] and (panel["state"] == "FL").any()
 
+    # Running the cell again without the exclusion brings the state back.
+    run(cell_with("USEFUL_LIFT = "), namespace)
+    for name in ("STATES", "OPEN"):
+        assert namespace[name] == simulated[name]
+    pd.testing.assert_frame_equal(namespace["log_claims"], simulated["log_claims"])
+
 
 @pytest.mark.parametrize(
     "must_have, sizes", [("list('ABCDEF')", "(5, 10)"), ("['A', 'B']", "(5, 20)")]
 )
 def test_sizes_need_room_for_the_must_haves(simulated, must_have, sizes):
     """Six must-haves do not fit into 5; 20 do not fit into 2 and half of the other 24."""
-    namespace = dict(simulated, STATES=list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    letters = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    namespace = dict(simulated, claims=pd.DataFrame(1.0, index=[0], columns=letters))
     source = cell_with("USEFUL_LIFT = ").replace('["CA", "NY"]', must_have)
     with pytest.raises(ValueError, match="every size needs room for the must-haves"):
         run(source.replace("SIZES = (5, 10, 20)", f"SIZES = {sizes}"), namespace)

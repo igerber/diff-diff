@@ -1600,6 +1600,31 @@ class TestChoosingUnitsEvidence:
         halves = methods((37,))
         assert not halves["corrected_100"] and halves["search_100"] and halves["holdout_100"]
 
+    def test_library_comparison_does_not_need_a_winner(self, monkeypatch):
+        study = _import_study("market_search_comparison")
+        logs = np.random.default_rng(1).normal(size=(104, 50))
+        monkeypatch.setattr(study, "POOL", 100)
+        monkeypatch.setattr(study, "PANELS", {"state_claims": (logs, lambda x: np.arange(5))})
+        real, held = study.score, []
+
+        def score(kind, changes, lists):
+            passes, mde, rate = real(kind, changes, lists)
+            return passes & (len(changes) != 42), mde, rate  # only the 57 searched weeks fail
+
+        def choose(*args):
+            found = real_choose(*args)
+            held.append(found[0]["holdout_100"][1][0])
+            return found
+
+        real_choose = study.choose
+        monkeypatch.setattr(study, "score", score)
+        monkeypatch.setattr(study, "choose", choose)
+        gap, parts, with_mde = study.compare_with_library(
+            ("state_claims", 104, 10, "must", 104, "twfe_bm")
+        )
+        assert np.isnan(held[0])
+        assert gap < 1e-9 and (parts, with_mde) == (2, 2)
+
     @pytest.mark.parametrize("method", ["steadiest", "steady_half", "search_10000"])
     def test_too_few_comparable_dates_leave_a_verdict_open(self, study, method):
         script = _import_study("market_search_comparison")
@@ -1610,7 +1635,8 @@ class TestChoosingUnitsEvidence:
         decision = script.decide(study["cells"])
         steady = decision["104w_K10_steady"]
         if method == "search_10000":
-            assert steady == {"steadiest": None, "steady_half": None}
+            verdict = {"steady": True, "as_good": None}
+            assert steady == {"steadiest": verdict, "steady_half": verdict}
             assert "search" not in decision["104w_K10_M10000"]["build"]
         else:
             assert steady.pop(method) is None and None not in steady.values()
