@@ -485,7 +485,7 @@ designs but NOT for staggered, synthetic control, or other advanced estimators.
 **For non-2x2 estimators**, use specification-based falsification appropriate
 to your estimator's API. Examples:
 - **CS**: compare `control_group='never_treated'` vs `'not_yet_treated'`
-- **SA**: vary `anticipation`; `control_group='not_yet_treated'` raises, so compare with CS for that
+- **SA**: vary `anticipation`; `control_group='not_yet_treated'` raises
 - **StackedDiD**: vary `control_group` definition
 - **EfficientDiD**: compare `control_group='never_treated'` vs `'last_cohort'`
 - **ImputationDiD/TwoStageDiD**: leave-one-cohort-out, cross-estimator comparison

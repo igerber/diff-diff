@@ -389,28 +389,17 @@ class TestResultTypeDispatch:
 
     @pytest.mark.parametrize("anticipation", [0, 1])
     def test_sa_comparison_example(self, anticipation):
-        """The advised fits run, and both report the effects that the advice compares."""
+        """The advised fit runs, with one more anticipation period than the fit at hand."""
         data = generate_staggered_data(n_units=90, n_periods=8, seed=3)
         columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
         fit = SunAbraham(anticipation=anticipation).fit(data, **columns)
         steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
         (code,) = [s["code"] for s in steps if "sa_alt" in s["code"]]
-        lines = [line[2:] for line in code.split("\n")]
-        start = [i for i, line in enumerate(lines) if "_alt = " in line]
-        source = "\n".join([lines[start[0]], *lines[start[1] :]])
+        (line,) = [x[2:] for x in code.split("\n") if "sa_alt = " in x]
         made = {}
-        exec(source, {"SunAbraham": SunAbraham, "CallawaySantAnna": CallawaySantAnna}, made)
+        exec(line, {"SunAbraham": SunAbraham}, made)
         assert made["sa_alt"].anticipation == anticipation + 1
-        other = made["cs_alt"].fit(data, **columns).aggregate("event_study")
-        assert made["cs_alt"].control_group == "not_yet_treated"
-        assert made["cs_alt"].anticipation == anticipation
-        after = [
-            frame.query("event_time >= 0").set_index("event_time")["att"]
-            for frame in (fit.to_dataframe(), other.to_dataframe())
-        ]
-        assert len(after[0]) > 0
-        assert list(after[0].index) == list(after[1].index)
-        assert np.isfinite(after[0]).all() and np.isfinite(after[1]).all()
+        assert np.isfinite(made["sa_alt"].fit(data, **columns).att)
 
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)

@@ -623,17 +623,10 @@ def _handle_sa(results: Any):
         _step(
             baker_step=6,
             label="Specification-based falsification",
-            why=(
-                "Compare results across anticipation settings, and with an "
-                "estimator that uses not-yet-treated units as controls, which "
-                "SunAbraham does not offer, to assess robustness."
-            ),
+            why=("Compare results across anticipation settings to assess " "robustness."),
             code=(
                 "# Re-estimate with one more anticipation period:\n"
-                f"# sa_alt = SunAbraham(anticipation={anticipation + 1})\n"
-                "# Or with other comparison units; compare the effects at event times 0 and later:\n"
-                "# cs_alt = CallawaySantAnna(control_group='not_yet_treated',\n"
-                f"#                           anticipation={anticipation})"
+                f"# sa_alt = SunAbraham(anticipation={anticipation + 1})"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification
