@@ -332,8 +332,8 @@ set to ``False`` and leaves ``mde`` and ``power`` blank. ``power`` is the share
 of draws whose interval excludes zero, as for the rejection rates of the
 diagnosis. On small panels this happens for ``method="smoothness"`` at
 ``M = 0``, whose interval is built from each fit's own estimated covariance.
-These are powers when parallel trends hold; ``method="combined"`` is not
-planned. Keeping the draws costs about 3 KB per replicate on the diagnosis.
+These are powers when parallel trends hold. Keeping the draws costs about 3 KB
+per replicate on the diagnosis.
 
 **Planning for declared units.** With ``treated_units`` and ``event_study=True``
 the placebo event study is recorded from the no-effect fit of the declared

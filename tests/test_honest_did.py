@@ -17,7 +17,7 @@ from legacy_surface import legacy_standin
 
 from diff_diff import TwoWayFixedEffects
 from diff_diff.honest_did import (
-    _WARN_COMBINED_FALLBACK,
+    _WARN_LEAVES_OUT,
     DeltaRM,
     DeltaSD,
     DeltaSDRM,
@@ -134,7 +134,7 @@ class TestDeltaClasses:
             DeltaRM(Mbar=-0.5)
 
     def test_delta_sdrm_creation(self):
-        """Test DeltaSDRM (combined) creation."""
+        """Test DeltaSDRM creation; M is stored but not part of the restriction."""
         delta = DeltaSDRM(M=0.3, Mbar=1.2)
         assert delta.M == 0.3
         assert delta.Mbar == 1.2
@@ -335,91 +335,56 @@ class TestHonestDiD:
 
         assert isinstance(results, HonestDiDResults)
         assert results.method == "combined"
+        assert results.ci_method == "C-LF"
 
-    def test_combined_is_the_intersection_of_the_two_bounds(self):
-        """combined intersects the separately computed bounds (not Delta^SDRM)."""
-        honest = HonestDiD(method="combined", M=1.0)
-        sig = np.eye(3) * 1e-6
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            lb, ub, _, _ = honest._compute_combined_bounds(
-                np.array([-2.0, -1.0]),
-                np.array([0.0]),
-                sig,
-                sig[2:, 2:],
-                np.array([1.0]),
-                2,
-                1,
-                1.0,
-                [-2, -1],
-                None,
-            )
-        # smoothness [-2, 0] intersected with relative magnitudes [-1, 1]
-        assert (lb, ub) == pytest.approx((-1.0, 0.0), abs=1e-6)
-        assert not any("do not overlap" in str(w.message) for w in caught)
-
-    def test_combined_warns_when_the_two_bounds_do_not_overlap(self):
-        """Disjoint sets fall back to the original estimate, with a warning."""
-        honest = HonestDiD(method="combined", M=0.25)
-        sig = np.array([[0.01, 0.005], [0.005, 0.01]])
-        with pytest.warns(UserWarning, match="do not overlap"):
-            lb, ub, ci_lb, ci_ub = honest._compute_combined_bounds(
-                np.array([-1.0]),
-                np.array([0.0]),
-                sig,
-                sig[1:, 1:],
-                np.array([1.0]),
-                1,
-                1,
-                0.25,
-                [-1],
-                None,
-            )
-        assert lb == ub == 0.0
-        assert ci_lb < 0.0 < ci_ub
-
-    @pytest.mark.parametrize("grid, n_fallback", [([1.0, 2.0], 0), ([0.25, 1.0, 2.0], 1)])
-    def test_combined_sensitivity_warns_only_for_requested_M(self, grid, n_fallback):
-        """Internal fits (the M=0 estimate read, the breakdown search) stay quiet."""
-        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
-        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            HonestDiD(method="combined").sensitivity_analysis(es, M_grid=grid)
-        fallback = [str(w.message) for w in caught if "do not overlap" in str(w.message)]
-        assert len(fallback) == n_fallback
-        assert all(m.startswith("HonestDiD method='combined' at M=0.25:") for m in fallback)
-        assert sum("no coverage guarantee" in str(w.message) for w in caught) == 1
-
-    def test_combined_breakdown_value_warns_once_about_coverage(self):
-        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
-        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            HonestDiD(method="combined").breakdown_value(es)
-        assert ["no coverage guarantee" in str(w.message) for w in caught] == [True]
-
-    def test_combined_fallback_warning_returns_after_internal_fits(self):
-        """The quiet internal fits leave later fits of the same instance warning."""
-        rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
-        es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
-        honest = HonestDiD(method="combined")
+    @pytest.mark.parametrize("M", [0.25, 1.0])
+    @pytest.mark.parametrize(
+        "pre, post, center, bend",
+        [
+            ((-2.0, -1.0), 0.0, -1.0, 0.0),  # the pre-trend is a straight line
+            ((-3.0, -1.0), 0.0, -1.0, 1.0),  # its slope changes from 2 to 1
+            ((-1.0, -1.0), 0.5, -0.5, 1.0),  # from 0 to 1
+        ],
+    )
+    def test_combined_bounds_second_differences(self, pre, post, center, bend, M):
+        """Delta^SDRM: the post-period may bend by M times the largest pre-period bend."""
+        row = (0.1, 1.0, 0.5, (0.0, 0.0))  # t, p and interval are not read
+        es = calendar_surface(
+            {0: (pre[0], *row), 1: (pre[1], *row), 3: (post, *row)},
+            reference=2,
+            post_periods=[3],
+            vcov=np.eye(3) * 0.01,
+        )
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            honest.sensitivity_analysis(es, M_grid=[1.0, 2.0])
-            honest.breakdown_value(es)
-        with pytest.warns(UserWarning, match="at M=0.25: the smoothness bounds"):
-            honest.fit(es, M=0.25)
+            warnings.simplefilter("error")
+            result = HonestDiD(method="combined").fit(es, M=M)
+        assert (result.lb, result.ub) == pytest.approx((center - M * bend, center + M * bend))
+        assert result.ci_lb < result.lb and result.ub < result.ci_ub
+        assert f"bounded at {M:g}x max pre-period second difference" in result.summary()
 
-    def test_combined_quiet_fits_do_not_silence_other_threads(self):
-        """An internal search in one thread leaves another thread's fit warning."""
+    def test_combined_needs_two_pre_periods(self):
+        """One pre-period has no second difference to compare with."""
         rows = {0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)), 2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7))}
         es = calendar_surface(rows, reference=1, post_periods=[2], vcov=np.diag([0.01, 0.01]))
         honest = HonestDiD(method="combined")
+        for call in (honest.fit, honest.sensitivity_analysis, honest.breakdown_value):
+            with pytest.raises(ValueError, match="needs at least two pre-periods"):
+                call(es)
+
+    def test_quiet_fits_do_not_silence_other_threads(self):
+        """An internal search in one thread leaves another thread's fit warning."""
+        nan = float("nan")
+        rows = {
+            0: (-1.0, 0.1, -10.0, 0.0, (-1.2, -0.8)),
+            2: (0.5, 0.1, 5.0, 0.0, (0.3, 0.7)),
+            3: (0.5, nan, nan, nan, (nan, nan)),
+        }
+        es = calendar_surface(rows, reference=1, post_periods=[2, 3], vcov=np.eye(3) * 0.01)
+        honest = HonestDiD(method="relative_magnitude")
         entered, release, seen = threading.Event(), threading.Event(), []
 
         def search():
-            with _silenced(_WARN_COMBINED_FALLBACK):
+            with _silenced(_WARN_LEAVES_OUT):
                 entered.set()
                 release.wait(5)
 
@@ -429,12 +394,12 @@ class TestHonestDiD:
         try:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                honest.fit(es, M=0.25)
+                honest.fit(es)
             seen = [str(w.message) for w in caught]
         finally:
             release.set()
             worker.join(5)
-        assert any("at M=0.25: the smoothness bounds" in m for m in seen)
+        assert any("HonestDiD leaves out" in m for m in seen)
 
     def test_fit_override_M(self, mock_event_study_results):
         """Test that M can be overridden in fit."""

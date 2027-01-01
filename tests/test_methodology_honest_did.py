@@ -21,8 +21,10 @@ from diff_diff.honest_did import (
     _construct_constraints_sd,
     _cv_alpha,
     _rm_confidence_set,
+    _sdrm_confidence_set,
     _solve_bounds_lp,
     _solve_rm_bounds_union,
+    _solve_sdrm_bounds,
 )
 
 # =============================================================================
@@ -782,9 +784,9 @@ class TestHonestFLCIParityR:
 # =============================================================================
 
 
-_RM_GOLDEN_PATH = os.path.join(
-    os.path.dirname(__file__), "..", "benchmarks", "data", "honest_rm_golden.json"
-)
+_GOLDEN_DIR = os.path.join(os.path.dirname(__file__), "..", "benchmarks", "data")
+_RM_GOLDEN_PATH = os.path.join(_GOLDEN_DIR, "honest_rm_golden.json")
+_SDRM_GOLDEN_PATH = os.path.join(_GOLDEN_DIR, "honest_sdrm_golden.json")
 
 
 @pytest.mark.skipif(
@@ -846,8 +848,139 @@ class TestRelativeMagnitudesParityR:
         assert np.median(gaps) < 0.03 and max(gaps) < 0.3
 
 
+def _sdrm_center_loading(num_pre, l_vec):
+    """Loadings of the estimate minus the line through the last pre-period and the reference."""
+    loading = np.concatenate([np.zeros(num_pre), l_vec])
+    loading[num_pre - 1] = l_vec @ np.arange(1, len(l_vec) + 1)
+    return loading
+
+
+@pytest.mark.skipif(
+    not os.path.exists(_SDRM_GOLDEN_PATH),
+    reason="benchmarks/ is not available in this environment",
+)
+class TestSecondDifferenceRestrictionParityR:
+    """The Delta^SDRM set against R ``HonestDiD::computeConditionalCS_DeltaSDRM``.
+
+    Golden from ``benchmarks/R/generate_honest_sdrm_golden.R``, built like the one above.
+    """
+
+    @staticmethod
+    def _cases():
+        with open(_SDRM_GOLDEN_PATH) as handle:
+            cases = json.load(handle)["cases"]
+        for case in cases:
+            beta, l_vec = np.array(case["beta"], float), np.atleast_1d(case["l_vec"]).astype(float)
+            sigma, n = np.array(case["sigma"], float), case["num_pre"]
+            ours = _sdrm_confidence_set(
+                beta[:n], beta[n:], sigma, l_vec, case["Mbar"], alpha=case["alpha"]
+            )
+            loading = _sdrm_center_loading(n, l_vec)
+            yield case, np.array(ours), np.sqrt(loading @ sigma @ loading)
+
+    def test_exact_critical_value(self):
+        n_several = n_one = 0
+        for case, ours, se in self._cases():
+            theirs = np.array([case["ci_lb"], case["ci_ub"]])
+            if case["num_post"] > 1:
+                np.testing.assert_allclose(ours, theirs, rtol=0, atol=1.01 * case["step"])
+                n_several += 1
+            else:  # without the cap of the paper's test, R's set is wider
+                assert theirs[0] < ours[0] + case["step"] and theirs[1] > ours[1] - case["step"]
+                np.testing.assert_allclose(ours, theirs, rtol=0, atol=0.25 * se)
+                n_one += 1
+        assert (n_several, n_one) == (45, 9)
+
+    def test_unmodified_r(self):
+        gaps = [
+            np.max(np.abs(ours - [case["stock_ci_lb"], case["stock_ci_ub"]])) / se
+            for case, ours, se in self._cases()
+        ]
+        assert np.median(gaps) < 0.03 and max(gaps) < 0.3
+
+
+class TestSecondDifferenceRestriction:
+    """The identified set of Delta^SDRM and its interval at the boundary."""
+
+    def test_matches_linear_program_on_the_definition(self):
+        """Extreme ``l'(beta - delta)`` over paths that satisfy the paper's definition."""
+        rng = np.random.default_rng(7)
+        for num_pre, num_post in [(2, 1), (2, 3), (4, 2), (5, 4)]:
+            pre, post, l_vec = (rng.normal(size=n) for n in (num_pre, num_post, num_post))
+
+            def second_differences(path):
+                return np.diff(np.concatenate([path[:num_pre], [0.0], path[num_pre:]]), n=2)
+
+            pinned = second_differences(np.concatenate([pre, np.zeros(num_post)]))
+            slopes = np.array(
+                [second_differences(unit) for unit in np.eye(num_pre + num_post)[num_pre:]]
+            ).T[num_pre - 1 :]
+            start = pinned[num_pre - 1 :]
+            for Mbar in (0.0, 0.5, 2.0):
+                bound = Mbar * np.max(np.abs(pinned[: num_pre - 1]))
+                limits = np.concatenate([bound - start, bound + start])
+                constraints = dict(
+                    A_ub=np.vstack([slopes, -slopes]), b_ub=limits, bounds=(None, None)
+                )
+                smallest = optimize.linprog(l_vec, **constraints).fun
+                largest = -optimize.linprog(-l_vec, **constraints).fun
+                expected = l_vec @ post - largest, l_vec @ post - smallest
+                actual = _solve_sdrm_bounds(pre, post, l_vec, Mbar)
+                np.testing.assert_allclose(actual, expected, atol=1e-9)
+
+    def test_linear_pre_trend_is_subtracted(self):
+        """A straight pre-trend leaves one violation: the line goes on."""
+        pre, post = 0.5 * np.arange(-4, 0), np.array([1.5, 3.0, 2.5])
+        for l_vec in (np.ones(3) / 3, np.array([0.0, 0.0, 1.0])):
+            expected = l_vec @ (post - 0.5 * np.arange(1, 4))
+            for Mbar in (0.0, 1.0, 5.0):
+                bounds = _solve_sdrm_bounds(pre, post, l_vec, Mbar)
+                np.testing.assert_allclose(bounds, (expected, expected), atol=1e-12)
+
+    @pytest.mark.parametrize(
+        "num_pre, num_post, l_vec, bend",
+        [(2, 1, [1.0], 10.0), (2, 3, [1 / 3] * 3, 3.0), (3, 2, [0.0, 1.0], 10.0)],
+    )
+    def test_coverage_at_the_boundary(self, num_pre, num_post, l_vec, bend):
+        """The trend difference keeps bending by the largest pre-period bend (in SEs).
+
+        The identified set of the estimates widened by 1.96 standard errors on each
+        side covers the true effect in 65% to 80% of these samples.
+        """
+        rng = np.random.default_rng(1055)
+        l_vec = np.array(l_vec)
+        # Flat before the reference period except for one bend, then a bend in every period
+        steps = np.concatenate([np.zeros(num_pre - 1), bend * np.arange(1, num_post + 2)])
+        path = np.concatenate([[0.0], np.cumsum(steps)])
+        path = np.delete(path - path[num_pre], num_pre)
+        loading = _sdrm_center_loading(num_pre, l_vec)
+        half = stats.norm.ppf(0.975) * np.sqrt(loading @ loading)
+        covered, plug_in = [], []
+        for _ in range(500):
+            beta = path + rng.normal(size=num_pre + num_post)
+            args = beta[:num_pre], beta[num_pre:]
+            lb, ub = _sdrm_confidence_set(*args, np.eye(num_pre + num_post), l_vec, 1.0)
+            covered.append(lb <= 0 <= ub)
+            lb, ub = _solve_sdrm_bounds(*args, l_vec, 1.0)
+            plug_in.append(lb - half <= 0 <= ub + half)
+        # 95% nominal; 500 draws have a Monte Carlo standard error of 1 point
+        assert np.mean(covered) > 0.93
+        assert np.mean(plug_in) < 0.9
+
+
 class TestRelativeMagnitudesConfidenceSet:
-    """Properties of the conditional least-favorable hybrid set for Delta^RM."""
+    """Properties of the conditional least-favorable hybrid set for Delta^RM.
+
+    Those tested with ``restriction`` hold for Delta^SDRM as well, which needs one more
+    pre-period.
+    """
+
+    @pytest.fixture(params=["first differences", "second differences"])
+    def restriction(self, request):
+        """Confidence set, identified set, and the extra pre-periods they need."""
+        if request.param == "first differences":
+            return _rm_confidence_set, _solve_rm_bounds_union, 0
+        return _sdrm_confidence_set, _solve_sdrm_bounds, 1
 
     @staticmethod
     def _draw(rng, num_pre, num_post):
@@ -897,61 +1030,71 @@ class TestRelativeMagnitudesConfidenceSet:
         assert np.mean(covered) > 0.93
         assert np.mean(plug_in) < 0.93
 
-    def test_contains_the_estimated_identified_set_and_grows_with_m(self):
+    def test_contains_the_estimated_identified_set_and_grows_with_m(self, restriction):
+        confidence_set, identified_set, extra = restriction
         rng = np.random.default_rng(1)
         for num_pre, num_post in [(1, 1), (2, 3), (5, 2)]:
-            pre, post, sigma, l_vec = self._draw(rng, num_pre, num_post)
-            previous = _rm_confidence_set(pre, post, sigma, l_vec, 0.0)
+            pre, post, sigma, l_vec = self._draw(rng, num_pre + extra, num_post)
+            previous = confidence_set(pre, post, sigma, l_vec, 0.0)
             for Mbar in (1e-6, 0.1, 0.5, 1.0, 3.0, 100.0):
-                lb, ub = _rm_confidence_set(pre, post, sigma, l_vec, Mbar)
-                set_lb, set_ub = _solve_rm_bounds_union(pre, post, l_vec, Mbar)
+                lb, ub = confidence_set(pre, post, sigma, l_vec, Mbar)
+                set_lb, set_ub = identified_set(pre, post, l_vec, Mbar)
                 assert lb <= set_lb and set_ub <= ub
                 assert lb <= previous[0] + 1e-9 and previous[1] - 1e-9 <= ub
                 previous = lb, ub
 
-    def test_units_and_sign_do_not_matter(self):
+    def test_units_and_sign_do_not_matter(self, restriction):
+        confidence_set, _, extra = restriction
         rng = np.random.default_rng(2)
         for num_pre, num_post in [(1, 1), (3, 2), (2, 4)]:
-            pre, post, sigma, l_vec = self._draw(rng, num_pre, num_post)
-            lb, ub = _rm_confidence_set(pre, post, sigma, l_vec, 0.8)
-            mirrored = _rm_confidence_set(-pre, -post, sigma, l_vec, 0.8)
+            pre, post, sigma, l_vec = self._draw(rng, num_pre + extra, num_post)
+            lb, ub = confidence_set(pre, post, sigma, l_vec, 0.8)
+            mirrored = confidence_set(-pre, -post, sigma, l_vec, 0.8)
             np.testing.assert_allclose(mirrored, (-ub, -lb), atol=1e-9)
             for scale in (1e-12, 1e9):
-                scaled = _rm_confidence_set(pre * scale, post * scale, sigma * scale**2, l_vec, 0.8)
+                scaled = confidence_set(pre * scale, post * scale, sigma * scale**2, l_vec, 0.8)
                 np.testing.assert_allclose(np.array(scaled) / scale, (lb, ub), atol=1e-9)
 
     @pytest.mark.parametrize("alpha", [0.05, 0.1, 1e-12])
     @pytest.mark.parametrize("df", [None, 3, 40])
-    def test_no_violation_gives_the_usual_interval(self, alpha, df):
-        """Also as a limit: the test itself is the two-sided z or t test at Mbar -> 0."""
+    def test_no_violation_gives_the_usual_interval(self, restriction, alpha, df):
+        """Also as a limit: the test itself is the two-sided z or t test at Mbar -> 0.
+
+        For second differences it is the test of the estimate minus a linear trend.
+        """
+        confidence_set, _, extra = restriction
         rng = np.random.default_rng(3)
         pre, post, sigma, l_vec = self._draw(rng, 3, 2)
-        se = np.sqrt(l_vec @ sigma[3:, 3:] @ l_vec)
+        loading = _sdrm_center_loading(3, l_vec) if extra else np.concatenate([np.zeros(3), l_vec])
+        center, se = loading @ np.concatenate([pre, post]), np.sqrt(loading @ sigma @ loading)
         half = (stats.norm.isf(alpha / 2) if df is None else stats.t.isf(alpha / 2, df)) * se
-        expected = (l_vec @ post - half, l_vec @ post + half)
+        expected = (center - half, center + half)
         for Mbar in (0.0, 1e-9):
-            result = _rm_confidence_set(pre, post, sigma, l_vec, Mbar, alpha=alpha, df=df)
+            result = confidence_set(pre, post, sigma, l_vec, Mbar, alpha=alpha, df=df)
             np.testing.assert_allclose(result, expected, rtol=1e-3 if alpha < 1e-8 else 1e-6)
 
-    def test_degrees_of_freedom(self):
+    def test_degrees_of_freedom(self, restriction):
+        confidence_set, _, _ = restriction
         rng = np.random.default_rng(4)
         pre, post, sigma, l_vec = self._draw(rng, 2, 2)
-        normal = _rm_confidence_set(pre, post, sigma, l_vec, 1.0)
-        few = _rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=5)
-        many = _rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=1e9)
+        normal = confidence_set(pre, post, sigma, l_vec, 1.0)
+        few = confidence_set(pre, post, sigma, l_vec, 1.0, df=5)
+        many = confidence_set(pre, post, sigma, l_vec, 1.0, df=1e9)
         assert few[0] < normal[0] and normal[1] < few[1]
         np.testing.assert_allclose(many, normal, rtol=1e-6)
-        assert np.isnan(_rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=0)).all()
+        assert np.isnan(confidence_set(pre, post, sigma, l_vec, 1.0, df=0)).all()
 
-    def test_grid_does_not_miss_a_narrow_part(self, monkeypatch):
+    def test_grid_does_not_miss_a_narrow_part(self, monkeypatch, restriction):
         """The ends do not move on a grid 50 times as fine."""
         import diff_diff.honest_did as module
 
+        confidence_set, _, extra = restriction
         rng = np.random.default_rng(5)
-        draws = [self._draw(rng, *rng.integers(1, 5, size=2)) for _ in range(25)]
-        sets = [_rm_confidence_set(*draw, 1.0) for draw in draws]
-        monkeypatch.setattr(module, "_RM_GRID_POINTS", 20_000)
-        fine = [_rm_confidence_set(*draw, 1.0) for draw in draws]
+        sizes = [rng.integers(1, 5, size=2) for _ in range(25)]
+        draws = [self._draw(rng, num_pre + extra, num_post) for num_pre, num_post in sizes]
+        sets = [confidence_set(*draw, 1.0) for draw in draws]
+        monkeypatch.setattr(module, "_HYBRID_GRID_POINTS", 20_000)
+        fine = [confidence_set(*draw, 1.0) for draw in draws]
         np.testing.assert_allclose(sets, fine, atol=1e-6)
 
     def test_results_name_the_interval(self):
@@ -999,8 +1142,7 @@ class TestBreakdownValueMethodology:
 def _one_pre_one_post(pre, post, se=1.0, scale=1.0):
     """One pre-period, a reference and one post-period, independent coefficients.
 
-    Hand-computed robust intervals, with ``z`` the two-sided normal quantile:
-    combined, for M above 1  ``post -/+ (M * |pre| + z * se)``;
+    Hand-computed robust intervals:
     relative magnitudes  see ``_rm_crossing``;
     smoothness  ``(post + pre) -/+ half`` with ``half -> M + 1.645 * sd``,
     ``sd = sqrt(2) * se``, once the bias dominates (M well above ``sd``).
@@ -1016,30 +1158,56 @@ def _one_pre_one_post(pre, post, se=1.0, scale=1.0):
     )
 
 
+def _two_pre_one_post(first, last, post):
+    """Two pre-periods, a reference and one post-period, independent, unit variances."""
+    from event_study_surface_builders import calendar_surface
+
+    row = (1.0, 1.0, 0.5, (0.0, 0.0))
+    return calendar_surface(
+        {1: (first, *row), 2: (last, *row), 4: (post, *row)},
+        reference=3,
+        post_periods=[4],
+        vcov=np.eye(3),
+    )
+
+
 def _not_reached(caught):
     return [str(w.message) for w in caught if "was not reached" in str(w.message)]
 
 
-def _rm_crossing(pre, post):
-    """M at which the relative-magnitudes interval of ``_one_pre_one_post`` reaches zero.
+def _crossing(theta, u, var_theta, var_u, cov):
+    """M at which the hybrid interval of one post-period reaches zero, written out by hand.
 
-    Written out by hand for two independent coefficients with unit variances. At
-    theta = 0 the two moments are ``(+/-post - M * pre) / s`` with ``s^2 = 1 + M^2``;
-    their correlation is ``(M^2 - 1) / (M^2 + 1)``, and the upper one is the largest.
+    ``theta`` is the estimate, ``u`` the largest pre-period step. At theta = 0 the two
+    moments are ``(+/-theta - M * u) / s`` with ``s^2 = var_theta + M^2 * var_u -/+
+    2 * M * cov``, and the upper one is the largest.
     """
 
     def excess(M):
-        s = np.hypot(1.0, M)
-        t = (post - M * pre) / s
-        v_lo = -M * (M * post + pre) / s
-        # P(max of the two > c) = sf(c) + 2 * T(c, 1 / M), with Owen's T function
+        upper = np.sqrt(var_theta + M**2 * var_u - 2 * M * cov)
+        lower = np.sqrt(var_theta + M**2 * var_u + 2 * M * cov)
+        rho = (M**2 * var_u - var_theta) / (upper * lower)
+        t, other = (theta - M * u) / upper, (-theta - M * u) / lower
+        v_lo = (other - rho * t) / (1 - rho)
+        # P(max of the two > c) = sf(c) + 2 * T(c, sqrt((1 - rho) / (1 + rho))), Owen's T
+        slope = np.sqrt((1 - rho) / (1 + rho))
         cutoff = optimize.brentq(
-            lambda c: stats.norm.sf(c) + 2 * special.owens_t(c, 1 / M) - 0.005, 1.0, 6.0
+            lambda c: stats.norm.sf(c) + 2 * special.owens_t(c, slope) - 0.005, 1.0, 6.0
         )
         kept, beyond = stats.norm.sf(v_lo), stats.norm.sf(cutoff)
         return (stats.norm.sf(t) - beyond) / (kept - beyond) - 0.045 / 0.995
 
-    return optimize.brentq(excess, 1e-6, post / pre, xtol=1e-14)
+    return optimize.brentq(excess, 1e-6, theta / u, xtol=1e-14)
+
+
+def _rm_crossing(pre, post):
+    """``_crossing`` for relative magnitudes on ``_one_pre_one_post`` with unit variances."""
+    return _crossing(post, pre, 1.0, 1.0, 0.0)
+
+
+def _sdrm_crossing(first, last, post):
+    """``_crossing`` for ``method="combined"`` on ``_two_pre_one_post``."""
+    return _crossing(post + last, first - 2 * last, 2.0, 5.0, -2.0)
 
 
 class TestBreakdownSearch:
@@ -1053,17 +1221,20 @@ class TestBreakdownSearch:
         return value, _not_reached(caught)
 
     @pytest.mark.parametrize(
-        "method, expected",
+        "method, results, expected",
         [
-            ("smoothness", 100.5 - stats.norm.ppf(0.95) * np.sqrt(2)),
-            ("relative_magnitude", _rm_crossing(0.5, 100.0)),
-            # Beyond M = 1 the relative-magnitudes set is the narrower one; the combined
-            # interval widens it by a normal critical value.
-            ("combined", (100 - stats.norm.ppf(0.975)) / 0.5),
+            (
+                "smoothness",
+                _one_pre_one_post(0.5, 100.0),
+                100.5 - stats.norm.ppf(0.95) * np.sqrt(2),
+            ),
+            ("relative_magnitude", _one_pre_one_post(0.5, 100.0), _rm_crossing(0.5, 100.0)),
+            ("combined", _two_pre_one_post(1.5, 0.5, 100.0), _sdrm_crossing(1.5, 0.5, 100.0)),
         ],
     )
-    def test_value_above_ten_matches_hand_calculation(self, method, expected):
-        value, messages = self._search(method, _one_pre_one_post(0.5, 100.0), tol=1e-4)
+    def test_value_above_ten_matches_hand_calculation(self, method, results, expected):
+        value, messages = self._search(method, results, tol=1e-4)
+        assert value > 10
         assert value == pytest.approx(expected, abs=1e-3)
         assert messages == []
 
@@ -1105,10 +1276,10 @@ class TestBreakdownSearch:
         assert above.breakdown_M == pytest.approx(crossing, abs=0.01)
         assert honest.sensitivity_analysis(results, M_grid=[0, 45]).breakdown_M is None
 
-    @pytest.mark.parametrize("pre, post", [(0.0, 100.0), (1e-16, 1e8)])
+    @pytest.mark.parametrize("pre, post", [(0.0, 1e15), (1e-16, 1e16)])
     def test_not_reached_is_none_with_a_warning(self, pre, post):
-        # The relative-magnitudes set is a point at every M, or includes zero near M = 1e24.
-        value, messages = self._search("combined", _one_pre_one_post(pre, post))
+        # The interval includes zero from about M = 5e14 and 5e15 on.
+        value, messages = self._search("relative_magnitude", _one_pre_one_post(pre, post))
         assert value is None
         assert len(messages) == 1
         assert "still excludes zero at M=5.629e+13" in messages[0]
@@ -1146,7 +1317,7 @@ class TestBreakdownSearch:
 
     @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
     def test_insignificant_at_zero(self, method):
-        value, messages = self._search(method, _one_pre_one_post(0.1, 0.5))
+        value, messages = self._search(method, _two_pre_one_post(0.3, 0.1, 0.5))
         assert value == 0.0
         assert messages == []
 
@@ -1172,19 +1343,6 @@ class TestBreakdownSearch:
                 np.testing.assert_allclose(np.array(scaled) / scale, [lb, ub], atol=1e-3)
 
 
-def _curved_pre_trend():
-    """Pre-trend curvature 4: the combined interval is undefined below M = 4."""
-    from event_study_surface_builders import calendar_surface
-
-    row = (1.0, 1.0, 0.5, (0.0, 0.0))
-    return calendar_surface(
-        {1: (2.0, *row), 2: (-1.0, *row), 4: (100.0, *row)},
-        reference=3,
-        post_periods=[4],
-        vcov=np.eye(3),
-    )
-
-
 def _fitted_panel(path, scale=1.0):
     """Callaway-Sant'Anna on 40 treated and 40 control units; ``path`` is their gap by period."""
     import pandas as pd
@@ -1207,60 +1365,70 @@ def _fitted_panel(path, scale=1.0):
 
 
 class TestZeroDecidesFirst:
-    """An undefined M=0 interval gives 0.0 on a grid whose points all exclude zero."""
+    """An M=0 interval that includes zero gives 0.0 on a grid whose points all exclude it.
 
-    @pytest.mark.parametrize("grid", [[5, 6], [5, 100], [0, 5, 6]])
-    def test_combined(self, grid):
-        honest = HonestDiD(method="combined")
-        results = _curved_pre_trend()
-        assert np.isnan(honest.fit(results, M=0).ci_lb)
+    The steep early pre-trend of the smoothness fits cancels the effect at M = 0, where
+    a straight line is fitted through it. From a small M on the weight leaves it.
+    """
+
+    @pytest.mark.parametrize("grid", [[5, 6], [5, 50], [0, 5, 6]])
+    def test_smoothness(self, grid):
+        honest = HonestDiD(method="smoothness")
+        results = _two_pre_one_post(-250.0, 0.0, 100.0)
+        at_zero = honest.fit(results, M=0)
+        assert at_zero.ci_lb < 0 < at_zero.ci_ub
         assert honest.fit(results, M=5).ci_lb > 0
         assert honest.breakdown_value(results) == 0.0
         out = honest.sensitivity_analysis(results, M_grid=grid)
         assert out.breakdown_M == 0.0
         assert "includes zero, or is undefined, already at M = 0" in out.summary()
 
-    def test_combined_jump_across_zero_is_a_loss(self):
-        # Smoothness set -100 -/+ M, relative-magnitudes set 100 -/+ 200 * M:
-        # the sets are disjoint, and the fallback applies, below M = 200 / 201.
-        honest = HonestDiD(method="combined")
-        results = _one_pre_one_post(-200.0, 100.0)
-        value = honest.breakdown_value(results, tol=1e-4)
-        assert honest.fit(results, M=value - 1e-3).ci_lb > 0
-        assert honest.fit(results, M=value + 1e-3).ci_lb < 0
-        assert value == pytest.approx(200 / 201, abs=1e-4)
-
-    def test_reports_on_a_jump_across_zero(self):
-        from diff_diff import BusinessReport, DiagnosticReport
-
-        # One pre-period, so the smoothness set exists at M = 0.
-        fit = _fitted_panel([-200.0, 0.0, 100.0])
-        report = DiagnosticReport(fit, sensitivity_method="combined", sensitivity_M_grid=(1, 2))
-        section = report.to_dict()["sensitivity"]
-        value = section["breakdown_M"]
-        honest, surface = HonestDiD(method="combined"), fit.aggregate("event_study")
-        before, after = (honest.fit(surface, M=value + d) for d in (-1e-3, 1e-3))
-        assert before.ci_lb > 0 and after.ci_ub < 0
-        text = f"first loses the significance or sign it has at M = 0 at about M = {value:.3g}"
-        for summary in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
-            assert text in summary and "includes zero" not in summary
-        summary = honest.sensitivity_analysis(surface, M_grid=[1, 2]).summary()
-        assert "Loses the significance or sign it has at M = 0 at about M = " in summary
-        assert sum("no coverage guarantee" in w for w in section["warnings"]) == 1
-
     @pytest.mark.parametrize("scale", [1.0, 1e-8, 1e19])
     def test_reports(self, scale):
         from diff_diff import BusinessReport, DiagnosticReport
 
-        fit = _fitted_panel([2.0, -1.0, 0.0, 100.0], scale)
+        # The line fitted through the pre-period predicts 100 at the treated period
+        fit = _fitted_panel([-127.4, 0.0, 0.0, 100.0], scale)
         grid = (5 * scale, 6 * scale)
-        report = DiagnosticReport(fit, sensitivity_method="combined", sensitivity_M_grid=grid)
+        report = DiagnosticReport(fit, sensitivity_method="smoothness", sensitivity_M_grid=grid)
         section = report.to_dict()["sensitivity"]
         assert all(point["robust_to_zero"] for point in section["grid"])
         assert section["breakdown_M"] == 0.0
         for text in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
             assert "includes zero, or is undefined, already at M = 0" in text
             assert "not reached" not in text
+
+
+class TestCombinedInReports:
+    """A curved pre-trend has an interval at M = 0, so an effect is not "fragile" for it."""
+
+    def test_breakdown_value_is_reported(self):
+        from diff_diff import BusinessReport, DiagnosticReport
+
+        fit = _fitted_panel([2.0, -1.0, 0.0, 100.0])
+        surface, honest = fit.aggregate("event_study"), HonestDiD(method="combined")
+        report = DiagnosticReport(fit, sensitivity_method="combined", sensitivity_M_grid=(1, 50))
+        section = report.to_dict()["sensitivity"]
+        value = section["breakdown_M"]
+        # The bend before treatment is about 4, so M near 99 / 4
+        assert 15 < value < 25
+        before, after = (honest.fit(surface, M=value + d) for d in (-1e-3, 1e-3))
+        assert before.ci_lb > 0 >= after.ci_lb
+        assert section["conclusion"] == f"robust_to_M_{value:.3g}"
+        assert "warnings" not in section
+        text = f"first loses the significance or sign it has at M = 0 at about M = {value:.3g}"
+        for summary in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
+            assert f"{text} (combined restriction)" in summary
+            assert "fragile" not in summary
+
+    def test_one_pre_period_is_an_error_with_a_reason(self):
+        from diff_diff import DiagnosticReport
+
+        fit = _fitted_panel([-1.0, 0.0, 100.0])
+        report = DiagnosticReport(fit, sensitivity_method="combined")
+        section = report.to_dict()["sensitivity"]
+        assert section["status"] == "error"
+        assert "needs at least two pre-periods" in section["reason"]
 
 
 class TestSmoothnessFirstLoss:

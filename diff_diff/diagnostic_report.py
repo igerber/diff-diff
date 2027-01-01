@@ -2674,7 +2674,8 @@ class DiagnosticReport:
         elif bkd is None:
             conclusion = "robust_over_grid"
         elif method != "relative_magnitude":
-            # M is not a ratio to the pre-period variation here, so it has no tiers.
+            # The tiers are for a ratio to the largest pre-period first difference. M is
+            # in outcome units (smoothness) or a ratio of second differences (combined).
             conclusion = f"robust_to_M_{bkd:.3g}" if bkd > 0 else "fragile"
         elif bkd >= 1.0:
             conclusion = f"robust_to_M_{bkd:.2f}"
@@ -5037,8 +5038,8 @@ def _grid_robust_cis_undefined(sens: Dict[str, Any]) -> bool:
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
-    ``None`` for relative magnitudes, whose M is a multiple of the pre-period
-    variation and which has its own tiered sentences.
+    ``None`` for relative magnitudes, whose M is a multiple of the largest pre-period
+    first difference and which has its own tiered sentences.
     """
     method = sens.get("method")
     if method not in ("smoothness", "combined"):
