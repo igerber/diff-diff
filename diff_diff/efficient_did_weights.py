@@ -121,7 +121,7 @@ def _sample_cov(
         Data arrays.
     w : ndarray, shape (n,), optional
         Survey weights.  When provided, computes the reliability-weighted
-        covariance: ``sum(w*(a-a_bar)*(b-b_bar)) / (sum(w) - 1)`` where
+        covariance: ``sum(wn*(a-a_bar)*(b-b_bar)) / (1 - sum(wn^2))`` where ``wn = w / sum(w)`` where
         ``a_bar = average(a, weights=w)``.
     """
     n = len(a)
@@ -129,13 +129,18 @@ def _sample_cov(
         return 0.0
     if w is None:
         return float(((a - a.mean()) * (b - b.mean())).sum() / (n - 1))
-    # Weighted covariance with reliability weights (Bessel-style correction)
-    a_bar = float(np.average(a, weights=w))
-    b_bar = float(np.average(b, weights=w))
+    # Scale-invariant weighted covariance with reliability weights
+    # (V1 / (V1^2 - V2) = 1 / (1 - sum(wn^2)) where wn = w / sum(w)).
     sum_w = float(np.sum(w))
-    if sum_w <= 1.0:
+    if sum_w <= 0.0:
         return 0.0
-    return float(np.sum(w * (a - a_bar) * (b - b_bar)) / (sum_w - 1.0))
+    wn = w / sum_w
+    denom = 1.0 - float(np.sum(wn * wn))
+    if denom <= 0.0:
+        return 0.0
+    a_bar = float(np.dot(wn, a))
+    b_bar = float(np.dot(wn, b))
+    return float(np.sum(wn * (a - a_bar) * (b - b_bar)) / denom)
 
 
 def compute_omega_star_nocov(
@@ -338,7 +343,7 @@ def _sample_cov_cols(
 
     A, B : (n, m) column-matched; returns (m,) with
     ``out[j] = _sample_cov(A[:, j], B[:, j], w)`` - including the guards:
-    fewer than 2 rows -> 0.0, and (weighted) ``sum(w) <= 1`` -> 0.0.
+    fewer than 2 rows -> 0.0, and (weighted) ``sum(w) <= 0`` or ``1 - sum(wn^2) <= 0`` -> 0.0.
     """
     n, m = A.shape
     if n < 2:
@@ -348,12 +353,15 @@ def _sample_cov_cols(
         B0 = B - B.mean(axis=0)
         return np.einsum("ij,ij->j", A0, B0) / (n - 1)
     sum_w = float(np.sum(w))
-    if sum_w <= 1.0:
+    if sum_w <= 0.0:
         return np.zeros(m)
     wn = w / sum_w
+    denom = 1.0 - float(np.sum(wn * wn))
+    if denom <= 0.0:
+        return np.zeros(m)
     A0 = A - wn @ A
     B0 = B - wn @ B
-    return np.einsum("i,ij,ij->j", w, A0, B0) / (sum_w - 1.0)
+    return np.einsum("i,ij,ij->j", wn, A0, B0) / denom
 
 
 def _omega_star_nocov_gram(
