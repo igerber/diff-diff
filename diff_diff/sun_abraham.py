@@ -956,9 +956,10 @@ class SunAbraham(BaseEstimator):
     Parameters
     ----------
     control_group : str, default="never_treated"
-        Which units to use as controls:
-        - "never_treated": Use only never-treated units (recommended)
-        - "not_yet_treated": Use never-treated and not-yet-treated units
+        Which units to use as controls. Only "never_treated" is available.
+        "not_yet_treated" raises ``ValueError``: it used to select the same
+        regression. ``CallawaySantAnna(control_group="not_yet_treated")`` and
+        ``WooldridgeDiD`` use not-yet-treated units as controls.
     anticipation : int, default=0
         Number of periods before treatment where effects may occur.
         Must be a non-negative integer; ``bool`` is rejected.
@@ -1191,11 +1192,15 @@ class SunAbraham(BaseEstimator):
         df_convention: str = "cluster",
         cohort_shares: str = "estimated",
     ):
-        if control_group not in ["never_treated", "not_yet_treated"]:
+        if control_group == "not_yet_treated":
             raise ValueError(
-                f"control_group must be 'never_treated' or 'not_yet_treated', "
-                f"got '{control_group}'"
+                "SunAbraham does not support control_group='not_yet_treated'. Earlier versions "
+                "accepted it but fitted the same regression as with 'never_treated'. Use "
+                "CallawaySantAnna(control_group='not_yet_treated') or WooldridgeDiD() to compare "
+                "with not-yet-treated units, or leave control_group out to keep the same numbers."
             )
+        if control_group != "never_treated":
+            raise ValueError(f"control_group must be 'never_treated', got {control_group!r}")
 
         validate_df_convention(df_convention)
 
@@ -1640,13 +1645,7 @@ class SunAbraham(BaseEstimator):
         else:
             cluster_var = unit
 
-        # Filter data based on control_group setting
-        if self.control_group == "never_treated":
-            # Only keep never-treated as controls
-            df_reg = df[df[nt_col] | (df[first_treat] > 0)].copy()
-        else:
-            # Keep all units (not_yet_treated will be handled by the regression)
-            df_reg = df.copy()
+        df_reg = df[df[nt_col] | (df[first_treat] > 0)].copy()
 
         # Resolve effective cluster and inject cluster-as-PSU.
         # When `cluster_var is None` (one-way HC2 explicit path), the survey
