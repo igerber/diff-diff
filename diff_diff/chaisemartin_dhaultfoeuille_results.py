@@ -58,7 +58,7 @@ __all__ = [
 _WITHHELD_PARTS_RULE = (
     "A normalized effect has no standard error when its horizon has none, a cumulated "
     "trends_linear effect when any of its components has none, unless its own comes from "
-    "leaving out one group or PSU at a time. The cost-benefit delta and the effects by path "
+    "leaving out one sampling unit at a time. The cost-benefit delta and the effects by path "
     "are judged on their own variance."
 )
 

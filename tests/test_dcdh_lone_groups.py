@@ -182,14 +182,17 @@ def _survey_design(name, psu, stratum):
         factors = np.where(stratum[:, None] == stratum, 2.0, 1.0) * (1 - np.eye(8))
         scale, design["replicate_strata"] = 0.5, stratum.tolist()
     elif name == "SDR":
-        factors, scale = 1 + 2**-1.5 * (h8[p] - h8[(p + 1) % 8]), 0.5
+        # With the mirror image of each replicate, so that they have the total weight
+        # of the sample on average.
+        step = 2**-1.5 * (h8[p] - h8[(p + 1) % 8])
+        factors, scale = 1 + np.hstack([step, -step]), 0.25
     else:
         rho = 0.5 if name == "Fay" else 0.0
         factors = 1 + (1 - rho) * np.where(p % 2, -1, 1)[:, None] * h8[stratum + 1]
         scale = 1 / 8 / (1 - rho) ** 2
         if name == "Fay":
             design["fay_rho"] = rho
-    for k in range(8):
+    for k in range(factors.shape[1]):
         columns[f"rep{k}"] = factors[psu, k]
     design["replicate_weights"] = list(columns)
     centered = factors - factors.mean(axis=1, keepdims=True)
