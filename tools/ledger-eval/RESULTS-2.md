@@ -114,10 +114,13 @@ Found in review after the runs and fixed for later ones: the scoring now decides
 and leaves the others to a person (`PROTOCOL-2.md`). It was run on all 60 saved runs. Only `lock`
 block 5, which ran two locks, is left to a person; it was read by hand and counted as late, as in
 the tables below. Whether the lock came before the first real estimate is left to a person in all 17
-runs with an earlier fit, which were read. All other values of sections, locks, records and the own text are the same. The
-harness in the commit that added this file made the tables; a later one asks for new judge answers.
-To make the tables again from the archived runs, check out that commit, put the archived set at
-`runs/main-2` and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
+runs with an earlier fit, which were read; those decisions are archived with the runs as
+`by_hand.json`. All other values of sections, locks, records and the own text are the same.
+
+The harness in the commit that added this file made the tables
+(`git log --diff-filter=A -- tools/ledger-eval/RESULTS-2.md`); a later one asks for new judge
+answers. To make them again, check out that commit, put a copy of the archived set at `runs/main-2`
+and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
 
 | Issue | Effect on these results |
 |---|---|

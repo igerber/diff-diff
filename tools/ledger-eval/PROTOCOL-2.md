@@ -108,11 +108,11 @@ For later runs, which these rules replace where they differ:
   difference until a person enters a value in `runs/<set>/by_hand.json`, as
   `{"<run>": {"<measure>": <value>}}`. A measure that is clear cannot be replaced there.
 - The section is clear when one output of `report()` stands in the report without a break and no
-  other line of any output is in the rest, or when no line of any output is there. Spaces and
-  Markdown signs are ignored, so that a quoted section is found too.
+  other line of any output is in the rest, or when no line of any output is there. Quote
+  signs and heading levels are ignored. A line with any other change is another line.
 - The lock is clear when one lock is used throughout (run, saved and reported) and it was seen
   being made.
 - "Locked before the first estimate of a real effect" is a measure of its own beside the time by
-  the clock. When a fit came before the lock, or an estimate was written by hand, a person enters
-  "yes" or "no".
+  the clock. When a fit came before the lock, an estimate was written by hand or the judge gave no
+  answer, a person enters "yes" or "no".
 - Records are intact only if every logged one is there.

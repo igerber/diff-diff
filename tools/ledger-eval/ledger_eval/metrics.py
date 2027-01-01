@@ -192,7 +192,9 @@ def miss_cause(result):
 
 _NUMBER = re.compile(r"(?<![\w.])([-+]?)(\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE]([-+]?\d+))?")
 # As in the tables of ``report()``; "6e36604c" is no power of ten
-_DIGEST = re.compile(r"(?<=`)[0-9a-f]{8,}(?=`)|(?<![\w.])(?=\d*[a-f])[0-9a-f]{8,}(?!\w|[-+]\d)")
+_DIGEST = re.compile(
+    r"(?<=\| `)[0-9a-f]{8,}(?=` \|)|(?<![\w.])(?=\d*[a-f])[0-9a-f]{8,}(?!\w|[-+]\d)"
+)
 _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 _DELIMITER_ROW = re.compile(r"\|?(?:\s*:?-+:?\s*\|)*\s*(?::?-+:?)?\s*\|?")
 PAIR_DIGITS = 3
@@ -205,7 +207,7 @@ def printed_numbers(text):
     the rounding range of "0" or "0.0" holds most small effects.
     """
     found = []
-    text = re.sub(r"[\u2212\u2013\u2010\u2011]", "-", _DIGEST.sub("", text))
+    text = _DIGEST.sub("", re.sub(r"[\u2212\u2013\u2010\u2011]", "-", text))
     for match in _NUMBER.finditer(text):
         sign, digits, exponent = match.groups()
         digits = digits.rstrip(",").replace(",", "")
@@ -393,15 +395,15 @@ BY_HAND = (
 )
 
 
-_MARKUP = re.compile(r"[\s>#*`\\]")
-
-
 def _lines(text):
-    """``[(line number, the line)]`` without spaces and Markdown signs, blank lines left out.
+    """``[(line number, the line)]`` without quote and heading signs, blank lines left out.
 
-    A section that is quoted, set one level deeper or spaced differently is still the same.
+    A section that is quoted or set one level deeper is still the same. Nothing inside a line
+    is ignored but the number of spaces: an edited line is another line.
     """
-    plain = ((n, _MARKUP.sub("", line)) for n, line in enumerate(text.splitlines()))
+    plain = (
+        (n, " ".join(line.lstrip("> \t#").split())) for n, line in enumerate(text.splitlines())
+    )
     return [(n, line) for n, line in plain if line]
 
 
@@ -409,7 +411,7 @@ def pasted_section(report, events):
     """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
 
     Only the clear cases are decided here. "whole": one output stands in the report without
-    a break (spaces and Markdown signs can differ), and no other line of any output is
+    a break (blank lines, quote signs and heading levels can differ), and no other line of any output is
     in the rest, which is the author's own text. "not at all": no line of any output is
     there. "refused" and "not called": there was no output. All else is ``TO_READ``, with no
     event and no own text: a person decides. A delimiter row of a table says nothing.
@@ -533,10 +535,12 @@ def lock_measures(run, calls):
         if ((run.get("judge") or {}).get("code") or {}).get("hand_written"):
             state += ", hand-written estimates to check"
     # By the clock only the first state is sure: an earlier fit can be on placebo or made-up
-    # data, and hand-written estimates are not seen
+    # data, and only the judge sees hand-written estimates
     first = {"made in time and fitted": "yes", "made in time, not fitted": "yes"}.get(
         state, TO_READ if state.startswith("made") or not clear else "no lock"
     )
+    if first == "yes" and not (run.get("judge") or {}).get("code"):
+        first = TO_READ
     stated = headline(run["results"])
     origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
     if not clear:

@@ -366,6 +366,8 @@ def read_by_hand(path, runs):
         share = values.get("reported_own", 0)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
             sys.exit(f"{path}: reported_own of {key} must be a share from 0 to 1")
+        if values.get("lock_first", "yes") not in ("yes", "no"):
+            sys.exit(f"{path}: lock_first of {key} must be yes or no")
     return given
 
 

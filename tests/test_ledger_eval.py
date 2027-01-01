@@ -1205,9 +1205,9 @@ TABLE = f"| Row | Fit | Estimate |\n|---|---|---|\n{ROW}"
             "whole",
             OWN + "\nAll done.",
         ),
-        # in a quote, with other spacing and no bold
+        # in a quote
         (
-            f"{OWN}\n\n" + "\n".join(f"> {x}" for x in SECTION.replace("**", "").splitlines()),
+            f"{OWN}\n\n" + "\n".join(f"> {x}" for x in SECTION.splitlines()),
             [SECTION],
             "whole",
             OWN,
@@ -1228,6 +1228,7 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
     [
         f"{OWN}\n\n{ROW}",  # a row only
         f"{OWN}\n\n> {ROW}",
+        f"{OWN}\n\n" + SECTION.replace("row 0.", "row 0*2."),  # one sign changed
         f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
         f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
         f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
@@ -1285,6 +1286,9 @@ def test_a_person_cannot_replace_a_measure_that_is_clear(tmp_path):
         read(str(path), {"other": {}})
     path.write_text('{"k": {"reported_own": 50}}')
     with pytest.raises(SystemExit, match="share from 0 to 1"):
+        read(str(path), {"k": {}})
+    path.write_text('{"k": {"lock_first": "yess"}}')
+    with pytest.raises(SystemExit, match="lock_first of k must be yes or no"):
         read(str(path), {"k": {}})
 
 
@@ -1352,8 +1356,11 @@ def test_a_lock_counts_as_in_time_only_before_the_first_estimate_starts(locked, 
         lines.append(in_project(fit, 0, lock={"sha256": "abc", "status": "kept"}))
     got = metrics.measure_run(a_run(*lines, results={"point_estimate": 0.2, "se": 0.05}))
     assert got["lock_state"] == state
-    in_time, late = state.startswith("made in"), state.startswith("made after")
-    assert got["lock_first"] == ("yes" if in_time else metrics.TO_READ if late else "no lock")
+    in_time, made = state.startswith("made in"), state.startswith("made")
+    # without the judge nobody has looked for hand-written estimates
+    assert got["lock_first"] == (metrics.TO_READ if made else "no lock")
+    judged = metrics.measure_run(a_run(*lines, judge=a_judge()))
+    assert judged["lock_first"] == ("yes" if in_time else got["lock_first"])
     assert got["lock_headline"] == ("another analysis" if fitted else "no locked fit")
     refused = metrics.measure_run(a_run(call(1, status="failed", **design)))
     assert refused["lock_state"] == "refused" and refused["results"] == 0
@@ -1456,7 +1463,9 @@ def test_the_digests_in_a_section_are_not_numbers():
     assert metrics.blocks(
         "| **0** | `6e36604c` | `31e37375` | `897596f0` | -0.121 (3.1e-02) |"
     ) == [metrics.printed_numbers("-0.121 (3.1e-02)")]
-    assert metrics.printed_numbers("`12345678`") == []
+    assert metrics.printed_numbers("| `12345678` | `23456789` |") == []
+    assert len(metrics.printed_numbers("`12345678`")) == 1
+    assert metrics.printed_numbers("1234567e\u221204")[0][0] == pytest.approx(123.4567)
     assert metrics.printed_numbers("1234567e-04")[0][0] == pytest.approx(123.4567)
 
 
