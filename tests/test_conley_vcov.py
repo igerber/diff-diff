@@ -3927,3 +3927,90 @@ class TestConleyBreadRankGuard:
             Vn = _compute_conley_vcov(Xn, rn, cn, 3.0, "euclidean", "bartlett", Xn.T @ Xn)
         assert np.isfinite(Ve[0, 0]) and Ve[0, 0] > 0
         np.testing.assert_allclose(Ve[0, 0], Vn[0, 0], rtol=5e-2)
+
+
+class TestNegativeConleyVariance:
+    """A negative variance has no root: the inference is NaN, not a standard error of 0."""
+
+    OPTIONS = dict(
+        vcov_type="conley",
+        conley_coords=("lat", "lon"),
+        conley_cutoff_km=1000.0,
+        conley_kernel="uniform",
+        conley_lag_cutoff=0,
+    )
+
+    @staticmethod
+    def _panel(seed):
+        rng = np.random.default_rng(seed)
+        n = 60
+        unit, time = np.repeat(np.arange(n), 6), np.tile(np.arange(1, 7), n)
+        g = rng.permutation(np.resize([0, 3, 5], n))[unit]
+        df = pd.DataFrame({"unit": unit, "time": time, "g": g})
+        df["lat"] = rng.uniform(35, 45, n)[unit]
+        df["lon"] = rng.uniform(-100, -80, n)[unit]
+        effect = (g > 0) * (time >= g)
+        df["y"] = rng.normal(size=n)[unit] + 0.3 * time + effect + rng.normal(size=6 * n)
+        return df
+
+    def test_sun_abraham_cohort_effects(self):
+        from diff_diff import SunAbraham
+
+        with pytest.warns(UserWarning, match=r"variance of cohort effect \(g=\d, e=-?\d\)"):
+            res = SunAbraham(**self.OPTIONS).fit(self._panel(1), "y", "unit", "time", "g")
+        ses = np.array([cell["se"] for cell in res.cohort_effects.values()])
+        assert np.isnan(ses).any() and np.nanmin(ses) > 0
+        assert np.isfinite([cell["effect"] for cell in res.cohort_effects.values()]).all()
+
+    @pytest.mark.parametrize("name", ["TwoWayFixedEffects", "DifferenceInDifferences"])
+    def test_two_by_two(self, name):
+        import diff_diff
+
+        df = self._panel(3)
+        df = df[df["time"].isin([1, 6])]
+        df = df.assign(treated=(df["g"] > 0).astype(int), post=(df["time"] == 6).astype(int))
+        with pytest.warns(UserWarning, match=f"{name}: the estimated variance of the overall ATT"):
+            res = getattr(diff_diff, name)(**self.OPTIONS).fit(
+                df, "y", "treated", "post", unit="unit"
+            )
+        assert np.isfinite(res.att)
+        assert np.isnan([res.se, res.t_stat, res.p_value, *res.conf_int]).all()
+        assert res._inference_withheld_reason == "its estimated variance is negative"
+        assert res._withheld_for == "variance"
+
+    @pytest.mark.parametrize("unit", [1e-9, 1.0, 1e9])
+    def test_linear_regression_rounding_stays_zero(self, unit):
+        """Only rounding is still cut off at 0, whatever the units of the regressor."""
+        rng = np.random.default_rng(0)
+        X = np.column_stack([rng.normal(size=30), rng.normal(size=30) * unit])
+        reg = LinearRegression().fit(X, rng.normal(size=30))
+        reg.vcov_type = "conley"
+        variance = reg.vcov_[2, 2]
+        reg.vcov_[2, 2] = -1e-26 * variance
+        assert reg.get_se(2) == 0
+        reg.vcov_[2, 2] = -0.01 * variance
+        assert np.isnan(reg.get_se(2))
+        assert reg.get_se(1) > 0
+
+    @pytest.mark.parametrize("shift", [0.0, 1e4, 1e6])
+    def test_level_of_another_regressor_does_not_matter(self, shift):
+        """A large variance of the intercept does not turn the treatment's into rounding."""
+        d = np.tile([0.0, 1.0], 5)
+        x = np.repeat([-1.0, 1.0, -1.0, 1.0, 0.0], 2)
+        for seed in range(60):
+            rng = np.random.default_rng(seed)
+            coords = np.column_stack([rng.uniform(35, 45, 10), rng.uniform(-100, -80, 10)])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                reg = LinearRegression(
+                    vcov_type="conley",
+                    conley_coords=coords,
+                    conley_cutoff_km=1000.0,
+                    conley_kernel="uniform",
+                ).fit(np.column_stack([d, x + shift]), rng.normal(size=10))
+                inference = reg.get_inference(1)
+            if reg.vcov_[1, 1] < -1e-3:
+                break
+        else:
+            raise AssertionError("no negative variance found")
+        assert np.isnan([reg.get_se(1), inference.se, inference.p_value, *inference.conf_int]).all()
