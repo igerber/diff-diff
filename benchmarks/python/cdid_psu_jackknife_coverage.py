@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ContinuousDiD intervals of the overall ATT when few PSUs carry a side of it (issue #1015).
+"""ContinuousDiD intervals when few PSUs carry a side of the estimate (issues #1015, #1446).
 
 The linear design variance uses deviations from the treated and the control mean. When
 one PSU holds most of the weight of a side, that mean follows the PSU, and the PSU's
@@ -13,6 +13,13 @@ Two periods, a shock per PSU with SD 1 and unit noise with SD 0.3, controls in 5
 treated units are PSUs of their own. With several cohorts: periods 1 to 5, and per PSU a
 random walk (steps with SD 0.6) and a shock per period (SD 0.4), unit noise SD 0.5.
 Coverage is of the effect in the population, not at the doses drawn.
+
+``DOSE_DESIGNS`` are about averages over the treated doses and over cohorts, which the
+jackknife of issue #1015 left linear (issue #1446): overall ACRT, and ATT(2) and ACRT(2)
+when cohorts differ. One dose per treated PSU, U(1, 3) or one of 1, 2, 3, and effect
+2 d^2; shocks and noise are independent by period, and their difference has the SD given.
+For these the first column is the library with issue #1015's jackknife only. Draws whose
+inference the library withholds are left out; their share is printed.
 
 Run: ``python benchmarks/python/cdid_psu_jackknife_coverage.py [--full] [design ...]``
 (400 draws, about a minute on eight cores; ``--full`` takes 4000, which the documentation quotes).
@@ -64,12 +71,22 @@ DESIGNS = {
     },
     "8 strata of 2 sites": {"sites": 16, "strata": 8},
     "20 and 20 PSUs of 4": {"sizes": {2: [4] * 20, 0: [4] * 20}},
-    # Limit: the mix of doses in overall ACRT is still linear.
-    "no PSU shocks, one dose per PSU, PSUs of 16 and 6 of 2, effect 2 d^2": {
-        "sizes": {2: [16] + [2] * 6, 0: [4] * 5},
-        "dose": "psu",
-        "square": 2.0,
-        "shock": 0.0,
+}
+_BIG = [16] + [2] * 6
+DOSE_DESIGNS = {
+    "#1446: PSUs of 16 and 6 of 2": {"cohorts": [_BIG]},
+    "same, PSU shocks with SD 1": {"cohorts": [_BIG], "shock": 1.0},
+    "same, effect 2 d": {"cohorts": [_BIG], "linear": True},
+    "same, two such cohorts": {"cohorts": [_BIG, _BIG]},
+    "PSUs of 16 and 11 of 2, doses 1, 2, 3": {"cohorts": [[16] + [2] * 11], "discrete": True},
+    "30 PSUs of 3": {"cohorts": [[3] * 30]},
+    "PSUs of 16 and 12 of 2, cohort at random, effect doubled in one": {
+        "cohorts": [[16] + [2] * 12],
+        "random": True,
+    },
+    "20 PSUs of 3, cohort at random, effect doubled in one": {
+        "cohorts": [[3] * 20],
+        "random": True,
     },
 }
 #: The designs of the slow test in tests/test_continuous_did.py.
@@ -83,12 +100,85 @@ TEST_ARMS = {
     "cohorts": "3 cohorts, each mostly one PSU",
     "strata": "2 strata, 14 of 20 treated in one PSU",
 }
+DOSE_TEST_ARMS = {
+    "one cohort": "#1446: PSUs of 16 and 6 of 2",
+    "two cohorts": "same, two such cohorts",
+    "discrete": "PSUs of 16 and 11 of 2, doses 1, 2, 3",
+    "shares": "PSUs of 16 and 12 of 2, cohort at random, effect doubled in one",
+}
 _JACKKNIFE = cdid._jackknife_means
+_DOSE_AVERAGES = ContinuousDiD._attach_dose_averages
+
+
+def _linear_averages(precomp, *args):
+    """The dose mix and the cohort shares as before issue #1446."""
+    _DOSE_AVERAGES(precomp, *args)
+    jack = precomp["jackknife"]
+    jack["value"] = {g: 0.0 * v for g, v in jack["value"].items()}
+    jack["mix"] = dict.fromkeys(jack["mix"])
+    jack["mix_lost"] = jack["shares_lost"] = False
+
+
+def _dose_draw(name, seed, versions):
+    """``one_draw`` for ``DOSE_DESIGNS``."""
+    opt = DOSE_DESIGNS[name]
+    rng = np.random.default_rng([seed, 1446])
+    size = np.concatenate(opt["cohorts"])
+    of = np.repeat(2 + np.arange(len(opt["cohorts"])), [len(c) for c in opt["cohorts"]])
+    random = opt.get("random", False)
+    if random:
+        of = rng.integers(2, 4, len(size))
+    drawn = rng.uniform(1, 3, len(size))
+    if opt.get("discrete"):  # all three levels: the slope at 3 needs the one at 2
+        while len(np.unique(drawn)) != 3:
+            drawn = rng.integers(1, 4, len(size)).astype(float)
+    psu = np.repeat(np.arange(len(size) + 5), [*size, *[4] * 5])
+    first, dose = np.r_[of, np.zeros(5, int)][psu], np.r_[drawn, np.zeros(5)][psu]
+    n_periods = 4 if random or len(opt["cohorts"]) > 1 else 2
+    period = np.arange(1, n_periods + 1)
+    effect = 2 * dose if opt.get("linear") else 2 * dose**2
+    if random:
+        effect = effect * np.where(first == 3, 2, 1)
+    y = rng.normal(0, 0.3 / 2**0.5, (len(psu), n_periods))
+    y += rng.normal(0, opt.get("shock", 0.0) / 2**0.5, (len(size) + 5, n_periods))[psu]
+    y += effect[:, None] * ((first > 0)[:, None] & (period >= first[:, None]))
+    unit = pd.DataFrame(dict(u=np.arange(len(psu)), g=first, d=dose, psu=psu))
+    data = pd.concat(unit.assign(t=t, y=y[:, j]) for j, t in enumerate(period))
+    if opt.get("discrete"):
+        fit = {"treatment_type": "discrete"}
+    else:
+        fit = {"degree": 2, "num_knots": 0, "dvals": [1.8, 2.0]}
+    out = []
+    for version in versions:
+        attach = _DOSE_AVERAGES if version == "jackknife" else _linear_averages
+        ContinuousDiD._attach_dose_averages = staticmethod(attach)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                r = ContinuousDiD(**fit).fit(
+                    data, "y", "u", "t", "g", "d", survey_design=SurveyDesign(psu="psu")
+                )
+            finally:
+                ContinuousDiD._attach_dose_averages = staticmethod(_DOSE_AVERAGES)
+        if random:
+            a, b = r.dose_response_att, r.dose_response_acrt
+            rows = {
+                target: (c.effects[1], c.se[1], c.conf_int_lower[1], c.conf_int_upper[1], 12.0)
+                for target, c in (("ATT(2)", a), ("ACRT(2)", b))
+            }
+        else:
+            true = 2.0 if opt.get("linear") else 6.0 if opt.get("discrete") else 8.0
+            row = (r.overall_acrt, r.overall_acrt_se, *r.overall_acrt_conf_int, true)
+            rows = {"overall ACRT": row}
+        out.append({key: (e - v, se, lo - v, hi - v) for key, (e, se, lo, hi, v) in rows.items()})
+    return out
 
 
 def one_draw(job):
     """Per version and target: estimate less truth, standard error, interval less truth."""
     name, seed, versions = job
+    if name in DOSE_DESIGNS:
+        return _dose_draw(name, seed, versions)
     opt = DESIGNS[name]
     rng = np.random.default_rng([seed, 1015])
     if "sites" in opt:
@@ -110,9 +200,7 @@ def one_draw(job):
         "issue": rng.uniform(0.5, 2, n),
     }[kind]
     dose = np.where(on, drawn, 0.0)
-    if "square" in opt:  # E 2 d^2 and E 4 d for d ~ U(1, 3)
-        effect, att, acrt = 2 * dose**2, 26 / 3, 8.0
-    elif "slope" in opt:
+    if "slope" in opt:
         effect, acrt = opt["slope"] * dose, opt["slope"]
         att = acrt * {"psu": 2.0, "issue": 1.25, "two": 1.5}[kind]
     else:
@@ -167,7 +255,6 @@ def one_draw(job):
             ):
                 ends = c.conf_int_lower[k], c.conf_int_upper[k]
                 rows[target] = (c.effects[k], c.se[k], *ends, value)
-        if kind == "two" or "square" in opt:
             rows["overall ACRT"] = (
                 r.overall_acrt,
                 r.overall_acrt_se,
@@ -179,37 +266,52 @@ def one_draw(job):
     return out
 
 
-def summarize(results):
-    """Per version, ``{target: (coverage, mean SE / sampling SD)}``."""
+def summarize(results, withheld=False):
+    """Per version, ``{target: (coverage, mean SE / sampling SD, share of draws left out)}``.
+
+    A draw is left out when its reported inference (the last version's) is withheld; with ``withheld=False`` that is an error.
+    """
     out = []
-    for version in zip(*results):
+    for k in range(len(results[0])):
         table = {}
-        for target in version[0]:
-            z = np.array([draw[target] for draw in version])
+        for target in results[0][0]:
+            z = np.array([draws[k][target] for draws in results])
+            ok = np.array([np.isfinite(draws[-1][target]).all() for draws in results])
+            assert withheld or ok.all()
+            # Withheld is NaN in the whole inference, and in the estimate where dose 2 is
+            # outside a random cohort's doses or the cohort has too few. Never infinite.
+            reported = np.array([draws[-1][target] for draws in results])
+            assert np.isnan(reported[~ok, 1:]).all() and not np.isinf(reported).any()
+            assert ok.sum() > 1
+            z = z[ok]
             assert np.isfinite(z).all()
             cover = np.mean((z[:, 2] <= 0) & (0 <= z[:, 3]))
-            table[target] = (cover, z[:, 1].mean() / z[:, 0].std(ddof=1))
+            left_out = 1 - len(z) / len(results)
+            table[target] = (cover, z[:, 1].mean() / z[:, 0].std(ddof=1), left_out)
         out.append(table)
     return out
 
 
 def measure(name, draws):
     """The reported intervals, in this process (for the test)."""
-    return summarize([one_draw((name, s, ("jackknife",))) for s in range(draws)])[0]
+    results = [one_draw((name, s, ("jackknife",))) for s in range(draws)]
+    return summarize(results, withheld=name in DOSE_DESIGNS)[0]
 
 
 def main():
-    names = [a for a in sys.argv[1:] if a != "--full"] or DESIGNS
+    names = [a for a in sys.argv[1:] if a != "--full"] or [*DESIGNS, *DOSE_DESIGNS]
     draws = 4000 if "--full" in sys.argv else 400
-    print(f"{draws} draws; coverage / mean SE over sampling SD: linear, jackknife (reported)")
+    print(f"{draws} draws; coverage / mean SE over sampling SD: before, as reported")
     with ProcessPoolExecutor(8) as pool:
         for name in names:
             jobs = [(name, s, ("linear", "jackknife")) for s in range(draws)]
-            before, after = summarize(list(pool.map(one_draw, jobs, chunksize=10)))
+            results = list(pool.map(one_draw, jobs, chunksize=10))
+            before, after = summarize(results, withheld=name in DOSE_DESIGNS)
             print(name)
             for target in after:
-                cells = (f"{c:.2f} / {q:.2f}" for c, q in (before[target], after[target]))
-                print(f"  {target:16s}" + "   ".join(cells), flush=True)
+                cells = (f"{c:.2f} / {q:.2f}" for c, q, _ in (before[target], after[target]))
+                left_out = f"   ({after[target][2]:.0%} withheld)" if after[target][2] else ""
+                print(f"  {target:16s}" + "   ".join(cells) + left_out, flush=True)
 
 
 if __name__ == "__main__":

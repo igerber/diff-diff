@@ -2940,10 +2940,11 @@ class TestDesignMissingVariance:
     @pytest.mark.parametrize("n_boot", [0, 49])
     @pytest.mark.parametrize("panel_name", ["spline", "nyt", "discrete", "exact", "lone"])
     def test_unchanged_results(self, panel_name, n_boot, monkeypatch):
-        """Estimates, overall ATT and event study of every design, and everything
-        without a design or with weights only."""
+        """Estimates of every design, and everything without a design or with weights
+        only. The inference of the spline ACRT holds without the jackknife."""
         import json
 
+        import diff_diff.continuous_did as module
         from diff_diff.bootstrap_chunking import effective_weight_backend
         from tests import _capture_continuous_did_design_baseline as base
 
@@ -2959,6 +2960,11 @@ class TestDesignMissingVariance:
         for case in cases:
             got, want = base.results(base.fit(*case), case[1]), stored["/".join(map(str, case))]
             assert got.keys() == want.keys()
+            if case[1] not in base.FULL and len(got) > 1:
+                with monkeypatch.context() as m:
+                    m.setattr(module, "_jackknife_means", lambda *args: None)
+                    linear = base.results(base.fit(*case), case[1])
+                got.update({key: linear[key] for key in ("acrt", "acrt_d")})
             for key in want:
                 np.testing.assert_allclose(
                     got[key],
@@ -4085,57 +4091,209 @@ class TestJackknifeVariance:
             se, self._spread(np.array(each) - full, factor, centred), rtol=1e-8
         )
 
-    @pytest.mark.parametrize("name", ["psu", "strata", "psu_fpc", "adjust", "JKn", "BRR"])
-    def test_dose_targets_take_the_exact_change_of_the_control_mean(self, monkeypatch, name):
-        """The linear scores of the dose fit with the control mean's change put in, by
-        weights; PSUs hold treated and control units. Note #20's part is off."""
+    def _dose_expected(self, unit, y, periods, design, at, *, discrete, control="never_treated"):
+        """Overall ACRT, ATT(d) and ACRT(d) at the doses ``at``: the coefficients move
+        linearly, the control mean, the doses' mix and the cohorts' shares exactly."""
+        W, factor, centred = self._samples(unit, design)
+        w = unit[design.weights].to_numpy() if design.weights else np.ones(len(unit))
+        if design.replicate_weights:
+            W = W * (w.sum() / W.sum(axis=1).mean())
+        first, dose = unit["first_treat"].to_numpy(), unit["dose"].to_numpy()
+        at = np.asarray(at, dtype=float)
+        low = dose[dose > 0].min() if control == "lowest_dose" else 0.0
+        on = (first > 0) & (dose > low)
+        if discrete:
+            step = np.eye(len(at)) - np.eye(len(at), k=-1)
+            slopes = step / np.diff(np.r_[low, at])[:, None]
+
+            def of(d):
+                return (d[:, None] == at).astype(float)
+
+            def d_of(d):
+                return of(d) @ slopes
+
+        else:
+
+            def of(d):
+                return d[:, None] ** np.arange(3)
+
+            def d_of(d):
+                return np.c_[np.zeros(len(d)), np.ones(len(d)), 2 * d]
+
+        change, value, mix, mass = {}, {}, {}, {}
+        for g in np.unique(first[on]):
+            own = on & (first == g)
+            X, dX = of(dose[own]), d_of(dose[own])
+            rows = np.vstack([np.average(dX, axis=0, weights=w[own]), of(at), d_of(at)])
+            solve = np.linalg.solve(X.T @ (w[own, None] * X), X.T)
+            load = rows @ solve @ w[own]
+            load[np.abs(load) < 1e-9] = 0.0
+            moves, betas = [], []
+            post = [t for t in periods if t >= g]
+            for t in post:
+                dy = y[:, periods == t][:, 0] - y[:, np.flatnonzero(periods < g)[-1]]
+                off = first == 0
+                if control == "not_yet_treated":
+                    off = off | (first > t)
+                if control == "lowest_dose":
+                    off = dose == low
+                mu = np.average(dy[off], weights=w[off])
+                beta = solve @ (w[own] * (dy[own] - mu))
+                resid = dy[own] - mu - X @ beta
+                move = (W[:, own] * resid) @ solve.T @ rows.T
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    exact = W[:, off] @ dy[off] / W[:, off].sum(axis=1) - mu
+                move[:, load != 0] -= np.outer(exact, load[load != 0])
+                moves.append(move)
+                betas.append(beta)
+            beta = np.mean(betas, axis=0)
+            change[g], value[g] = np.mean(moves, axis=0), rows @ beta
+            left = W[:, own].sum(axis=1)
+            away = W[:, own] @ (dX @ beta - value[g][0])
+            mix[g] = np.divide(away, left, out=np.zeros(len(W)), where=left > 0)
+            mass[g] = W[:, own].sum(axis=1), w[own].sum()
+        full = sum(m for _, m in mass.values())
+        left = sum(v for v, _ in mass.values())
+        mean = sum(mass[g][1] / full * value[g] for g in mass)
+        out = 0.0
+        for g, (now, was) in mass.items():
+            out = out + was / full * change[g] + np.outer(now / left, value[g] - mean)
+            out[:, 0] += now / left * mix[g]
+        return self._spread(out, factor, centred)
+
+    DOSE_FITS = {
+        "discrete": ((2, 3), "never_treated", True),
+        "spline": ((2, 3), "never_treated", False),
+        "discrete-nyt": ((2, 3), "not_yet_treated", True),
+        "spline-nyt": ((2, 3), "not_yet_treated", False),
+        "discrete-one": ((2,), "never_treated", True),
+        "spline-one": ((2,), "never_treated", False),
+        "discrete-lowest": ((2,), "lowest_dose", True),
+        "spline-lowest": ((2,), "lowest_dose", False),
+    }
+
+    def _check_dose_targets(self, monkeypatch, fit, design_of):
+        _without_design_term(monkeypatch)
+        cohorts, control, discrete = self.DOSE_FITS[fit]
+        levels = np.array([1.0, 2.0, 4.0, 5.0])
+        if discrete:
+            doses = np.tile(levels, 10)
+        else:
+            doses = np.r_[np.full(6, 0.5), np.random.default_rng(5).uniform(1, 3, 34)]
+        lowest = control == "lowest_dose"
+        unit, y, periods = self._frame(cohorts, (1, 2, 3, 4), doses=doses, size=40)
+        if lowest:
+            unit.loc[unit["first_treat"] == 0, ["first_treat", "dose"]] = 2, doses.min()
+        unit, design = design_of(unit)
+        at = levels[int(lowest) :] if discrete else np.array([1.5, 2.0])
+        kw = dict(treatment_type="discrete") if discrete else dict(degree=2, dvals=at)
+        res = self._fit(unit, y, periods, design, control_group=control, **kw)
+        want = self._dose_expected(unit, y, periods, design, at, discrete=discrete, control=control)
+        np.testing.assert_allclose(self._dose_ses(res), want, rtol=1e-8)
+
+    @pytest.mark.parametrize("fit", sorted(DOSE_FITS))
+    @pytest.mark.parametrize("name", sorted(TAYLOR))
+    def test_dose_targets_by_taylor_designs(self, monkeypatch, name, fit):
+        """PSUs hold treated and control units. Note #20's part is off."""
         from diff_diff import SurveyDesign
 
-        _without_design_term(monkeypatch)
-        unit, y, periods = self._frame((2, 3), (1, 2, 3), doses=np.tile([1.0, 2.0, 4.0], 10))
-        if name in ("JKn", "BRR"):
+        design = SurveyDesign(**self.TAYLOR[name])
+        self._check_dose_targets(monkeypatch, fit, lambda unit: (unit, design))
+
+    @pytest.mark.parametrize("fit", ["discrete", "spline", "spline-one", "discrete-lowest"])
+    @pytest.mark.parametrize("combined", [True, False])
+    @pytest.mark.parametrize("mse", [True, False])
+    @pytest.mark.parametrize("kind", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+    def test_dose_targets_by_replicates(self, monkeypatch, kind, mse, combined, fit):
+        from diff_diff import SurveyDesign
+
+        def design_of(unit):
+            unit, args = self._replicates(unit, kind)
+            for col in args["replicate_weights"]:
+                # A common scale is divided out.
+                unit[col] = 0.5 * (unit[col] if combined else unit[col] / unit["w"])
+            return unit, SurveyDesign(**args, mse=mse, combined_weights=combined)
+
+        self._check_dose_targets(monkeypatch, fit, design_of)
+
+    @pytest.mark.parametrize("cohorts", [(2,), (2, 3)])
+    @pytest.mark.parametrize("name", ["psu", "strata_psu", "JKn"])
+    def test_dose_targets_against_refits(self, name, cohorts):
+        """Without noise the coefficients do not move, and the jackknife is the one of
+        full refits; the effects differ by cohort and the slopes by dose."""
+        from diff_diff import SurveyDesign
+
+        unit, y, periods = self._frame(cohorts, (1, 2, 3), doses=np.tile([1.0, 2.0, 4.0], 10))
+        first, dose = unit["first_treat"].to_numpy(), unit["dose"].to_numpy()
+        effect = dose**2 * np.where(first == 3, 2.0, 1.0)
+        y = periods + effect[:, None] * ((first > 0)[:, None] & (periods >= first[:, None]))
+        if name == "JKn":
             unit, args = self._replicates(unit, name)
         else:
-            args = {**self.TAYLOR[name], "weights": "w"}
-        design = SurveyDesign(**args)
-        res = self._fit(unit, y, periods, design, treatment_type="discrete")
+            args = dict(weights="w", psu="psu", **({"strata": "s"} if "strata" in name else {}))
+        design = SurveyDesign(**args, **({"mse": True} if name == "JKn" else {}))
+        kw = dict(treatment_type="discrete")
 
+        def estimates(res):
+            curves = res.dose_response_att.effects, res.dose_response_acrt.effects
+            return np.r_[res.overall_acrt, curves[0], curves[1]]
+
+        res = self._fit(unit, y, periods, design, **kw)
         W, factor, centred = self._samples(unit, design)
-        w, dose = unit["w"].to_numpy(), unit["dose"].to_numpy()
-        first, levels = unit["first_treat"].to_numpy(), np.array([1.0, 2.0, 4.0])
-        slope = (np.eye(3) - np.diag([1.0, 1.0], -1)) / np.array([1.0, 1.0, 2.0])[:, None]
-        change, value, mass = {}, {}, {}
-        for g in (2, 3):
-            own, off = first == g, first == 0
-            post = periods >= g
-            dy = (y[:, post] - y[:, [np.flatnonzero(periods < g)[-1]]]).mean(axis=1)
-            mu = np.average(dy, weights=w * off)
-            fit = np.array([np.average(dy, weights=w * (own & (dose == d))) for d in levels])
-            step = fit - mu
-            mix = np.array([w[own & (dose == d)].sum() for d in levels]) / w[own].sum()
-            glob = mix @ slope @ step
-            linear = np.zeros((len(w), 7))
-            for j, d in enumerate(levels):
-                at = own & (dose == d)
-                resid = at * (dy - fit[j]) / w[at].sum()
-                per_target = np.r_[mix @ slope[:, j], np.eye(3)[:, j], slope[:, j]]
-                linear += np.outer(resid, per_target)
-                linear[:, 0] += at * ((slope @ step)[j] - glob) / w[own].sum()
-            moves = W @ linear  # sums to 0 at the full weights
-            loading = np.r_[(mix @ slope).sum(), np.ones(3), slope.sum(axis=1)]
-            exact = np.array([np.average(dy, weights=v * off) - mu for v in W])
-            change[g] = moves - np.outer(exact, loading)
-            value[g] = np.r_[glob, step, slope @ step]
-            mass[g] = w[own].sum()
-        total = sum(mass.values())
-        both = sum(mass[g] / total * change[g] for g in mass)
-        mean = sum(mass[g] / total * value[g] for g in mass)
-        both += sum(  # the cohort shares stay linear (Note #12)
-            np.outer(((W - w) * (first == g)).sum(axis=1), value[g] - mean) / total for g in mass
-        )
-        np.testing.assert_allclose(
-            self._dose_ses(res), self._spread(both, factor, centred), rtol=1e-8
-        )
+        each = [
+            estimates(self._fit(unit.assign(v=v), y, periods, SurveyDesign(weights="v"), **kw))
+            for v in W
+        ]
+        want = self._spread(np.array(each) - estimates(res), factor, centred)
+        assert want[0] > 0.01 and (len(cohorts) == 1 or want[1:].min() > 0.01)
+        got = self._dose_ses(res)  # NaN where the noiseless estimate does not vary at all
+        np.testing.assert_allclose(np.where(want < 1e-9, 0, got), want, rtol=1e-7, atol=1e-9)
+
+    def test_dose_targets_that_keep_the_linear_standard_error(self, monkeypatch):
+        """Bit for bit: no average over doses or cohorts, and no control mean."""
+        import diff_diff.continuous_did as module
+        from diff_diff import SurveyDesign
+
+        def both(cohorts, design, **kw):
+            args = (*self._frame(cohorts, (1, 2, 3)), design)
+            exact = self._fit(*args, dvals=[1.0, 1.2], **kw)
+            with monkeypatch.context() as m:
+                m.setattr(module, "_jackknife_means", lambda *args: None)
+                linear = self._fit(*args, dvals=[1.0, 1.2], **kw)
+            assert exact.overall_acrt == linear.overall_acrt
+            assert exact.survey_metadata.df_survey == linear.survey_metadata.df_survey
+            return exact, linear
+
+        psu = SurveyDesign(weights="w", strata="s", psu="psu")
+        exact, linear = both((2,), psu)
+        np.testing.assert_array_equal(exact.dose_response_acrt.se, linear.dose_response_acrt.se)
+        assert exact.overall_acrt_se != linear.overall_acrt_se
+        exact, linear = both((2,), psu, degree=1)
+        assert exact.overall_acrt_se == linear.overall_acrt_se
+        exact, linear = both((2, 3), psu, degree=1)  # the shares
+        assert exact.overall_acrt_se != linear.overall_acrt_se
+        assert (exact.dose_response_acrt.se != linear.dose_response_acrt.se).all()
+        exact, linear = both((2, 3), SurveyDesign(weights="w"))
+        np.testing.assert_array_equal(self._dose_ses(exact), self._dose_ses(linear))
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "aweight"])
+    @pytest.mark.parametrize("discrete", [True, False])
+    def test_dose_targets_labels_order_and_scale(self, discrete, weight_type):
+        from diff_diff import SurveyDesign
+
+        levels = {"doses": np.tile([1.0, 2.0, 4.0], 10)} if discrete else {}
+        kw = dict(treatment_type="discrete") if discrete else dict(degree=2, dvals=[1.0])
+        unit, y, periods = self._frame((2, 3), (1, 2, 3), **levels)
+        design = SurveyDesign(weights="w", strata="s", psu="psu", weight_type=weight_type)
+        want = self._dose_ses(self._fit(unit, y, periods, design, **kw))
+        rng = np.random.default_rng(3)
+        order = rng.permutation(len(unit))
+        moved = unit.iloc[order].reset_index(drop=True)
+        moved["psu"] = rng.permutation(unit["psu"].max() + 1)[moved["psu"]] * 7
+        moved["w"] *= 1e3
+        for factor in (1.0, 1e-120, 1e120):
+            got = self._dose_ses(self._fit(moved, factor * y[order], periods, design, **kw))
+            np.testing.assert_allclose(got, factor * want, rtol=1e-8)
 
     @pytest.mark.parametrize("control", ["never_treated", "not_yet_treated"])
     @pytest.mark.parametrize("cohorts", [(2,), (2, 3, 4)])
@@ -4494,7 +4652,8 @@ class TestJackknifeVariance:
         self._assert_means(res, finite=False)
         keeps = side == "treated" and n_levels == 2
         assert np.isfinite(res.dose_response_att.se).all() == keeps
-        assert np.isfinite(res.overall_acrt_se) == keeps
+        # It averages the slope over the doses of units that some replicates lack.
+        assert np.isnan(res.overall_acrt_se)
         assert np.isfinite(res.dose_response_acrt.se[0]) == keeps
         if n_levels == 2:
             assert np.isfinite(res.dose_response_acrt.se[1])
@@ -4514,6 +4673,216 @@ class TestJackknifeVariance:
         self._assert_means(res, finite=False)
         assert np.isnan(res.dose_response_att.se).all()
         assert np.isfinite(res.dose_response_acrt.se).all() and np.isfinite(res.overall_acrt_se)
+
+    @pytest.mark.parametrize("name", ["psu", "BRR"])
+    def test_spline_slopes_of_two_cohorts_survive_without_controls(self, monkeypatch, name):
+        from diff_diff import SurveyDesign
+
+        unit, y, periods, design = self._two_cohorts([2] * 15, [2] * 15, [6, 6])
+        if name == "psu":  # all controls in one PSU
+            unit["psu"] = unit["psu"].replace({31: 30})
+            design = SurveyDesign(psu="psu")
+        else:  # both in the same half of some replicates
+            unit["psu"] = unit["psu"].replace({31: 29, 29: 31})
+            unit, args = self._replicates(unit[["psu", "w", "first_treat", "dose"]], name)
+            design = SurveyDesign(**args)
+        _without_design_term(monkeypatch)
+        res = self._fit(unit, y, periods, design, dvals=[1.5, 2.0], degree=2)
+        assert np.isnan(res.se) and np.isnan(res.dose_response_att.se).all()
+        want = self._dose_expected(unit, y, periods, design, [1.5, 2.0], discrete=False)
+        got = self._dose_ses(res)[[0, 3, 4]]
+        assert np.isfinite(got).all()
+        np.testing.assert_allclose(got, want[[0, 3, 4]], rtol=1e-8)
+
+    def _two_cohorts(self, two, three, control, kind=None, doses=None, seed=0):
+        """Periods 1 to 3 and PSUs of the given sizes in cohorts 2, 3 and the controls."""
+        from diff_diff import SurveyDesign
+
+        rng = np.random.default_rng(seed)
+        size = np.array([*two, *three, *control])
+        psu = np.repeat(np.arange(len(size)), size)
+        of = np.repeat([2, 3, 0], [len(two), len(three), len(control)])
+        unit = pd.DataFrame(dict(psu=psu, w=1.0, first_treat=of[psu]))
+        drawn = rng.uniform(1, 3, len(psu)) if doses is None else np.resize(doses, len(psu))
+        unit["dose"] = np.where(unit["first_treat"] > 0, drawn, 0.0)
+        periods = np.array([1, 2, 3])
+        y = rng.normal(size=(len(size), 3))[psu] + rng.normal(size=(len(psu), 3))
+        first = unit["first_treat"].to_numpy()
+        effect = unit["dose"].to_numpy() ** 2 * np.where(first == 3, 2.0, 1.0)
+        y += effect[:, None] * ((first > 0)[:, None] & (periods >= first[:, None]))
+        if kind is None:
+            return unit, y, periods, SurveyDesign(psu="psu")
+        unit, args = self._replicates(unit, kind)
+        return unit, y, periods, SurveyDesign(**args)
+
+    @staticmethod
+    def _fit_and_warnings(unit, y, periods, design, **kw):
+        long = pd.concat(
+            unit.assign(unit=np.arange(len(unit)), period=t, outcome=y[:, k])
+            for k, t in enumerate(periods)
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**{"num_knots": 0, **kw}).fit(
+                long, "outcome", "unit", "period", "first_treat", "dose", survey_design=design
+            )
+        return res, " ".join(str(c.message) for c in caught)
+
+    @staticmethod
+    def _assert_acrt(res, finite):
+        row = dict(
+            se=res.overall_acrt_se,
+            t_stat=res.overall_acrt_t_stat,
+            p_value=res.overall_acrt_p_value,
+            conf_int=res.overall_acrt_conf_int,
+        )
+        assert np.isfinite(res.overall_acrt)
+        assert np.isfinite(row["se"]) == finite
+        if not finite:
+            assert np.isnan(row["se"])
+            assert_nan_inference(row)
+
+    OVER_DOSES = "overall ACRT, which averages the slope over their doses"
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize(
+        "lonely,finite", [(None, False), ("remove", False), ("adjust", False), ("certainty", True)]
+    )
+    @pytest.mark.parametrize("cohorts", [1, 2])
+    def test_overall_acrt_when_one_psu_holds_a_cohort(self, cohorts, lonely, finite, n_boot):
+        """All but a rounding share of the cohort, and alone in its stratum in most
+        arms: what the design does with such a PSU is no variance of it."""
+        from diff_diff import SurveyDesign
+
+        if cohorts == 1 and finite:
+            pytest.skip("the design gives the only cohort's slopes a variance of 0")
+        other = [2] * 8 if cohorts == 2 else []
+        unit, y, periods, _ = self._two_cohorts([12, 2, 2], other, [2] * 8)
+        unit["w"] = np.where(unit["psu"].isin([1, 2]), 1e-12, 1.0)
+        unit["s"] = np.where(unit["psu"] == 0, 9, 0)
+        args = dict(strata="s", lonely_psu=lonely) if lonely else {}
+        res, said = self._fit_and_warnings(
+            unit,
+            y,
+            periods,
+            SurveyDesign(weights="w", psu="psu", **args),
+            degree=2,
+            n_bootstrap=n_boot,
+            seed=1,
+        )
+        self._assert_acrt(res, finite)
+        assert np.isfinite(res.se) == finite
+        assert np.isfinite(res.dose_response_att.se).all()
+        assert (self.OVER_DOSES in said) != finite
+
+    def test_overall_acrt_of_a_census_stratum(self):
+        from diff_diff import SurveyDesign
+
+        unit, y, periods, _ = self._two_cohorts([12], [2] * 8, [2] * 8)
+        unit["census"] = np.where(unit["psu"].isin([0, 9, 10]), 1, 0)
+        unit["N"] = np.where(unit["census"] == 1, 3.0, 100.0)
+        design = SurveyDesign(psu="psu", strata="census", fpc="N")
+        res, said = self._fit_and_warnings(unit, y, periods, design, degree=2)
+        self._assert_acrt(res, True)
+        assert self.OVER_DOSES not in said
+
+    @pytest.mark.parametrize("fit", ["spline", "degree 1", "discrete", "one level"])
+    def test_replicates_without_one_of_two_cohorts(self, monkeypatch, fit):
+        """The dose curve gives the cohort share 0 there. Overall ACRT has no mean over
+        its doses, unless the slope is the same at all of them."""
+        doses = {"discrete": [1.0, 2.0], "one level": [2.0]}.get(fit)
+        unit, y, periods, _ = self._two_cohorts([8, 8], [2] * 14, [2] * 16, doses=doses)
+        unit["psu"] = unit["psu"].replace({1: 2, 2: 1})
+        from diff_diff import SurveyDesign
+
+        unit, args = self._replicates(unit, "BRR")
+        gone = unit.loc[unit["first_treat"] == 2, args["replicate_weights"]].max() == 0
+        assert 0 < gone.sum() < len(gone)
+        design = SurveyDesign(**args)
+        _without_design_term(monkeypatch)
+        if doses:
+            kw, at = dict(treatment_type="discrete"), doses
+        else:
+            at = [1.5, 2.0]
+            kw = dict(degree=1 if fit == "degree 1" else 2, dvals=at)
+        res, said = self._fit_and_warnings(unit, y, periods, design, **kw)
+        assert np.isnan(res.se)
+        self._assert_acrt(res, fit == "degree 1")
+        assert (self.OVER_DOSES in said) == (fit in ("spline", "discrete"))
+        got = self._dose_ses(res)[1:]
+        if fit == "one level":  # multiples of the overall ATT
+            assert np.isnan(got).all()
+            return
+        assert np.isfinite(got).all()
+        if fit != "degree 1":
+            want = self._dose_expected(unit, y, periods, design, at, discrete=bool(doses))
+            np.testing.assert_allclose(got, want[1:], rtol=1e-8)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    def test_one_psu_holds_all_cohorts(self, n_boot):
+        """Two single treated units in one PSU: no share is left without it."""
+        from diff_diff import SurveyDesign
+
+        unit, y, periods, _ = self._two_cohorts([1], [1], [2] * 15, doses=[2.0])
+        kw = dict(treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        apart, said = self._fit_and_warnings(unit, y, periods, SurveyDesign(psu="psu"), **kw)
+        assert "no cohort is left" not in said
+        unit["psu"] = unit["psu"].replace({1: 0})
+        res, said = self._fit_and_warnings(unit, y, periods, SurveyDesign(psu="psu"), **kw)
+        assert "no cohort is left" in said
+        self._assert_acrt(res, False)
+        shared = np.isfinite(apart.dose_response_att.se) & np.isnan(res.dose_response_att.se)
+        assert shared.any()
+
+    def test_a_cohort_without_doses_between_two_knots(self):
+        """Its coefficients are NaN for a basis column its doses do not reach; overall
+        ACRT does not use them and keeps its standard error."""
+        import diff_diff.continuous_did as module
+
+        unit, y, periods, design = self._two_cohorts([4] * 10, [4] * 10, [4] * 8)
+        low = unit["first_treat"] == 3
+        unit.loc[low, "dose"] = 1 + 0.25 * (unit.loc[low, "dose"] - 1)
+        seen = []
+        original = module.ContinuousDiD._attach_dose_averages
+
+        def record(precomp, results, infos, cells):
+            seen.extend(np.isnan(infos[gt]["beta_hat"]).any() for gt in cells)
+            return original(precomp, results, infos, cells)
+
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(module.ContinuousDiD, "_attach_dose_averages", staticmethod(record))
+            res = self._fit(unit, y, periods, design, degree=1, num_knots=2)
+        assert any(seen)
+        self._assert_acrt(res, True)
+
+    def test_a_value_out_of_range_is_not_replaced_by_the_linear_one(self, monkeypatch):
+        import diff_diff.continuous_did as module
+
+        args = self._two_cohorts([4] * 8, [4] * 8, [2] * 15)
+        kw = dict(degree=2, dvals=[1.5, 2.0])
+        assert np.isfinite(self._dose_ses(self._fit(*args, **kw))).all()
+        original = module._jackknife_means
+
+        def broken(*a):
+            out = original(*a)
+            out["changed_mass"] = {g: m * np.nan for g, m in out["changed_mass"].items()}
+            return out
+
+        monkeypatch.setattr(module, "_jackknife_means", broken)
+        for n_boot in (0, 49):
+            res = self._fit(*args, **kw, n_bootstrap=n_boot, seed=1)
+            assert np.isnan(self._dose_ses(res)).all()
+            self._assert_acrt(res, False)
+
+    def test_bootstrap_of_the_dose_targets(self, ci_params):
+        unit, y, periods, design = self._two_cohorts([10, 2, 2, 2, 2, 2], [4] * 6, [4] * 6)
+        kw = dict(degree=2, dvals=[1.5, 2.0])
+        n_boot = ci_params.bootstrap(1999, min_n=199)
+        exact = self._dose_ses(self._fit(unit, y, periods, design, **kw))
+        drawn = self._dose_ses(
+            self._fit(unit, y, periods, design, n_bootstrap=n_boot, seed=1, **kw)
+        )
+        np.testing.assert_allclose(drawn, exact, rtol=0.15 if n_boot >= 999 else 0.40)
 
     @pytest.mark.parametrize("mse", [True, False])
     def test_a_replicate_of_units_without_full_weight(self, mse):
@@ -4752,6 +5121,26 @@ class TestJackknifeVariance:
     )
     def test_coverage(self, arm):
         """800 draws of the designs in benchmarks/python/cdid_psu_jackknife_coverage.py."""
+        bench = self._benchmark()
+        lowest = 0.70 if arm == "2 sites" else 0.80
+        table = bench.measure(bench.TEST_ARMS[arm], 800)
+        for target, (cover, ratio, _) in table.items():
+            assert cover >= 0.87, (arm, target, cover)
+            assert lowest <= ratio <= 1.30, (arm, target, ratio)
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("arm", ["one cohort", "two cohorts", "discrete", "shares"])
+    def test_coverage_of_dose_averages(self, arm):
+        """Averages over the treated doses and over cohorts (issue #1446)."""
+        bench = self._benchmark()
+        table = bench.measure(bench.DOSE_TEST_ARMS[arm], 800)
+        for target, (cover, ratio, withheld) in table.items():
+            assert cover >= 0.86, (arm, target, cover)
+            assert 0.80 <= ratio <= 1.30, (arm, target, ratio)
+            assert withheld < (0.25 if arm in ("discrete", "shares") else 1e-9), (arm, withheld)
+
+    @staticmethod
+    def _benchmark():
         import importlib.util
         from pathlib import Path
 
@@ -4761,10 +5150,7 @@ class TestJackknifeVariance:
         spec = importlib.util.spec_from_file_location("cdid_psu_jackknife_coverage", path)
         bench = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bench)
-        lowest = 0.70 if arm == "2 sites" else 0.80
-        for target, (cover, ratio) in bench.measure(bench.TEST_ARMS[arm], 800).items():
-            assert cover >= 0.87, (arm, target, cover)
-            assert lowest <= ratio <= 1.30, (arm, target, ratio)
+        return bench
 
 
 class TestCovariateAPI:
