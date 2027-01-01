@@ -17,7 +17,8 @@
     error, t-statistic, p-value, interval and band are NaN and the estimate is kept. One warning names
     the effects, why, and what helps; `summary()`, `to_dataframe()`, the new field `inference_notes`,
     `DiagnosticReport` and `BusinessReport` give the reason. A normalized effect is withheld with its
-    horizon and a cumulated effect with any of its components.
+    horizon and a cumulated effect with any of its components, unless its own standard error comes
+    from leaving out groups.
   - With `n_bootstrap > 0` the bootstrap supplies the standard error only: intervals and p-values are
     no longer percentiles of the draws, and the simultaneous bands (also per path) are Bonferroni
     bands (`method` is `"bonferroni"`).

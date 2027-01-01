@@ -384,7 +384,8 @@ def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap
     assert "horizon 3 (80%)" in named and "delta" not in named
     rule = (
         "A normalized effect has no standard error when its horizon has none, a cumulated "
-        "trends_linear effect when any of its components has none. The cost-benefit delta and "
+        "trends_linear effect when any of its components has none, unless its own comes from "
+        "leaving out one group or PSU at a time. The cost-benefit delta and "
         "the effects by path are judged on their own variance."
     )
     text = _flat(r.summary())

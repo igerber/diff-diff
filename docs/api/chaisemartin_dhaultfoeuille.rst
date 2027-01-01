@@ -104,7 +104,7 @@ The estimator:
    ``attrs["inference_notes"]`` for ``level="event_study"``),
    ``results.inference_notes`` and the reports give the reason. A cumulated
    ``trends_linear`` effect also has no standard error when any of its components
-   has none; the cost-benefit ``delta`` can have one although one of its horizons
+   has none, unless its own comes from leaving out one group at a time; the cost-benefit ``delta`` can have one although one of its horizons
    has none. More switchers or more comparison groups help. In survey designs in
    which PSUs change within groups, leaving out one PSU is not possible: there an
    effect has no standard error when cohorts that lie in one PSU carry more than

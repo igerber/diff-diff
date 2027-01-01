@@ -57,8 +57,9 @@ __all__ = [
 # For the warning and the summary of a fit that withholds standard errors.
 _WITHHELD_PARTS_RULE = (
     "A normalized effect has no standard error when its horizon has none, a cumulated "
-    "trends_linear effect when any of its components has none. The cost-benefit delta and "
-    "the effects by path are judged on their own variance."
+    "trends_linear effect when any of its components has none, unless its own comes from "
+    "leaving out one group or PSU at a time. The cost-benefit delta and the effects by path "
+    "are judged on their own variance."
 )
 
 
@@ -304,7 +305,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     ``conf_int`` are NaN, and the estimate is kept; so for survey designs in
     which PSUs change within groups, when cohorts in a single PSU carry more
     than 20% of the variance. A cumulated ``trends_linear`` effect has no SE
-    when any of its components has none; ``delta`` can have one although one of
+    when any of its components has none, unless its own comes from leaving out
+    groups; ``delta`` can have one although one of
     its horizons has none. The fit warns,
     ``inference_notes`` and the ``"inference_note"`` of each such result row
     say why, and so do ``summary()``, ``to_dataframe()`` and the reports.
