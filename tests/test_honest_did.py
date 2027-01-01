@@ -1366,12 +1366,8 @@ class TestDCDHIntegration:
         assert sigma.shape == (n_pre + n_post, n_pre + n_post)
         assert all(t < 0 for t in pre_t)
         assert all(t > 0 for t in post_t)
-        assert df_s is None  # non-survey fixture → df_survey is None
-        # Single-source oracle: the dCDH branch resolves via the shared
-        # helper (both None on this non-survey fixture).
-        from diff_diff.aggregation import resolve_inference_df
-
-        assert df_s == resolve_inference_df(results)
+        # The smallest of the rows' Satterthwaite df, as for survey fits.
+        assert df_s == min(results.event_study_df.values())
 
     def test_dcdh_survey_df_is_the_smallest_of_the_rows(self):
         """Survey dCDH fit: the extracted df is the smallest of the rows'

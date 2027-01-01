@@ -1875,23 +1875,31 @@ def _extract_event_study_params(
             pre_times = sorted(placebo_finite.keys())  # -P, ..., -1
             post_times = sorted(effects_finite.keys())  # 1, ..., L_max
 
+            def _withheld(rows: Dict[int, Dict[str, Any]]) -> str:
+                """Why the fit reports no standard error for the first such row."""
+                notes = [
+                    (h, rows[h]["inference_note"]) for h in rows if "inference_note" in rows[h]
+                ]
+                return f" At horizon {notes[0][0]}: {notes[0][1]}." if notes else ""
+
             if len(pre_times) == 0:
                 raise ValueError(
                     "No placebo horizons with finite SEs found in dCDH results. "
                     "HonestDiD requires at least one identified pre-period "
-                    "coefficient."
+                    "coefficient." + _withheld(results.placebo_event_study)
                 )
             if len(post_times) == 0:
                 raise ValueError(
                     "No event study horizons with finite SEs found in dCDH results. "
                     "HonestDiD requires at least one post-period coefficient."
+                    + _withheld(results.event_study_effects)
                 )
 
-            # Consecutiveness check: more permissive than CS because
-            # trends_nonparam support-trimming can create legitimate gaps.
+            # Consecutiveness check: more permissive than CS because withheld
+            # standard errors and trends_nonparam support-trimming leave gaps.
             # Filter to the largest consecutive block spanning the -1/+1
             # boundary; warn about dropped horizons.
-            def _largest_consecutive_block(times, boundary_val):
+            def _largest_consecutive_block(times, boundary_val, rows):
                 """Find largest consecutive block containing boundary_val."""
                 if not times:
                     return []
@@ -1903,6 +1911,7 @@ def _extract_event_study_params(
                         f" surface, but it was removed by finite-SE "
                         f"filtering. Retained horizons: {times}. Ensure "
                         f"horizon {boundary_val} has a finite SE."
+                        + _withheld({boundary_val: rows.get(boundary_val, {})})
                     )
                 # Expand outward from boundary_val
                 block = [boundary_val]
@@ -1921,8 +1930,8 @@ def _extract_event_study_params(
                         break
                 return block
 
-            pre_consec = _largest_consecutive_block(pre_times, -1)
-            post_consec = _largest_consecutive_block(post_times, 1)
+            pre_consec = _largest_consecutive_block(pre_times, -1, results.placebo_event_study)
+            post_consec = _largest_consecutive_block(post_times, 1, results.event_study_effects)
 
             dropped_pre = set(pre_times) - set(pre_consec)
             dropped_post = set(post_times) - set(post_consec)
@@ -1934,8 +1943,8 @@ def _extract_event_study_params(
                 warnings.warn(
                     f"HonestDiD requires a consecutive event-time grid. "
                     f"Dropping non-consecutive horizons {dropped} from dCDH "
-                    f"results. This can happen when trends_nonparam "
-                    f"support-trimming removes horizons. Retained: "
+                    f"results. A horizon in between has no standard error, or "
+                    f"trends_nonparam support-trimming removed it. Retained: "
                     f"pre={pre_consec}, post={post_consec}.",
                     UserWarning,
                     stacklevel=3,
@@ -1968,7 +1977,7 @@ def _extract_event_study_params(
             # calendar branch uses, so all branches agree.
             df_survey = resolve_inference_df(results)
             if isinstance(results.event_study_df, dict):
-                # Survey fits: the bounds combine these rows, so the smallest
+                # The bounds combine these rows, so the smallest
                 # of their df governs them.
                 keys = [*pre_times, *post_times]
                 df_survey = min(results.event_study_df.get(h, 0.0) for h in keys)

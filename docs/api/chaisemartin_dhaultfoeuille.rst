@@ -11,15 +11,14 @@ This module implements the methodology from de Chaisemartin & D'Haultfœuille
 (2020/2022). The estimator ships the contemporaneous-switch path ``DID_M``
 (the default); the full multi-horizon event study ``DID_l`` for ``l = 1..L_max`` via the ``L_max`` parameter, with normalized
 estimator ``DID^n_l``, cost-benefit aggregate ``delta``, dynamic placebos
-``DID^{pl}_l``, and simultaneous confidence bands (sup-t; Bonferroni with
-``survey_design``); residualization-style
+``DID^{pl}_l``, and simultaneous confidence bands (Bonferroni); residualization-style
 covariate adjustment (``covariates``); group-specific linear trends
 (``trends_linear``); state-set-specific trends (``trends_nonparam``);
 heterogeneity testing; non-binary treatment; HonestDiD sensitivity
 integration on placebos; survey support via Taylor-series linearization
 (pweight + strata/PSU/FPC); and per-path event-study disaggregation via
 ``by_path=k`` (mirrors R ``did_multiplegt_dyn(..., by_path=k)``,
-including per-path backward placebos and per-path joint sup-t
+including per-path backward placebos and per-path
 simultaneous bands when ``n_bootstrap > 0`` — Python-only extension
 beyond R, which provides no joint bands at any surface) or via
 ``paths_of_interest=[(...), ...]`` for an explicit user-specified
@@ -63,34 +62,57 @@ The estimator:
 9. Inference uses the cohort-recentered analytical plug-in variance from
    Web Appendix Section 3.7.3 of the dynamic paper, optionally
    complemented by a multiplier bootstrap clustered at the group level
-   (with sup-t simultaneous confidence bands when ``L_max >= 2``; with
-   ``survey_design`` these are Bonferroni bands, see 10). With
+   (with simultaneous confidence bands when ``L_max >= 2``). With
    ``trends_nonparam`` the variance cohorts include the state set, and a group
    alone in its set cohort (or a set cohort that lies in one survey PSU) is
-   centered on the same cohort in all sets, if there is one. A group
-   that is still alone in its comparison cohort (such as a lone never-treated
-   control) contributes no variance, so without a survey design the
-   fit warns when such groups carry most of the variance of a horizon, of the
-   cost-benefit ``delta`` or of ``DID_M`` (and its joiner and leaver parts).
-   That share treats groups as equally variable, so the warning can stay
-   silent when a comparison group is much noisier than the others. A second
-   warning ("Few comparison groups") names the effects whose switchers have
-   only one to three comparison groups: 95% intervals then cover far less
-   often (about 15%, 55% and 73% of the time with one, two and three
-   controls for 100 switchers)
-10. With ``survey_design``, the variance of each effect (horizons, placebos,
-    ``delta``, paths, ``DID_M``) is corrected for cohort means that are
-    estimated from few or unequal PSUs, and p-values and intervals use the t
-    distribution with the Satterthwaite degrees of freedom of that effect
-    (``results.event_study_df``), also with ``n_bootstrap > 0``. When cohorts
-    whose groups all lie in one PSU carry more than 20% of the variance of an
-    effect, its standard error, p-value and interval are NaN and the fit
-    warns, because this part of the variance cannot be estimated. The
+   centered on the same cohort in all sets, if there is one
+10. The variance of each effect (horizons, placebos, ``delta``, paths,
+    ``DID_M``) is corrected for cohort means that are estimated from few groups
+    (with ``survey_design``, from few or unequal PSUs), and p-values and
+    intervals use the t distribution with the Satterthwaite degrees of freedom
+    of that effect (``results.event_study_df``), also with ``n_bootstrap > 0``,
+    where the bootstrap supplies the standard error only. The
     simultaneous band over the horizons (``n_bootstrap > 0``) uses the
     Bonferroni critical value: the t quantile at ``alpha / (2 m)`` for the
     ``m`` horizons in the band, with the smallest of their degrees of freedom.
     The band is as reliable as the pointwise intervals; a band from the
-    bootstrap maximum covers too rarely when there are few PSUs
+    bootstrap maximum covers too rarely when there are few groups or PSUs
+
+.. note::
+
+   **When a standard error is NaN.** The standard error is built from the
+   differences between the groups of a cohort: groups with the same first-period
+   treatment and the same date and direction of the first change (groups that
+   never change form cohorts too). A group that is the only one of its cohort,
+   such as a single never-treated group, does not show how much it varies. When
+   such groups carry more than 20% of the variance of an effect, the fit keeps
+   the estimate, sets its standard error, t-statistic, p-value, interval and
+   band to NaN, and warns with the names of the effects. ``summary()``,
+   ``to_dataframe()`` (column ``inference_note``; ``attrs["inference_notes"]``
+   for ``level="event_study"``), ``results.inference_notes`` and the reports
+   give the reason. In survey fits the same holds for cohorts that lie in one
+   PSU. More groups per cohort, coarser adoption dates or more comparison groups
+   help.
+
+   A normalized effect has no standard error when its horizon has none, and a
+   cumulated ``trends_linear`` effect when any of its components has none. The
+   cost-benefit ``delta`` and the effects by path are judged on their own
+   variance. ``delta`` can therefore have a standard error although one of its
+   horizons, usually a late one with a small weight, has none; ``summary()``
+   then says so. If the groups that are alone in their cohort are much noisier
+   than the others, its interval is too short: in simulations with three times
+   their noise it covered 80% instead of 94%.
+
+   **When an interval is very wide.** When most of the variance comes from
+   two or three groups, an effect has about one or two degrees of freedom. An
+   example is an effect with many switchers and two or three comparison groups:
+   the 95% critical value is then close to 12.7 or 4.3 instead of 1.96, and the
+   interval says little about the size of the effect. Its coverage also depends on the outcomes. In simulations with normal
+   errors of equal variance and 100 switchers on one date, 95% intervals covered
+   in 99% of the draws with two comparison groups and in 96% with three. With
+   outcome changes that take two values (0 or 1, with a mean of 0.25) they
+   covered in only 57% with three comparison groups, 66% with four and 93% with
+   ten, because so few groups often all show the same value.
 
 **When to use ChaisemartinDHaultfoeuille:**
 
@@ -304,10 +326,9 @@ Multiplier bootstrap inference (the ``Note (bootstrap inference surface)`` in th
         data, outcome="outcome", unit="group",
         time="period", treatment="treatment",
     )
-    # When n_bootstrap > 0, the top-level overall_*/joiners_*/leavers_*
-    # p-value and conf_int fields hold percentile-based bootstrap
-    # inference (not normal-theory recomputations from the bootstrap SE).
-    # The t-stat is computed from the SE in both cases.
+    # When n_bootstrap > 0, the standard errors come from the bootstrap.
+    # t-statistics, p-values and intervals combine them with the t
+    # distribution, as without a bootstrap.
     print(f"Top-level p-value (bootstrap): {results.p_value:.4f}")
     print(f"Top-level CI (bootstrap):     {results.conf_int}")
     print(f"bootstrap_results.overall_se: {results.bootstrap_results.overall_se:.3f}")

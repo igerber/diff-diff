@@ -137,8 +137,6 @@ class TestDCDHDynRParity:
 
     POINT_RTOL = 1e-4
     MIXED_POINT_RTOL = 0.025  # See class docstring for justification.
-    SE_RTOL = 1e-3
-    MIXED_SE_RTOL = 0.10  # SE is also affected by the cohort/period control set choice.
 
     def test_parity_single_switch_mixed(self, golden_values):
         scenario = golden_values.get("single_switch_mixed")
@@ -154,7 +152,7 @@ class TestDCDHDynRParity:
         # implementations on mixed-direction panels.
         assert results.att == pytest.approx(r_results["overall_att"], rel=self.MIXED_POINT_RTOL)
 
-    PURE_DIRECTION_SE_RTOL = 0.05  # 5% rtol on pure-direction scenarios after the full IF fix
+    PURE_DIRECTION_SE_RTOL = 0.005  # observed: 0.1% and 0.2%
 
     def test_parity_joiners_only(self, golden_values):
         scenario = golden_values.get("joiners_only")
@@ -167,10 +165,8 @@ class TestDCDHDynRParity:
         # (cell counts and the full IF formula produce identical answers
         # to R DIDmultiplegtDYN under pure-direction conditions).
         assert results.att == pytest.approx(r_results["overall_att"], rel=self.POINT_RTOL)
-        # SE parity: looser 5% rtol because Python's cohort-recentered
-        # plug-in formula and R's may use slightly different small-sample
-        # corrections. The full Lambda^G_{g,l=1} influence function fix
-        # narrowed this gap from ~18% to ~3% on the test scenarios.
+        # Both multiply centered scores by sqrt(n / (n - 1)); R centers the
+        # comparison groups on one mean per date, Python on cohort means.
         assert results.se == pytest.approx(r_results["overall_se"], rel=self.PURE_DIRECTION_SE_RTOL)
         # Phase-1 placebo DID_M^pl point estimate: backward-difference x
         # switch_direction convention (matches the multi-horizon placebo path
@@ -184,7 +180,7 @@ class TestDCDHDynRParity:
         df = _golden_to_df(scenario["data"])
         results = _fit_dcdh_l1(df)
         r_results = scenario["results"]
-        # Pure-direction scenario: tight point-estimate + 5% SE parity
+        # Pure-direction scenario: tight point-estimate + SE parity
         assert results.att == pytest.approx(r_results["overall_att"], rel=self.POINT_RTOL)
         assert results.se == pytest.approx(r_results["overall_se"], rel=self.PURE_DIRECTION_SE_RTOL)
         # Phase-1 placebo point estimate matches R on pure-direction panels
@@ -253,11 +249,9 @@ class TestDCDHDynRParityMultiHorizon:
 
     POINT_RTOL = 1e-4
     MIXED_POINT_RTOL = 0.025
-    # SE tolerance: the cell-count vs obs-count weighting deviation
-    # (documented in REGISTRY.md) compounds across horizons and panels.
-    # 10% covers the observed gap on all pure-direction multi-horizon
-    # scenarios.
-    SE_RTOL = 0.10
+    # SEs differ only in the centering of comparison groups (REGISTRY.md, SE
+    # centering Note): observed gap 0.5% at most, placebos included.
+    SE_RTOL = 0.01
 
     def _check_multi_horizon(self, golden_values, scenario_name, L_max, rtol):
         scenario = golden_values.get(scenario_name)
@@ -355,18 +349,17 @@ class TestDCDHDynRParityMultiHorizon:
         )
 
     def test_parity_joiners_only_long_multi_horizon_se(self, golden_values):
-        # Long panel (L_max=5): the cell-count vs obs-count weighting
-        # deviation compounds at far horizons where the panel thins.
-        # Use wider tolerance than the shorter (L_max=3) scenarios.
+        # Long panel (L_max=5): at far horizons few comparison groups are
+        # left, and their centering matters more. Observed: 6% at horizon 5,
+        # 3% at most before.
         self._check_multi_horizon_se(
-            golden_values, "joiners_only_long_multi_horizon", L_max=5, se_rtol=0.15
+            golden_values, "joiners_only_long_multi_horizon", L_max=5, se_rtol=0.07
         )
 
     # Cost-benefit delta vs R's ``Av_tot_eff``. The estimate is exact
     # (Equation 17 / Lemma 4 weights with direction-signed increments).
-    # The SE shares the per-horizon binary-scenario gap: Python about 4%
-    # below R on the short pure-direction scenarios (5% tolerance) and
-    # about 9% below on the mixed-direction and long ones (10%). The
+    # The SE shares the per-horizon gap of the binary scenarios: within
+    # 1%, and 2.4% below R on the long one. The
     # non-binary scenario's per-horizon SE gap vs R is a tracked open
     # item, so only its estimate is pinned.
     DELTA_POINT_RTOL = 1e-8
@@ -382,16 +375,15 @@ class TestDCDHDynRParityMultiHorizon:
         assert results.cost_benefit_delta is not None
         assert results.att == pytest.approx(r_delta["estimate"], rel=self.DELTA_POINT_RTOL)
         if se_rtol is not None:
-            assert results.se < r_delta["se"]
             assert results.se == pytest.approx(r_delta["se"], rel=se_rtol)
 
     @pytest.mark.parametrize(
         "scenario_name,L_max,se_rtol",
         [
-            ("joiners_only_multi_horizon", 3, 0.05),
-            ("leavers_only_multi_horizon", 3, 0.05),
-            ("mixed_single_switch_multi_horizon", 5, 0.10),
-            ("joiners_only_long_multi_horizon", 5, 0.10),
+            ("joiners_only_multi_horizon", 3, 0.01),
+            ("leavers_only_multi_horizon", 3, 0.01),
+            ("mixed_single_switch_multi_horizon", 5, 0.015),
+            ("joiners_only_long_multi_horizon", 5, 0.03),
             ("joiners_only_non_binary_multi_horizon", 3, None),
         ],
     )
@@ -418,7 +410,7 @@ class TestDCDHDynRParityRepeatedSwitches:
 
     POINT_RTOL = 1e-4
     POINT_ATOL = 1e-8
-    SE_RTOL = 0.10
+    SE_RTOL = 0.005
 
     # scenario -> (horizons, placebo lags that R can estimate)
     SCENARIOS = {
@@ -554,9 +546,9 @@ class TestDCDHDynRParityPhase3:
     # Controls-only: observed gap 0.15%-0.26% (from OLS residualization).
     # Trends-only: exact (0.0000%) at both horizons after cumulation fix.
     # Combined: observed gap 0.30%-0.59% (from OLS residualization only).
-    # SE: 3-5%, cumulated SEs included (R's group-count factor).
+    # SE: 0.2%-0.9%, cumulated SEs included.
     POINT_RTOL = 0.01  # 1% for controls (observed: 0.26%)
-    SE_RTOL = 0.06
+    SE_RTOL = 0.015
 
     def _check_phase3_scenario(
         self,
@@ -694,13 +686,8 @@ class TestDCDHDynRParityByPath:
     # trip this; loosening to 2.5% would silently accept a ~6 orders
     # of magnitude regression.
     POINT_RTOL = 1e-9
-    # SE tolerance: 12% sits between Phase 2 multi-horizon SE_RTOL
-    # (0.10 for short panels) and the long-panel widening (0.15). Per-
-    # path slices have ~10-40 switchers - comparable to Phase 2's long-
-    # panel pure-direction slices where the cell-count vs obs-count
-    # weighting envelope (documented in REGISTRY.md) widens from 0.10
-    # to 0.15 as horizon length compounds the small-sample correction.
-    SE_RTOL = 0.12
+    # SE tolerance: observed gap 1.2% at most.
+    SE_RTOL = 0.02
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -839,8 +826,7 @@ class TestDCDHDynRParityByPathPlacebo:
     centered plug-in vs R's per-path re-run); the
     ``multi_path_reversible_by_path_placebo`` scenario is constructed
     on a deterministic, single-path-per-cohort DGP so analytical SE
-    tracks R within the same Phase-2 envelope used by
-    ``TestDCDHDynRParityByPath`` for positive horizons.
+    tracks R as in ``TestDCDHDynRParityByPath`` for positive horizons.
 
     R's placebo iteration is conditional on per-path cohort
     eligibility: paths whose smallest F_g cohort has backward index
@@ -851,7 +837,7 @@ class TestDCDHDynRParityByPathPlacebo:
     """
 
     POINT_RTOL = 1e-9
-    SE_RTOL = 0.12
+    SE_RTOL = 0.01  # observed: 0.4%
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -962,7 +948,7 @@ class TestDCDHDynRParityByPathControls:
     in ``docs/methodology/REGISTRY.md`` "Note (Phase 3 DID^X covariate
     adjustment)" — that deviation is independent of the by_path lift.
     Per-path SE inherits the documented cross-path cohort-sharing
-    deviation (Phase 2 envelope, ~6.5% rtol on this scenario).
+    deviation (1.8% at most on this scenario).
 
     **On multi-baseline switcher panels** the residualization
     coefficients vary per path under R's per-path call, producing a
@@ -975,7 +961,7 @@ class TestDCDHDynRParityByPathControls:
     """
 
     POINT_RTOL = 1e-9
-    SE_RTOL = 0.12
+    SE_RTOL = 0.03
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -1110,7 +1096,7 @@ class TestDCDHDynRParityByPathTrendsLinear:
 
     POINT_RTOL = 1e-9
     POINT_ATOL = 1e-9
-    CUM_SE_RTOL = 0.06
+    CUM_SE_RTOL = 0.01  # observed: 0.5%
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -1212,20 +1198,18 @@ class TestDCDHDynRParityByPathTrendsNonparam:
 
     Python's architecture validates the set-membership column once
     globally and stores ``set_ids_arr`` (aligned with ``all_groups``);
-    the ``set_ids`` parameter is threaded through the four per-path IF
-    helpers (``_compute_path_effects``,
-    ``_compute_path_placebos``, ``_collect_path_bootstrap_inputs``,
-    ``_collect_path_placebo_bootstrap_inputs``) so per-path analytical
-    SE, bootstrap, placebos, and sup-t bands all consume the
+    the ``set_ids`` parameter is threaded through the per-path IF
+    helpers (``_compute_path_effects``, ``_compute_path_placebos``) so
+    per-path analytical SE, bootstrap, placebos and bands all consume the
     set-restricted control pool. Per-path point estimates and placebos
     match R bit-exactly under the cohort-single-path
     ``multi_path_reversible`` DGP. Per-path SE inherits the documented
-    cross-path cohort-sharing deviation (Phase 2 envelope, ~13% rtol
-    on this scenario).
+    cross-path cohort-sharing deviation (2.6% at most on
+    this scenario).
     """
 
     POINT_RTOL = 1e-9
-    SE_RTOL = 0.15
+    SE_RTOL = 0.03
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -1337,8 +1321,8 @@ class TestDCDHDynRParityByPathNonBinary:
     78 switchers across 3 non-binary paths, 20 never-treated and 20
     always-treated controls, F_g >= 4. Per-path point estimates
     match R bit-exactly. Per-path SE inherits the documented
-    cross-path cohort-sharing deviation (Phase 2 envelope, ~5% rtol
-    on this scenario; SE_RTOL=0.15 for headroom).
+    cross-path cohort-sharing deviation (0.8% at most on this
+    scenario).
     """
 
     POINT_RTOL = 1e-9
@@ -1347,7 +1331,7 @@ class TestDCDHDynRParityByPathNonBinary:
     # `pytest.approx` envelope matches bit-exact event horizons and
     # small-value placebo points consistently.
     POINT_ATOL = 1e-9
-    SE_RTOL = 0.15
+    SE_RTOL = 0.015
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))
@@ -1862,7 +1846,7 @@ class TestDCDHDynRParityPathsNeedControls:
     """R ranks and estimates paths over switchers that have an observed
     comparison group at every horizon."""
 
-    SE_RTOL = 0.10  # the multi-horizon SE envelope of the by_path scenarios
+    SE_RTOL = 0.03  # observed: 1.8%
 
     @pytest.mark.parametrize(
         "name", ["path_without_controls", "path_partial_controls", "path_state_set_controls"]

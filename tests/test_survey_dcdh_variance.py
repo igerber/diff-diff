@@ -23,7 +23,6 @@ from diff_diff import (
     HonestDiD,
     SurveyDesign,
     chaisemartin_dhaultfoeuille,
-    chaisemartin_dhaultfoeuille_bootstrap,
     compute_honest_did,
 )
 from tests.conftest import assert_nan_inference
@@ -275,7 +274,7 @@ def test_standard_errors_and_degrees_of_freedom(name):
     rows, sets = LAYOUTS[name]
     data = _panel(rows)
     r, messages = _fit(data, sets=sets)
-    assert not any("No inference" in m for m in messages)
+    assert not any("No standard error" in m for m in messages)
     results = {**r.event_study_effects, **r.placebo_event_study}
     for horizon in (1, 2, -1):
         se, df = _reference(data, [horizon], sets=sets)
@@ -353,7 +352,7 @@ def test_second_placebo_lag_uses_the_groups_of_the_second_horizon(moves):
     last = data.groupby("group")["period"].max()
     assert not coef[late, 0].any() and not coef[last.index[last == 3]].any()
     r, messages = _fit(data)
-    assert not any("No inference" in m for m in messages)
+    assert not any("No standard error" in m for m in messages)
     y = data.pivot(index="group", columns="period", values="outcome").fillna(0.0).to_numpy()
     for lag in (1, 2):
         coef, n, _, _ = _coefficients(data, -lag, False)
@@ -703,7 +702,7 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
         mse=True,
     )
     r, messages = _fit(with_factors, L_max=1, design=design)
-    assert not any("No inference" in m for m in messages)
+    assert not any("No standard error" in m for m in messages)
     form = 0.9 * deviation[:10, :11] @ deviation[:10, :11].T
     se, df = _reference(data[data["psu"] < 10], [1], form=form)
     row = r.event_study_effects[1]
@@ -728,7 +727,7 @@ def test_differences_below_the_tolerance_count_as_rounding():
         data, 1 + deviation, replicate_method="JK1", replicate_rscales=list(scales), mse=True
     )
     r, messages = _fit(with_factors, L_max=1, design=design)
-    assert not any("No inference" in m for m in messages)
+    assert not any("No standard error" in m for m in messages)
     distinct, _ = _reference(data, [1], form=(deviation * scales) @ deviation.T)
     # One PSU, with the midpoint of the factors.
     merged = np.vstack([deviation[:6], np.r_[np.zeros(6), 1.0, np.full(4, 2.0**-13)]])
@@ -749,7 +748,7 @@ def test_common_scale_of_the_replicate_factors(scale):
     plain, _ = _fit(data, L_max=1, design=SurveyDesign(weights="pw", psu="psu"))
     scaled, design = _replicates(data, scale * jackknife, replicate_method="JK1", mse=False)
     r, messages = _fit(scaled, L_max=1, design=design)
-    assert not any("No inference" in m for m in messages)
+    assert not any("No standard error" in m for m in messages)
     assert r.event_study_df == pytest.approx({1: 6, -1: 6}, rel=1e-9)
     assert r.se / scale == pytest.approx(plain.se, rel=1e-10)
 
@@ -798,7 +797,7 @@ def test_unknown_degrees_of_freedom_give_no_interval():
         assert_nan_inference(row)
     assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
     assert r.event_study_df == {}
-    (hit,) = [m for m in messages if m.startswith("No inference")]
+    (hit,) = [m for m in messages if m.startswith("No standard error")]
     assert "horizon 1" in hit and "placebo lag 1" in hit
     assert r.honest_did_results is None
     with pytest.raises(ValueError, match="finite SEs"):
@@ -827,8 +826,8 @@ def test_unknown_degrees_of_freedom_reach_every_consumer(monkeypatch, route, unk
     theirs."""
     set_df = chaisemartin_dhaultfoeuille._SurveyEffects._set_df
 
-    def forget(self, name, layers):
-        set_df(self, name, layers)
+    def forget(self, name, *parts):
+        set_df(self, name, *parts)
         if unknown == "all" or unknown in (name, name[1] if isinstance(name, tuple) else None):
             self.df[name] = np.nan
 
@@ -847,7 +846,7 @@ def test_unknown_degrees_of_freedom_reach_every_consumer(monkeypatch, route, unk
     lost = {1, 2, -1, -2} if unknown == "all" else {unknown}
 
     r, messages = _fit(data, design=design, est=est, honest_did=True)
-    assert any(m.startswith("No inference") for m in messages)
+    assert any(m.startswith("No standard error") for m in messages)
     assert set(r.event_study_df) == {1, 2, -1, -2} - lost
     rows = {**r.event_study_effects, **r.placebo_event_study}
     assert _finite_intervals(rows) == {f"/{h}" for h in rows if h not in lost}
@@ -923,7 +922,7 @@ def test_band_is_bonferroni_over_the_horizons_with_inference(cell_psus, alpha):
         data.loc[(data["group"] == 0) & (data["period"] == 4), "psu"] = 1
     est = {"n_bootstrap": 199, "seed": 1, "alpha": alpha}
     r, messages = _fit(data, L_max=3, est=est)
-    assert any(m.startswith("No inference for") and "horizon 3" in m for m in messages)
+    assert any(m.startswith("No standard error for") and "horizon 3" in m for m in messages)
     rows = r.event_study_effects
     assert np.isnan(rows[3]["se"]) and "cband_conf_int" not in rows[3]
     dfs = [r.event_study_df[h] for h in (1, 2)]
@@ -956,32 +955,6 @@ def test_band_counts_all_horizons_with_inference():
         df = min(r.event_study_df[h] for h in (1, 2, 3, 4))
         assert r.sup_t_bands["crit_value"] == pytest.approx(stats.t.isf(0.05 / 8, df))
         assert r.sup_t_bands["method"] == "bonferroni"
-
-
-def test_band_without_a_survey_design_is_the_bootstrap_maximum(monkeypatch):
-    """The quantile of the maximum over the shared draws, as before."""
-    draws = []
-    compute = chaisemartin_dhaultfoeuille_bootstrap._compute_effect_bootstrap_stats
-
-    def record(original_effect, boot_dist, **kwargs):
-        draws.append((original_effect, boot_dist))
-        return compute(original_effect=original_effect, boot_dist=boot_dist, **kwargs)
-
-    monkeypatch.setattr(
-        chaisemartin_dhaultfoeuille_bootstrap, "_compute_effect_bootstrap_stats", record
-    )
-    data = _panel(_groups(3, [2] * 10, 0) + _groups(NEVER, [2] * 10, 10))
-    r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False, n_bootstrap=199, seed=1).fit(
-        data, outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2
-    )
-    ratios = []
-    for row in r.event_study_effects.values():
-        # The last: horizon 1 is also ``DID_M`` here, which is drawn before.
-        dist = [d for e, d in draws if e == row["effect"]][-1]
-        ratios.append(np.abs((dist - row["effect"]) / row["se"]))
-    assert r.sup_t_bands["crit_value"] == np.quantile(np.max(ratios, axis=0), 0.95)
-    assert r.sup_t_bands["method"] == "multiplier_bootstrap"
-    assert "Sup-t critical value" in r.summary() and "Bonferroni" not in r.summary()
 
 
 @pytest.mark.slow
@@ -1047,7 +1020,7 @@ def test_band_with_a_dominating_comparison_psu():
     degree of freedom, which the band uses as well."""
     data = _panel(_groups(3, [2] * 10, 0) + _groups(NEVER, [350_000, 1], 10), n_periods=5)
     r, messages = _fit(data, est={"n_bootstrap": 199, "seed": 1, "placebo": False})
-    assert not [m for m in messages if m.startswith("No inference")]
+    assert not [m for m in messages if m.startswith("No standard error")]
     for h, row in r.event_study_effects.items():
         assert 1 <= r.event_study_df[h] < 1.5
         low, high = row["conf_int"]
@@ -1226,7 +1199,7 @@ def test_small_cohort_in_one_psu_among_balanced_psus(late, withheld):
     kept = 20 * ((3 - 3 * w) ** 2 + (3 * v) ** 2) + 60 * (1 + w**2 + v**2)
     share = lost / (lost + kept)
     assert (share > 0.2) == withheld
-    hits = [m for m in messages if m.startswith("No inference for")]
+    hits = [m for m in messages if m.startswith("No standard error for")]
     assert len(hits) == withheld and np.isnan(r.p_value) == withheld
     if withheld:
         assert f"horizon 1 ({share:.0%})" in hits[0]
@@ -1267,7 +1240,7 @@ def test_withheld_above_twenty_percent(n_large, withheld):
     kept = 2 * (early + never * w**2 + never * (late / never) ** 2)
     share = lost / (lost + kept)
     assert (share > 0.2) == withheld
-    hits = [m for m in messages if m.startswith("No inference for")]
+    hits = [m for m in messages if m.startswith("No standard error for")]
     assert len(hits) == withheld and np.isnan(r.se) == withheld
     if withheld:
         assert f"horizon 1 ({share:.0%})" in hits[0]
@@ -1292,13 +1265,13 @@ def test_omitted_share_follows_the_reported_variance(census):
     _, plain = _fit(data, L_max=1, est=est)
     design = SurveyDesign(weights="pw", strata="stratum", psu="psu", fpc="fpc")
     r, messages = _fit(data, L_max=1, design=design, est=est)
-    hits = [m for m in messages if m.startswith("No inference for")]
+    hits = [m for m in messages if m.startswith("No standard error for")]
     w, v = 30 / 34, 4 / 30
     lost = (4**2 + 4) * (w**2 + 1)
     adopters, controls = (3**2 + 3) * 2, (3**2 + 3) * 2 * (w**2 + v**2)
     share = lost / (lost + 10 * adopters / 2 + 10 * controls / 2)
     if census == "late":
-        assert share < 0.2 or any(m.startswith("No inference for") for m in plain)
+        assert share < 0.2 or any(m.startswith("No standard error for") for m in plain)
         assert hits == [] and r.se > 0
     else:
         share = lost / (lost + adopters / 2 + controls / 2)
@@ -1360,28 +1333,30 @@ def test_memory_follows_the_cells():
     assert peak < 80 * coef.nbytes
 
 
-def test_only_pooled_horizons_keep_their_coefficients(monkeypatch):
-    """The coefficients are as large as the panel: those of the horizons stay
-    until ``delta`` is computed, those of paths and placebo lags never do."""
+def test_only_the_horizons_of_delta_are_summed(monkeypatch):
+    """The coefficients are as large as the panel: ``delta`` keeps the sum of
+    those of its horizons until it is computed, and none of a single effect.
+    Those of paths and placebo lags never enter."""
     effects = chaisemartin_dhaultfoeuille._SurveyEffects
-    set_df, kept = effects._set_df, {}
+    set_df, summed = effects._set_df, {}
 
-    def spy(self, name, layers):
-        set_df(self, name, layers)
-        kept[name] = set(self._parts)
+    def spy(self, name, *parts):
+        set_df(self, name, *parts)
+        summed[name] = set() if self._kept is None else set(self._kept.names)
+        assert self._kept is None or not self._kept.pooled
 
     monkeypatch.setattr(effects, "_set_df", spy)
     r, _ = _fit(_panel(TWO_DATES), est={"by_path": 2})
-    paths = [name for name in kept if isinstance(name, tuple)]
-    assert {"delta", 1, 2, -1, -2} <= set(kept) and len(paths) >= 4
-    assert all(names <= {1, 2} for names in kept.values())
-    assert kept["delta"] == {1, 2}
+    paths = [name for name in summed if isinstance(name, tuple)]
+    assert {"delta", 1, 2, -1, -2} <= set(summed) and len(paths) >= 4
+    assert all(names <= {1, 2} for names in summed.values())
+    assert summed["delta"] == {1, 2}
     assert np.isfinite(r.se)
-    # Without delta, no horizon is pooled.
-    kept.clear()
+    # Without delta, no horizon is summed.
+    summed.clear()
     _fit(_panel(TWO_DATES), trends_linear=True)
-    assert {1, 2} <= set(kept) and "delta" not in kept
-    assert not any(kept.values())
+    assert {1, 2} <= set(summed) and "delta" not in summed
+    assert not any(summed.values())
 
 
 def test_replicate_memory_follows_one_column():
