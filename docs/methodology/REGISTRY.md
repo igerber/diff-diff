@@ -10631,8 +10631,8 @@ variance from the distribution of replicate estimates.
   weights by their average total weight relative to the full weights over
   the replicates that enter the variance (1 for JK1, JKn, and balanced BRR
   on the full-weight scale), so a common rescaling of either weight set
-  leaves the variance of given influence-function values unchanged (the values of
-  `EfficientDiD` themselves depend on the unit of very small full weights, #1487). Exception: ContinuousDiD computes its
+  leaves the variance of given influence-function values unchanged.
+  Exception: ContinuousDiD computes its
   overall ATT, event study, control means, cohort shares and treated dose mix again with each
   replicate's weights (ContinuousDiD Note #21).
 - **Survey df**: QR-rank of the analysis-weight matrix minus 1,
