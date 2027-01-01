@@ -26,7 +26,7 @@ from diff_diff import (
     chaisemartin_dhaultfoeuille,
     compute_honest_did,
 )
-from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus
+from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus, _replicate_units
 from diff_diff.survey import _replicate_scale_of_weights
 from tests.conftest import assert_nan_inference
 
@@ -821,6 +821,32 @@ def test_a_sampled_unit_with_the_same_factor_in_the_replicates_that_count(own, c
     resolved = design.resolve(data.groupby("group", as_index=False).first())
     codes = _replicate_group_psus(resolved, groups, groups, ones, 4)
     assert (codes >= 0).all() and len(set(codes)) == 4
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_a_replicate_without_analysis_weight_does_not_choose_the_center(combined):
+    """The last replicate has a positive factor only where the full weight is zero. As
+    combined weights it is empty; as factors it has to count as empty too."""
+    factors = np.array([[0, 1.5, 1.75], [2, 0, 1.75], [1.75, 1.75, 0], [0.5] * 3, [0, 0, 0]])
+    factors = np.column_stack([factors, [0, 0, 0, 0, 1.0]])
+    weights = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    columns = [f"r{j}" for j in range(4)]
+    values = factors * weights[:, None] if combined else factors
+    data = pd.DataFrame(values, columns=columns).assign(pw=weights)
+    design = SurveyDesign(
+        weights="pw",
+        replicate_weights=columns,
+        replicate_method="JK1",
+        replicate_rscales=[2 / 3, 2 / 3, 2 / 3, 0],
+        combined_weights=combined,
+        mse=True,
+    ).resolve(data)
+    rows = np.arange(4)
+    codes = _replicate_group_psus(design, rows, rows, weights, 4)
+    assert codes[3] == -1 and len(set(codes[:3])) == 3 and (codes[:3] >= 0).all()
+    unit, deviations, _ = _replicate_units(design, rows, rows, weights[rows])
+    moved = np.abs(deviations).max(axis=1)[unit]
+    assert moved[3] == 0 and (moved[:3] > 0).all()
 
 
 @pytest.mark.parametrize("method, last", [("SDR", None), ("JK1", 1.5), ("JK1", 4.0)])

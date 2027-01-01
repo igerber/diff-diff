@@ -7447,9 +7447,9 @@ def _full_sample_factor(resolved: Any, factor: Any) -> float:
     weights = np.asarray(resolved.weights, dtype=np.float64)
     of_row = (weights > 0) * (1.0 if resolved.combined_weights else weights)
     all_weights = np.asarray(resolved.replicate_weights, dtype=np.float64)
-    replicates = np.flatnonzero((all_weights > 0).any(axis=0))
-    totals = np.array([of_row @ all_weights[:, r] for r in replicates])
-    if np.ptp(totals) <= 1e-9 * totals.max():
+    totals = np.array([of_row @ all_weights[:, r] for r in range(all_weights.shape[1])])
+    replicates = np.flatnonzero(totals > 0)
+    if not len(replicates) or np.ptp(totals[replicates]) <= 1e-9 * totals.max():
         return 1.0
     low, high = np.inf, 0.0
     for r in replicates:
