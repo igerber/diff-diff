@@ -3126,8 +3126,8 @@ def simulate_mde(
     -----
     A replicate without inference counts as a non-rejection in the power of a search
     step, as in :func:`simulate_sample_size`, if other replicates have inference: one
-    cluster or unit on a side, covariate slopes that are not identified, or a negative
-    estimated variance. ``simulate_power()`` leaves it out of ``power`` and counts it in
+    cluster or unit on a side, covariate slopes that are not identified, a negative
+    estimated variance, or too short a history. ``simulate_power()`` leaves it out of ``power`` and counts it in
     ``n_simulation_failures``.
 
     Examples
@@ -3374,9 +3374,9 @@ def simulate_sample_size(
 
     Notes
     -----
-    A replicate without inference for one of these two reasons, or because its
-    estimated variance is negative, counts as a non-rejection in the power of a
-    search step if other replicates have inference. ``simulate_power()`` leaves it
+    A replicate without inference for one of these two reasons, because its
+    estimated variance is negative, or because its history is too short, counts as a
+    non-rejection in the power of a search step if other replicates have inference. ``simulate_power()`` leaves it
     out of ``power`` and counts it in ``n_simulation_failures``.
 
     Examples
@@ -3425,6 +3425,8 @@ def simulate_sample_size(
     is_ddd_grid = is_ddd and not is_ddd_panel
     grid_step = 8 if is_ddd_grid else 1
     convergence_threshold = grid_step + 1  # 9 for cross-sectional DDD, 2 otherwise
+    if estimator_name == "ForecastedTreatmentEffects":
+        convergence_threshold = 1  # one unit more or less matters when one can be enough
 
     if is_ddd_grid and data_generator_kwargs and "n_per_cell" in data_generator_kwargs:
         raise ValueError(
@@ -3492,12 +3494,15 @@ def simulate_sample_size(
     # --- Bracket ---
     # Cross-sectional DDD wants a >=16 floor so the 8 G×P×T cells are populated;
     # the panel path uses its split-aware viable floor (min_n above, which is
-    # >=16 and higher for skewed group_frac/partition_frac); everything else
-    # floors at 4.
+    # >=16 and higher for skewed group_frac/partition_frac). A forecast needs no
+    # comparison units: one unit is enough with placebo dates, two without.
+    # Everything else floors at 4.
     if is_ddd_panel:
         abs_min = min_n
     elif is_ddd:
         abs_min = 16
+    elif estimator_name == "ForecastedTreatmentEffects":
+        abs_min = 1 if estimator.variance_method == "placebo_dates" else 2
     else:
         abs_min = 4
     if survey_config is not None:

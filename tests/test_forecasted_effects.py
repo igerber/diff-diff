@@ -460,3 +460,27 @@ class TestConsumers:
             )
         assert alone.power == 1.0 and alone.n_simulation_failures == 2
         assert {step["power"] for step in found.search_path} == {0.9}
+
+    @pytest.mark.parametrize("method, smallest", [("placebo_dates", 1), ("cross_sectional", 2)])
+    @pytest.mark.parametrize("needed", [1, 2, 3])
+    def test_sample_size_search_reaches_the_smallest_samples(self, method, smallest, needed):
+        """The effect is only large enough to be found from ``needed`` units on."""
+
+        def generator(n_units, seed, **_):
+            data = make(units=n_units, launch=60, after=1, seed=seed)
+            effect = 50 if n_units >= needed else 0
+            return data.assign(y=data["y"] + effect * (data["time"] >= 60))
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            found = simulate_sample_size(
+                ForecastedTreatmentEffects(6, variance_method=method),
+                data_generator=generator,
+                estimator_kwargs=COLUMNS,
+                n_range=(1, 3),
+                n_simulations=10,
+                seed=1,
+                progress=False,
+            )
+        assert found.required_n == max(smallest, needed)
+        assert {"n_units": float(found.required_n), "power": 1.0} in found.search_path
