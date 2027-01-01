@@ -232,8 +232,8 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   with covariates the levels come from the regression described in §6;
   with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
   square root of the design-based variance of the once-weighted per-unit influence function plus the part its
-  residuals miss (§6), under Taylor linearization or replicate weights, with the control mean's part from a
-  jackknife (§6) (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
+  residuals miss (§6), under Taylor linearization or replicate weights, with the control mean and
+  the averages over cohorts and doses from a jackknife (§6) (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
 ### 5.2 Continuous treatment: parametric (B-spline sieve)
@@ -362,7 +362,8 @@ Standard errors via influence functions or multiplier bootstrap.
 
 The cohort shares that weight the `(g,t)` cells and, for ACRT^{glob}, the treated dose mix are
 sample quantities, so every aggregate's influence function carries their sampling variability
-(`w_i` is the survey weight, 1 without one):
+(with strata, a finite-population correction, PSUs or replicate weights the averages are computed again in each jackknife
+sample instead, see below; `w_i` is the survey weight, 1 without one):
 
 - **Cohort shares** (overall ATT and ACRT, `ATT(d)`, `ACRT(d)`, event-study bins): a treated unit of
   contributing cohort `g` adds `w_i (theta_g - theta) / sum(w)`, where `theta_g` is the cohort's own
@@ -499,8 +500,17 @@ unit has no such variance: the inference of the overall ATT and of the event-stu
 warning. This is the case for a cohort with a single treated unit, for a side of a cell in one PSU, and when a
 replicate gives one side of a cell no weight. The event-study standard errors differ from `CallawaySantAnna`'s default
 ones. They equal its `vcov_type="jackknife", cluster=` ones for PSUs without strata, equal weights, no anticipation and
-the same estimated cells, when leaving out a PSU removes none of them; that option takes no survey design. The dose-mix term of ACRT^{glob} is still linear. See REGISTRY
+the same estimated cells, when leaving out a PSU removes none of them; that option takes no survey design. See REGISTRY
 § ContinuousDiD Note #21.
+
+Under these designs two further averages are computed again in each sample, with the fitted coefficients held fixed: the
+cohort shares in ATT(d), ACRT(d) and ACRT^{glob}, when several cohorts contribute, and the treated dose mix in
+ACRT^{glob}. Without this the mean over the doses follows a dominant PSU's doses: with one dose per PSU, one PSU of 16
+beside six of 2 and effect `2 d^2`, the interval of ACRT^{glob} covered 76% of samples, now 90%. The standard error can be
+too large there when the effect is linear in the dose or shocks are large. ACRT^{glob} has no standard error when one PSU
+holds all but a rounding share of a contributing cohort, or a replicate leaves it without weight, unless its slope is the
+same at every dose; ATT(d) and ACRT(d) keep theirs. When one PSU holds the whole cohort, the rule of the next section
+withholds all of them.
 
 ### Cells whose treated-side variance is not identified (library rule)
 

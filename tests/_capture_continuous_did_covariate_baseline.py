@@ -13,7 +13,8 @@ per backend. The other entries stay as stored; if one moved, nothing is written:
 
     python -m tests._capture_continuous_did_covariate_baseline plain/strata/0 plain/strata/49
 
-(done for issue #1015: jackknife standard errors, REGISTRY ContinuousDiD Note #21).
+(done for issues #1015 and #1446: jackknife standard errors, REGISTRY ContinuousDiD
+Note #21).
 
 ``tests/test_continuous_did.py::TestCovariateDoseCurve`` replays the same cases.
 The sections differ because the bootstrap weights come from another generator.
