@@ -6870,8 +6870,9 @@ per-side and comb chains.
   `alpha` is FINITE and contains 0 - a parameter-free gate (no imported
   F-statistic threshold) backed by CCT 2014's Theorem 3 requirement
   `tau_T,SRD != 0` and its weak-identification "guard and warn"
-  discussion citing Feir-Lemieux-Marmer. The finite-CI gate means
-  NaN-gated first stages (see next Note) never fire the warning.
+  discussion citing Feir-Lemieux-Marmer. A NaN-gated first stage (see next
+  Note) fires the warning only when the conventional jump is itself no more
+  than rounding error.
   Weak-IV-ROBUST fuzzy inference (Feir-Lemieux-Marmer 2016) is a
   documented seam.
 - **Note (first-stage `se = 0`, deviation from R's `Inf`):** perfect
@@ -6882,11 +6883,23 @@ per-side and comb chains.
   (== 1) is reported. A DEGENERATE-ZERO first stage under manual
   bandwidths (no take-up variation inside the window despite variation
   in the sample) follows R's Inf/NaN arithmetic flow-on: the ratio rows
-  come out non-finite and joint-NaN-gate - loud, not silent. Under
-  DATA-DRIVEN bandwidths the same degeneracy hits the pilot ratio
-  (`tau_T == 0` in a pilot window) and fails closed with the targeted
-  "non-finite pilot bandwidth" error (documented deviation; R flows
-  Inf/NaN through selection into opaque downstream errors).
+  come out non-finite and joint-NaN-gate, with a `UserWarning` - loud,
+  not silent. **Note (deviation from R):** this holds for any shared
+  take-up level, not only 0. When every row inside `h` (both sides) has
+  the same take-up, the port fits take-up minus that level, so the
+  conventional jump is exactly zero; R's arithmetic has no such step,
+  which leaves a rounding remainder (about `1e-16` for a level of 1) to
+  divide by. For the same reason the nearest-neighbor residuals of take-up are
+  means of differences: in a fit without covariates, where take-up equals that of
+  its neighbors everywhere, the first-stage SE is exactly zero and its inference is
+  NaN. The weak-first-stage warning also fires when the conventional jump is only
+  rounding error, which the robust CI does not show in every fit. Under DATA-DRIVEN
+  bandwidths a level of 0 can make the ratio of
+  a fuzzy pilot undefined (`tau_T == 0`); a pilot bandwidth that is not
+  finite then fails closed with the targeted "non-finite pilot bandwidth"
+  error (documented deviation; R flows Inf/NaN through selection into opaque
+  downstream errors). The pilots do not subtract the level. When selection
+  succeeds, the final fit treats a flat window as above.
 - **Deviation from R:** `sharpbw=True` on a SHARP fit warns and is
   ignored (R ignores it silently); on manual-bandwidth fuzzy fits it is
   a silent no-op in both implementations (selection is skipped).
