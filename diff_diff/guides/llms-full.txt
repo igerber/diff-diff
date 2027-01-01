@@ -461,7 +461,7 @@ Sun-Abraham (2021) interaction-weighted estimator for staggered DiD.
 
 ```python
 SunAbraham(
-    control_group: str = "never_treated",        # "never_treated" or "not_yet_treated"
+    control_group: str = "never_treated",        # the only value; "not_yet_treated" raises (use CallawaySantAnna or WooldridgeDiD)
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)

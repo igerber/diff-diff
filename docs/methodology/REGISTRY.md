@@ -2866,6 +2866,7 @@ where `q_{g,e} = pi_g / sum_{g' in G_{trt,e}} pi_{g'}`.
 
 *Assumption checks / warnings:*
 - Requires never-treated units as control group
+- **Note (no not-yet-treated comparison):** `control_group="not_yet_treated"` raises `ValueError`. Sun & Abraham (2021) compare with the never-treated units or, if there are none, with the last-treated cohort (Equation 27). Up to 4.5.0 the value was accepted and selected the same regression as `"never_treated"`. In that regression the pre-treatment rows of a treated cohort have coefficients of their own, except at a reference period; on panels with gaps, rows without one can contribute to the effects of other cohorts (see the per-cohort reference Note below).
 - Warns if treatment effects may be heterogeneous across cohorts (which the method handles)
 - Reference period: e=-1-anticipation (defaults to e=-1 when anticipation=0) for every cohort observed there; a cohort that is not falls back to its latest observed pre-treatment period (see the per-cohort reference Note below)
 

@@ -181,36 +181,16 @@ class TestSunAbraham:
             total = sum(weights.values())
             assert abs(total - 1.0) < 1e-10, f"Weights for e={e} sum to {total}"
 
-    def test_control_group_options(self):
-        """Test different control group options."""
-        data = generate_staggered_data()
-
-        # Never treated only
-        sa1 = SunAbraham(control_group="never_treated")
-        results1 = sa1.fit(
-            data,
-            outcome="outcome",
-            unit="unit",
-            time="time",
-            first_treat="first_treat",
-        )
-
-        # Not yet treated
-        sa2 = SunAbraham(control_group="not_yet_treated")
-        results2 = sa2.fit(
-            data,
-            outcome="outcome",
-            unit="unit",
-            time="time",
-            first_treat="first_treat",
-        )
-
-        assert results1.control_group == "never_treated"
-        assert results2.control_group == "not_yet_treated"
-        # Results may be different
-        # (they don't have to be for this test to pass)
-        assert results1.att is not None
-        assert results2.att is not None
+    def test_not_yet_treated_is_refused(self):
+        """It gave the never-treated estimates; the message names what does the comparison."""
+        with pytest.raises(ValueError, match=r"CallawaySantAnna.*WooldridgeDiD"):
+            SunAbraham(control_group="not_yet_treated")
+        with pytest.raises(ValueError, match="must be 'never_treated', got 'nevertreated'"):
+            SunAbraham(control_group="nevertreated")
+        sa = SunAbraham(alpha=0.1)
+        with pytest.raises(ValueError, match="not_yet_treated"):
+            sa.set_params(alpha=0.2, control_group="not_yet_treated")
+        assert sa.get_params()["control_group"] == "never_treated" and sa.alpha == 0.1
 
     def test_summary_output(self):
         """Test summary output formatting."""
@@ -254,11 +234,11 @@ class TestSunAbraham:
 
     def test_get_set_params(self):
         """Test sklearn-compatible parameter access."""
-        sa = SunAbraham(alpha=0.10, control_group="not_yet_treated")
+        sa = SunAbraham(alpha=0.10, control_group="never_treated")
 
         params = sa.get_params()
         assert params["alpha"] == 0.10
-        assert params["control_group"] == "not_yet_treated"
+        assert params["control_group"] == "never_treated"
 
         sa.set_params(alpha=0.05)
         assert sa.alpha == 0.05
@@ -1964,37 +1944,6 @@ class TestSunAbrahamVcovType:
                     hc1_eff, vt_eff, atol=1e-10
                 ), f"event_study[{e}] effect diverges: hc1={hc1_eff}, {vt}={vt_eff}"
 
-    def test_point_estimates_invariant_across_vcov_type_not_yet_treated(self):
-        """FWL invariance under control_group='not_yet_treated': cohort effects
-        and overall ATT identical across all vcov_type values.
-
-        The not_yet_treated control group changes the regression sample
-        (keeps all units, not just never-treated controls). The new
-        full-dummy branch must reproduce the same point estimates as the
-        within-transform path under this sample composition.
-        """
-        data = self._panel()
-        kwargs = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
-        results = {}
-        for vt in ("hc1", "classical", "hc2", "hc2_bm"):
-            results[vt] = SunAbraham(control_group="not_yet_treated", vcov_type=vt).fit(
-                data, **kwargs
-            )
-        for vt in ("classical", "hc2", "hc2_bm"):
-            assert np.isclose(results["hc1"].att, results[vt].att, atol=1e-10), (
-                f"overall_att diverges between hc1 ({results['hc1'].att}) "
-                f"and {vt} ({results[vt].att}) under "
-                "control_group='not_yet_treated'; sample-composition regression "
-                "in the full-dummy branch."
-            )
-            for e in results["hc1"].event_study_effects:
-                hc1_eff = results["hc1"].event_study_effects[e]["effect"]
-                vt_eff = results[vt].event_study_effects[e]["effect"]
-                assert np.isclose(hc1_eff, vt_eff, atol=1e-10), (
-                    f"event_study[{e}] effect diverges under not_yet_treated: "
-                    f"hc1={hc1_eff}, {vt}={vt_eff}"
-                )
-
     def test_cluster_missing_column_raises_across_vcov_types(self):
         """Explicit cluster= referencing a missing column must raise, not
         silently downgrade clustered inference to one-way.
@@ -2439,11 +2388,10 @@ class TestSunAbrahamCohortReference:
         assert abs(res.att - _true_att(fitted, res)) < 1e-9
 
     @pytest.mark.parametrize("n_bootstrap", [0, 40])
-    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
-    def test_exclusion_equals_the_reduced_fit(self, n_bootstrap, control_group):
+    def test_exclusion_equals_the_reduced_fit(self, n_bootstrap):
         d = _ident_panel(noise=0.5)
         full = d[~((d["g"] == 3) & (d["time"] < 3))]  # cohort 3 has no pre-period
-        est = {"n_bootstrap": n_bootstrap, "seed": 11, "control_group": control_group}
+        est = {"n_bootstrap": n_bootstrap, "seed": 11}
         res, texts = _fit_id(full, est=est)
         ref, ref_texts = _fit_id(full[full["g"] != 3], est=est)
         assert any("EXCLUDED" in t and "Cohort(s) 3" in t for t in texts)
