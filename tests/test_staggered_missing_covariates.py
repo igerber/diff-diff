@@ -207,6 +207,27 @@ class TestSomeRowsWithoutCovariates:
             _same(res, ref)
             assert "No row is left in period(s) 2." in _marked(messages)[0]
 
+    def test_balance_e_keeps_cohorts_when_a_year_has_no_covariates(self):
+        # Year 4 leaves the calendar on this route. It is the year after treatment of
+        # cohort 3, which used to drop out of the balanced averages for that reason.
+        r = np.random.default_rng(0)
+        unit, time = np.repeat(np.arange(300), 7), np.tile(np.arange(1, 8), 300)
+        g = np.array([0, 3, 5])[unit % 3]
+        effect = np.where(g == 3, 2.0, 5.0) * ((g > 0) & (time >= g))
+        d = pd.DataFrame(dict(unit=unit, time=time, g=g, x=r.normal(size=300)[unit]))
+        d["y"] = 0.3 * time + effect + r.normal(size=len(d), scale=1e-3)
+        gone = d.time == 4
+
+        res, messages = _fit(_blank(d, gone), allow_unbalanced_panel=True)
+        ref, _ = _fit(d[~gone], allow_unbalanced_panel=True)
+        assert len(_marked(messages)) == 1
+        got = res.aggregate("event_study", balance_e=1).to_dataframe()
+        want = ref.aggregate("event_study", balance_e=1).to_dataframe()
+        cols = [c for c in want.columns if want[c].dtype.kind in "if"]
+        pd.testing.assert_frame_equal(got[cols], want[cols])
+        on_impact = got.loc[got.event_time == 0, "att"].item()
+        assert on_impact == pytest.approx(3.5, abs=0.01)  # both cohorts: (2 + 5) / 2
+
     def test_cross_section_keeps_an_empty_period(self, panel):
         data = panel.assign(unit=np.arange(len(panel)))
         res, messages = _fit(_blank(data, data.time == 2), panel=False)
