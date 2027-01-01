@@ -20,7 +20,12 @@ from scipy.linalg import solve_triangular
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
 from diff_diff._lone_clusters import LoneSide, sampling_levels
-from diff_diff.linalg import _HC_LEVERAGE_THRESHOLD, _detect_rank_deficiency
+from diff_diff.linalg import (
+    _HC_LEVERAGE_THRESHOLD,
+    _detect_rank_deficiency,
+    _format_dropped_columns,
+    solve_ols,
+)
 from diff_diff.utils import _FixedEffectSystem
 
 # ``skip_reason`` of a cell withheld by this check.
@@ -176,6 +181,44 @@ def covered_rows(coverage: Optional[EffectCoverage], n: int) -> np.ndarray:
     if coverage.outside is None:
         return np.zeros(n, dtype=bool)
     return ~coverage.outside.any(axis=1)
+
+
+def first_stage_coefficients(
+    demeaned: np.ndarray,
+    outcome: np.ndarray,
+    names: List[str],
+    rank_deficient_action: str,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Coefficients of the covariates net of unit and time effects, NaN for dropped ones.
+
+    ``solve_ols`` refuses more columns than rows before it reduces the rank. The columns
+    that the effects absorb are zero, so they are left out first if there are too many.
+    Too many others are still refused, and so is any absorbed one under ``"error"``.
+    """
+    kept = np.ones(demeaned.shape[1], dtype=bool)
+    if demeaned.shape[0] < demeaned.shape[1] and rank_deficient_action != "error":
+        kept = demeaned.any(axis=0)
+        if not kept.all() and rank_deficient_action == "warn":
+            dropped = _format_dropped_columns(np.flatnonzero(~kept), names)
+            warnings.warn(
+                f"Rank-deficient design matrix: dropping {np.sum(~kept)} of {len(kept)} "
+                f"columns ({dropped}), which unit and time effects explain. "
+                "Coefficients for these columns are set to NA.",
+                UserWarning,
+                stacklevel=3,
+            )
+    coefficients = np.full(len(kept), np.nan)
+    if kept.any():
+        coefficients[kept] = solve_ols(
+            demeaned[:, kept],
+            outcome,
+            return_vcov=False,
+            rank_deficient_action=rank_deficient_action,
+            column_names=[name for name, keep in zip(names, kept) if keep],
+            weights=weights,
+        )[0]
+    return coefficients
 
 
 def may_lack_directions(
