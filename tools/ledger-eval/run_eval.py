@@ -353,6 +353,22 @@ def saved_lock(run):
         return None
 
 
+def read_by_hand(path, runs):
+    """``{run: {measure: value}}``: what a person decided about unclear runs."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        given = json.load(fh)
+    unknown = sorted(set(given) - set(runs))
+    if unknown:
+        sys.exit(f"{path} names runs that are not in this set: {', '.join(unknown)}")
+    for key, values in given.items():
+        share = values.get("reported_own", 0)
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
+            sys.exit(f"{path}: reported_own of {key} must be a share from 0 to 1")
+    return given
+
+
 def cmd_analyze(args):
     with exclusive(os.path.join(RUNS, args.set)):
         analyze_set(args)
@@ -363,7 +379,9 @@ def analyze_set(args):
 
     runs, missing = load_runs(args.set)
     second = {}
+    by_hand = read_by_hand(os.path.join(RUNS, args.set, "by_hand.json"), runs)
     for key, run in runs.items():
+        run["by_hand"] = by_hand.get(key)
         run["judge"] = load_judge(
             judge_path(args.set, key, judging.JUDGE_MODEL), judging.JUDGE_MODEL
         )

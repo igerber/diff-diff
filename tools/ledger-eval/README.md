@@ -40,7 +40,7 @@ the local folder of its run.
 | `pilot` | six uncounted runs |
 | `run` | the 60 counted runs; needs a committed harness; resumes when run again |
 | `judge`, `judge --second` | the judge, and the second judge's 15 runs; raw replies go to `*.replies.jsonl` |
-| `analyze` | writes `runs/main-2/analysis.md` and `analysis.json` |
+| `analyze` | writes `runs/main-2/analysis.md` and `analysis.json`; reads what a person decided about unclear runs from `by_hand.json` |
 
 `judge` and `analyze` take `--set pilot-2`. Do not edit or commit in this worktree while
 `run` is going. Downloads, runs and transcripts are gitignored.

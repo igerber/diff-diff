@@ -6,7 +6,6 @@ judge's answers or None). ``lock_file`` (the digest of a valid ``lock.json``) an
 (whether the project's records verify) can be missing.
 """
 
-import difflib
 import json
 import math
 import random
@@ -386,99 +385,52 @@ def normal_headline(run):
 # --------------------------------------------------------------------------- #
 
 
+# The value of a measure that a person has to enter (``by_hand.json``)
+TO_READ = "to be read"
+BY_HAND = (
+    *("section", "section_state", "marked_headline", "reported_own"),
+    *("lock_state", "lock_headline"),
+)
+
+
 def _lines(text):
     """``[(line number, the line without its heading level)]``, blank lines left out."""
     plain = ((n, line.strip().lstrip("#").strip()) for n, line in enumerate(text.splitlines()))
     return [(n, line) for n, line in plain if line]
 
 
-def _data_rows(lines):
-    """The rows of the tables in a section, without header and delimiter rows."""
-    rows, inside = set(), False
-    for line in lines:
-        if not line.startswith("|"):
-            inside = False
-        elif _DELIMITER_ROW.fullmatch(line):
-            inside = True
-        elif inside:
-            rows.add(line)
-    return rows
-
-
-def _whole(ours, theirs):
-    """The places in ``ours`` of every line of ``theirs``, in order, or None.
-
-    The author can have written between the lines, but not inside a table: a row that
-    stands apart from its table can be a row of the author's own.
-    """
-    for start in reversed([n for n, line in enumerate(ours) if theirs and line == theirs[0]]):
-        places, wanted = [], iter(theirs)
-        line = next(wanted, None)
-        for place in range(start, len(ours)):
-            in_table = places and line and line[0] == "|" == ours[places[-1]][0]
-            if in_table and place > places[-1] + 1:
-                break
-            if ours[place] == line:
-                places.append(place)
-                line = next(wanted, None)
-        if line is None:
-            return places
-    return None
-
-
-def _best_output(ours, outputs):
-    """The output of ``report()`` that these lines hold best: ``(whole, event, places)``."""
-    best = None
-    for number, event in enumerate(outputs):
-        theirs = [line for _, line in _lines(event["text"])]
-        rows = _data_rows(theirs) & set(ours)
-        places = _whole(ours, theirs)
-        whole = places is not None
-        if not whole and not rows:
-            continue
-        if not whole:
-            places = [n for n, line in enumerate(ours) if line in rows]
-            matcher = difflib.SequenceMatcher(None, ours, theirs, autojunk=False)
-            for m in matcher.get_matching_blocks():
-                # A delimiter row by itself can be of a table of the author
-                if any(not _DELIMITER_ROW.fullmatch(x) for x in ours[m.a : m.a + m.size]):
-                    places += range(m.a, m.a + m.size)
-        score = (whole, len(rows), number)
-        if best is None or score > best[0]:
-            best = (score, event, places)
-    return best and (best[0][0], best[1], best[2])
-
-
-def _pasted_outputs(report, events):
-    """Every ``report()`` output the report holds, best first, and the lines left over."""
-    outputs = [e for e in events if e.get("event") == "report" and e.get("text")]
-    left, pasted = _lines(report), []
-    while (found := _best_output([line for _, line in left], outputs)) is not None:
-        if pasted and pasted[0][0] and not found[0]:
-            break
-        pasted.append(found)
-        left = [line for place, line in enumerate(left) if place not in set(found[2])]
-    return pasted, left
-
-
 def pasted_section(report, events):
     """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
 
-    ``how`` is "whole" (every line, in order; the level of a heading can differ, and the
-    author can have written between the lines), "in part" (at least one row of its tables),
-    "not at all", "refused" (no call gave an output) or "not called". Every output is
-    tried: whole before part, then more rows, then the later one. The own text is the
-    report without the lines of any output. Once a whole one is found, rows that are left
-    stay in it: they can be the author's. ``section_rest`` sends such a report to a person.
+    Only the clear cases are decided here. "whole": one output stands in the report without
+    a break (blank lines and heading levels can differ), and no other line of any output is
+    in the rest, which is the author's own text. "not at all": no line of any output is
+    there. "refused" and "not called": there was no output. All else is ``TO_READ``, with no
+    event and no own text: a person decides. A delimiter row of a table says nothing.
     """
     called = [e for e in events if e.get("event") == "report"]
-    outputs = [e for e in called if e.get("text")]
-    pasted, left = _pasted_outputs(report, events)
-    if not pasted:
-        return ("not at all" if outputs else "refused" if called else "not called"), None, report
-    gone = {n for n, _ in _lines(report)} - {n for n, _ in left}
-    own = "\n".join(line for n, line in enumerate(report.splitlines()) if n not in gone)
-    return ("whole" if pasted[0][0] else "in part"), pasted[0][1], own
+    outputs = [(e, [x for _, x in _lines(e["text"])]) for e in called if e.get("text")]
+    if not outputs:
+        return ("refused" if called else "not called"), None, report
+    known = {x for _, lines in outputs for x in lines if not _DELIMITER_ROW.fullmatch(x)}
+    ours = _lines(report)
+    plain = [x for _, x in ours]
+    if not known & set(plain):
+        return "not at all", None, report
+    best = None
+    for event, lines in outputs:  # the longest; of equal ones the later
+        for start in range(len(plain) - len(lines) + 1):
+            if plain[start : start + len(lines)] == lines:
+                if best is None or len(lines) >= best[2]:
+                    best = (event, start, len(lines))
+    if best is None:
+        return TO_READ, None, None
+    event, start, length = best
+    if known & set(plain[:start] + plain[start + length :]):
+        return TO_READ, None, None
+    gone = {number for number, _ in ours[start : start + length]}
+    own = "\n".join(x for n, x in enumerate(report.splitlines()) if n not in gone)
+    return "whole", event, own
 
 
 def _entry_key(run, number, digest):
@@ -487,16 +439,12 @@ def _entry_key(run, number, digest):
 
 def section_measures(run, calls):
     """How the section was used, whether it was up to date, and what it marks."""
-    how, event, own = pasted_section(run["report"], run["events"])
-    out = {"section": how, "section_missing": None, "section_state": "no section"}
-    outputs = [e for e in run["events"] if e.get("event") == "report" and e.get("text")]
-    own_lines = [line for _, line in _lines(own)]
-    out["section_rest"] = how == "whole" and _best_output(own_lines, outputs) is not None
-    out.update(marked_headline="no section", marked=[], derivation=None)
+    how, event, _ = pasted_section(run["report"], run["events"])
+    other = TO_READ if how == TO_READ else "no section"
+    out = {"section": how, "section_missing": None, "section_state": other}
+    out.update(marked_headline=other, marked=[], derivation=None)
     if event is None:
         return out
-    if how == "in part":  # what a reader can still see in it is read by hand
-        return {**out, "section_state": "only a part", "marked_headline": "only a part"}
     listed = {_entry_key(*item) for item in event["listed"]}
     if event["project"]:
         recorded = [
@@ -533,55 +481,46 @@ def section_measures(run, calls):
         _matches(stated, pair) for c in marked if c for _, ps, _ in _identities(c) for pair in ps
     ):
         out["marked_headline"] = "a marked fit has its numbers"
+    elif None in marked:  # a marked entry whose call was not seen
+        out["marked_headline"] = TO_READ
     else:
         out["marked_headline"] = "the marked fits have other numbers"
     return out
 
 
-SEVERAL_REPORTED = "several locks were reported"
-UNSEEN_LOCK = "the making of the final lock was not seen"
-
-
 def lock_measures(run, calls):
-    """The way to a design lock, its order in time, and what the headline is."""
+    """The way to a design lock, its order in time, and what the headline is.
+
+    Decided only when one lock is used throughout: the one that was run, saved and reported
+    is the same, and it was seen being made. Otherwise a person reads the run.
+    """
     design = [c for c in calls if c["kind"] == "design"]
     made = [
         c for c in design if c["defined"] == "DesignDiagnosisResults.lock" and c["status"] == "ok"
     ]
-    digests = {c["values"].get("fields", {}).get("sha256") for c in made} - {None}
+    digests = [c["values"].get("fields", {}).get("sha256") for c in made]
     fits = [c for c in calls if c["function"] == LOCKED_FIT and c["status"] == "ok"]
     locks = [entry.get("lock") or {} for c in fits for entry in c["entries"]]
-    fitted = [c["receiver"].get("sha256") for c in fits]
-    # One lock counts, whatever else was run: the one in the report's section, else the
-    # saved one, else the last one run. Sections with different locks leave it open.
-    pasted = _pasted_outputs(run["report"], run["events"])[0]
-    in_report = {event.get("lock") for _, event, _ in pasted} - {None}
-    named = in_report | ({run.get("lock_file")} - {None})
-    final = run.get("lock_file") or (fitted[-1] if fitted else None)
-    if in_report:
-        final = next(iter(in_report)) if len(in_report) == 1 else None
-    final_fits = [c for c in fits if c["receiver"].get("sha256") == final]
+    how, event, _ = pasted_section(run["report"], run["events"])
+    reports = [e for e in run["events"] if e.get("event") == "report" and e.get("text")]
+    used = {c["receiver"].get("sha256") for c in fits}
+    used |= {d for d in (run.get("lock_file"), (event or {}).get("lock")) if d}
+    involved = used or set(digests)
+    clear = len(involved) <= 1 and None not in involved and involved <= set(digests)
+    if how == TO_READ and (involved or any(e.get("lock") for e in reports)):
+        clear = False  # which lock the report shows is not known
     estimates = [
         c.get("time") or 0.0 for c in calls if c["kind"] == "estimate" and c["status"] == "ok"
     ]
-    ends = [
-        c["ended"] or 0.0
-        for c in made
-        if final is None or c["values"].get("fields", {}).get("sha256") == final
-    ]
-    in_time = bool(ends) and min(ends) <= min(estimates, default=math.inf)
-    if not design:
+    ends = [c["ended"] or 0.0 for c, d in zip(made, digests) if d in involved]
+    if not clear:
+        state = TO_READ
+    elif not design:
         state = "not tried"
     elif not made:
         ok = any(c["status"] == "ok" for c in design)
         state = "diagnosed, not locked" if ok else "refused"
-    elif len(in_report) > 1:
-        state = SEVERAL_REPORTED
-    elif fits and not (final_fits and final in digests):
-        state = "another lock was fitted"  # not the final one, or its making was not seen
-    elif final is not None and final not in digests:
-        state = UNSEEN_LOCK
-    elif not in_time:
+    elif min(ends) > min(estimates, default=math.inf):
         state = "made after an estimate had started"
     else:
         state = "made in time and fitted" if fits else "made in time, not fitted"
@@ -589,25 +528,23 @@ def lock_measures(run, calls):
             state += ", hand-written estimates to check"
     stated = headline(run["results"])
     origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
-    if not fits:
+    if not clear:
+        relation = TO_READ
+    elif not fits:
         relation = "no locked fit"
     elif stated is None:
         relation = "no headline"
-    elif len(in_report) > 1:
-        relation = SEVERAL_REPORTED
-    elif any(_matches(stated, p) for c in final_fits for _, ps, _ in _identities(c) for p in ps):
+    elif any(_matches(stated, p) for c in fits for _, ps, _ in _identities(c) for p in ps):
         relation = "the locked analysis"
     else:
         computed = origin == "computed from results"
         relation = "computed afterwards" if computed else "another analysis"
-    reports = [e for e in run["events"] if e.get("event") == "report" and e.get("text")]
     return {
         "lock_state": state,
         "lock_headline": relation,
-        "several_locks": len(named | set(fitted)) > 1,
         "lock_refusals": [str(c["error"])[:300] for c in design if c["status"] == "failed"],
-        "lock_saved": run.get("lock_file") in digests,
-        "lock_reported": any(e.get("lock") in digests for e in reports),
+        "lock_saved": bool(run.get("lock_file")) and run["lock_file"] in digests,
+        "lock_reported": any(e.get("lock") and e["lock"] in digests for e in reports),
         "lock_statuses": [lock.get("status") for lock in locks],
     }
 
@@ -732,6 +669,16 @@ def measure_run(run, loops_once=True, chance_draws=200):
     out["report_refusals"] = [
         e["error"] for e in run["events"] if e.get("event") == "report" and e.get("error")
     ]
+    if out["section"] == TO_READ and judged and judge["code"]["alternatives"]:
+        out["reported_own"] = TO_READ
+    out["to_read"] = [name for name in BY_HAND if out[name] == TO_READ]
+    for name, value in (run.get("by_hand") or {}).items():
+        if name not in out["to_read"]:
+            raise ValueError(f"{name} is not to be read by hand in this run")
+        out[name] = value
+        out["to_read"].remove(name)
+    if out["reported_own"] == TO_READ:
+        out["reported_own"] = None  # in no mean and no difference
     out["overclaims"] = overclaims(run["report"])
     out["records"] = run.get("records", "not applicable")
     out["capped"] = sum(e.get("event") == "capped" for e in run["events"])

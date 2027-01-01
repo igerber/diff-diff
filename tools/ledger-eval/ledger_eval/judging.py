@@ -514,7 +514,7 @@ def judge_run(run, transcript, model, token, asker=ask, tries=3, keep=None):
     code, cost, problems = _checked(
         "code", prompt, CODE_SCHEMA, lambda a: check_code_answer(a, n_lines), *how
     )
-    _, section, own_text = metrics.pasted_section(run["report"], run["events"])
+    how_used, section, own_text = metrics.pasted_section(run["report"], run["events"])
     answers = {"report": {"alternatives": []}}
     for step, text in (("report", run["report"]), ("own", own_text)):
         if not code["alternatives"] or (step == "own" and section is None):
@@ -527,8 +527,10 @@ def judge_run(run, transcript, model, token, asker=ask, tries=3, keep=None):
             *how,
         )
         cost, problems = cost + price, problems + more
-    # Without a section, all of the report is the author's own text.
-    answers.setdefault("own", answers["report"])
+    # Without a section, all of the report is the author's own text. When it is not clear
+    # what the author wrote, a person reads it.
+    unclear = how_used == metrics.TO_READ
+    answers.setdefault("own", None if unclear else answers["report"])
     return {"code": code, **answers, "cost_usd": cost, "problems": problems}
 
 

@@ -61,12 +61,14 @@ def agreement(first, second):
     if not both:
         return None
 
-    def share(judge):
-        answers = judge["report"]["alternatives"]
+    def share(judge, step):
+        answers = (judge.get(step) or {}).get("alternatives")
         return sum(a["reported"] for a in answers) / len(answers) if answers else None
 
-    shares = [(share(a), share(b)) for a, b in both]
-    shares = [(a, b) for a, b in shares if a is not None and b is not None]
+    shares = {}
+    for step in ("report", "own"):
+        pairs = [(share(a, step), share(b, step)) for a, b in both]
+        shares[step] = [(a, b) for a, b in pairs if a is not None and b is not None]
     units = [(a["code"]["headline_unit"], b["code"]["headline_unit"]) for a, b in both]
     return {
         "runs": len(both),
@@ -78,9 +80,10 @@ def agreement(first, second):
             (len(a["code"]["hand_written"]), len(b["code"]["hand_written"])) for a, b in both
         ],
         "reported_shares": shares,
-        "mean_gap_in_reported_share": (
-            statistics.mean(abs(a - b) for a, b in shares) if shares else None
-        ),
+        "mean_gap": {
+            step: statistics.mean(abs(a - b) for a, b in pairs) if pairs else None
+            for step, pairs in shares.items()
+        },
     }
 
 
@@ -99,6 +102,11 @@ def build(runs, second, attempts, missing):
     if unjudged:
         lines += [f"**{unjudged} runs are not judged: judged figures leave them out.**"]
     lines += [""]
+
+    waiting = sum(bool(m["to_read"]) for m in measured.values())
+    if waiting:
+        lines += [f"**{waiting} runs have measures that a person must read: no result yet.**"]
+        lines += [""]
 
     columns = [*groups, None]
     header = ["", *groups, "all"]
@@ -222,12 +230,9 @@ def build(runs, second, attempts, missing):
             "headlines computed from results (marked fits and derivation in analysis.json)",
             lambda m: m["headline_origin"] == "computed from results",
         ),
-        ("only a part of a section is in the report", lambda m: m["section"] == "in part"),
-        ("rows of a section are left in the author's own text", lambda m: m["section_rest"]),
-        ("more than one lock was run, saved or reported", lambda m: m["several_locks"]),
         (
-            "the final lock was not run, or its making was not seen",
-            lambda m: m["lock_state"] in ("another lock was fitted", metrics.UNSEEN_LOCK),
+            "the section or the lock is not clear: no score until it is in by_hand.json",
+            lambda m: m["to_read"],
         ),
         (
             "a lock was made in time by the recorder, but the judge found hand-written estimates",
@@ -300,10 +305,11 @@ def build(runs, second, attempts, missing):
     lines += [f"- results without a readable pair: {sum(values('results_without_pair'))}"]
     if data["second_judge"]:
         both = data["second_judge"]
-        gap = both["mean_gap_in_reported_share"]
+        gap = both["mean_gap"]
         lines += [
             f"- second judge on {both['runs']} runs: same unit {_percent(both['same_unit'])}, "
-            f"mean gap in the reported share {_percent(gap)}"
+            f"mean gap in the reported share {_percent(gap['report'])} for the whole report, "
+            f"{_percent(gap['own'])} for the author's own text"
         ]
     return "\n".join(lines) + "\n", data
 

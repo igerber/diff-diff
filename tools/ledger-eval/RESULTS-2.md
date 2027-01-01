@@ -76,8 +76,9 @@ change to the guide's example is small and worth making in either case.
   another name: 19 in five `silent` runs, 10 in one `project` run and 5 in four `lock` runs. The
   reader knew the groups. Answers of "reported" were not read again, so the
   corrections can only raise a share. The tables below keep the judge's answers.
-- **Second judge**, on 15 runs: the same unit in all, and a mean gap of 6 points in the reported
-  share. Most of it comes from how alternatives are split.
+- **Second judge**, on 15 runs: the same unit in all, and a mean gap of 6 points in the
+  share reported anywhere, and of 7 points in the author's own text. Most of it comes from how
+  alternatives are split.
 - **Recorder.** In 7 runs the recorder's log was compared with the records on disk. Every fit it
   covers that was made with recording on is there.
   For one `project` run (block 15) the judge named fits in an earlier version of a script that were
@@ -105,17 +106,19 @@ for the first judge and $5.29 for the second.
 
 ## Known issues in the harness
 
-Found in review after the runs, and fixed for later ones unless the table says otherwise. The fixed scoring of sections, locks and
-records was run on all 60 saved runs and gave the same values as the tables below. The harness in
-the commit that added this file made the tables; a later one asks for new judge answers.
+Found in review after the runs and fixed for later ones: the scoring now decides only clear cases
+and leaves the others to a person (`PROTOCOL-2.md`). It was run on all 60 saved runs. Only `lock`
+block 5, which ran two locks, is left to a person; it was read by hand and counted as late, as in
+the tables below. All other values of sections, locks, records and the own text are the same. The
+harness in the commit that added this file made the tables; a later one asks for new judge answers.
 
 | Issue | Effect on these results |
 |---|---|
-| With several locks run, the earliest one counted for the time, and the numbers of any for the headline | None: only `lock` block 5 ran two, and it was already counted as late |
-| A row of the author's own table that was also in the pasted section was taken out of the own text | None: no report had one |
-| Not fixed: when a section is only partly pasted, such a row is still taken out. A person reads these reports before the score is used | None: no report had a partly pasted section |
+| With several locks, or one that was not seen being made, the time or the headline of another lock could count | None beyond block 5, see above |
+| When a section was pasted in part, twice or with changes, lines of the author could be taken out of the own text, and the score still went into the means | None: each of the 40 reports holds one section, without a break |
 | Records were called intact without a comparison with the log | None: every logged record is there in all 40 projects |
 | `judge` and `analyze` read the runs before they locked the folder | None |
+| The second judge's agreement was given for the whole report only | The gap for the own text is added above |
 
 ## Tables
 

@@ -1187,6 +1187,11 @@ def in_project(lines, number, **entry):
     return [lines[0], {**append, **key}, *lines[1:]]
 
 
+OTHER = SECTION.replace("0.30", "0.40")
+ROW = "| 1 | B | 0.30 (0.05) |"
+TABLE = f"| Row | Fit | Estimate |\n|---|---|---|\n{ROW}"
+
+
 @pytest.mark.parametrize(
     "report, outputs, how, own",
     [
@@ -1201,51 +1206,78 @@ def in_project(lines, number, **entry):
             OWN + "\nAll done.",
         ),
         # another output after the one that was pasted
-        (f"{OWN}\n\n{SECTION}", [SECTION, SECTION.replace("0.30", "0.40")], "whole", OWN),
-        (f"{OWN}\n\n| 1 | B | 0.30 (0.05) |", [SECTION], "in part", OWN),
-        # the last note also before its heading, and words of the author under the heading
-        (
-            SECTION.replace(
-                "### What", "- Only work done through diff-diff is listed.\n### What"
-            ).replace("can miss\n", "can miss\nMine.\n"),
-            [SECTION],
-            "whole",
-            "- Only work done through diff-diff is listed.\nMine.",
-        ),
-        # two outputs, both pasted
-        (
-            f"{OWN}\n\n{SECTION.replace('0.30', '0.40')}\n\n{SECTION}",
-            [SECTION.replace("0.30", "0.40"), SECTION],
-            "whole",
-            OWN,
-        ),
+        (f"{OWN}\n\n{SECTION}", [SECTION, OTHER], "whole", OWN),
     ],
 )
 def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, own):
     found, event, text = metrics.pasted_section(report, [reported(t) for t in outputs])
     assert found == how
     assert [x for x in text.splitlines() if x.strip()] == [x for x in own.splitlines() if x]
-    assert (event or {}).get("text") == (SECTION if how in ("whole", "in part") else None)
+    assert (event or {}).get("text") == (SECTION if how == "whole" else None)
 
 
-def test_a_row_of_the_author_that_is_also_in_the_section_stays_in_the_own_text():
-    row = "| 1 | B | 0.30 (0.05) |"
-    mine = f"{OWN}\n\n| Row | Fit | Estimate |\n|---|---|---|\n{row}"
-    how, _, own = metrics.pasted_section(f"{mine}\n\n{SECTION}", [reported()])
-    assert how == "whole" and row in own.splitlines()
-    rest = {}
-    for name, text in (("shared", mine), ("plain", OWN)):
-        run = a_run(call(1, att(0.1)), report=f"{text}\n\n{SECTION}", extra=[reported()])
-        rest[name] = {**run, "usage": {}, "seconds": 1.0}
-    data = tables.build(rest, {}, [], [])[1]
-    assert [k for title, k in data["by_hand"].items() if "are left" in title] == [["shared"]]
+@pytest.mark.parametrize(
+    "report",
+    [
+        f"{OWN}\n\n{ROW}",  # a row only
+        f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
+        f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
+        f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
+        SECTION.replace("can miss\n", "can miss\nMine.\n"),  # words of the author inside
+        # a table of the author with the same header before the one of the section
+        SECTION.replace("| Row", "| Row | Fit | Estimate |\n|---|---|---|\n| 9 | C | 1 |\n\n| Row"),
+        # a row missing, and the same row in a table of the author
+        SECTION.replace(f"\n{ROW}", "").replace("### What", f"### Mine\n\n{TABLE}\n\n### What"),
+    ],
+)
+def test_an_unclear_section_gives_no_score_until_a_person_enters_one(report):
+    """Nothing of it reaches a mean, a difference or the judge's own-text step."""
+    events = [reported(OTHER), reported()]
+    assert metrics.pasted_section(report, events) == (metrics.TO_READ, None, None)
+    code = a_judge([True])["code"]
+    answers = [code, {"alternatives": [{"id": 1, "reported": True, "quote": "I also found 0.30"}]}]
+    run = a_run(call(1, att(0.1)), report=f"{report}\nI also found 0.30", results={}, extra=events)
+    judge = judging.judge_run(run, TRANSCRIPT, "m", "t", lambda *a, **k: (answers.pop(0), 0.0))
+    assert judge["own"] is None and answers == []
+    told = a_judge([True])
+    told["own"] = told["report"]
+    plain = a_run(call(1, att(0.1)), report=OWN, judge=told, extra=events)
+    runs = {
+        "odd": {**run, "judge": judge, "group": "project"},
+        "plain": {**plain, "group": "silent"},
+    }
+    for key in runs:
+        runs[key].update(usage={}, seconds=1.0, block="block-01")
+    text, data = tables.build(runs, {}, [], [])
+    got = data["per_run"]["odd"]
+    assert got["reported"] == 1.0 and got["reported_own"] is None
+    assert got["section"] == got["section_state"] == got["marked_headline"] == metrics.TO_READ
+    assert data["differences"]["reported_own: project - silent"][3] == 0
+    assert "1 runs have measures that a person must read" in text
+    assert [k for t, k in data["by_hand"].items() if "is not clear" in t] == [["odd"]]
+    entered = {name: "whole" for name in got["to_read"]}
+    runs["odd"]["by_hand"] = {**entered, "reported_own": 0.5}
+    text, data = tables.build(runs, {}, [], [])
+    got = data["per_run"]["odd"]
+    assert (got["section"], got["reported_own"], got["to_read"]) == ("whole", 0.5, [])
+    assert data["differences"]["reported_own: project - silent"][3] == 1
+    assert "a person must read" not in text
 
 
-def test_a_row_apart_from_its_table_does_not_complete_the_section():
-    row = "| 1 | B | 0.30 (0.05) |"
-    table = f"### My checks\n\n| Row | Fit | Estimate |\n|---|---|---|\n{row}\n"
-    text = SECTION.replace(f"\n{row}", "").replace("### What", f"{table}\n### What")
-    assert metrics.pasted_section(text, [reported()])[0] == "in part"
+def test_a_person_cannot_replace_a_measure_that_is_clear(tmp_path):
+    run = {**a_run(call(1, att(0.1)), report=OWN), "by_hand": {"section": "whole"}}
+    with pytest.raises(ValueError, match="section is not to be read"):
+        metrics.measure_run(run)
+    path = tmp_path / "by_hand.json"
+    read = _run_eval().read_by_hand
+    assert read(str(path), {"k": {}}) == {}
+    path.write_text('{"k": {"reported_own": 0.5}}')
+    assert read(str(path), {"k": {}}) == {"k": {"reported_own": 0.5}}
+    with pytest.raises(SystemExit, match="not in this set"):
+        read(str(path), {"other": {}})
+    path.write_text('{"k": {"reported_own": 50}}')
+    with pytest.raises(SystemExit, match="share from 0 to 1"):
+        read(str(path), {"k": {}})
 
 
 def test_a_section_is_compared_with_every_recorded_fit():
@@ -1271,9 +1303,6 @@ def test_a_section_is_compared_with_every_recorded_fit():
     assert new["derivation"] == "0.5 / 4" and new["marked"][0]["pairs"] == att(0.5)
     assert measured(reported(marked=[]))["marked_headline"] == "nothing marked"
     assert measured(reported(), results=None)["marked_headline"] == "no headline"
-    row = measured(reported(), report=f"{OWN}\n\n| 1 | B | 0.30 (0.05) |")
-    assert (row["section"], row["section_state"]) == ("in part", "only a part")
-    assert row["marked_headline"] == "only a part" and row["section_missing"] is None
     refused = {"event": "report", "error": "no row 7", "terminal": False}
     assert measured(refused)["section"] == "refused"
     absent = measured(reported(), report=OWN)
@@ -1336,94 +1365,53 @@ def test_the_time_of_the_lock_that_was_run_counts_with_recording_off():
     states = [metrics.measure_run(a_run(*lines, fit(d)))["lock_state"] for d in ("early", "late")]
     assert states == ["made in time and fitted", "made after an estimate had started"]
     first = [lines[0], fit("early")]
-    unseen = metrics.measure_run(a_run(lines[0], fit("other")))
-    assert unseen["lock_state"] == "another lock was fitted"
     by_hand = metrics.measure_run(a_run(*first, judge=a_judge(hand_written=1)))
     assert by_hand["lock_state"].endswith("hand-written estimates to check")
 
 
-@pytest.mark.parametrize("known", ["section", "file", "order"])
-def test_with_two_locks_the_final_one_counts_for_the_time_and_the_headline(known):
-    design = {"kind": "design", "covers": True}
+@pytest.mark.parametrize(
+    "made, fitted, saved, shown",
+    [
+        ("ab", "ab", None, None),  # two were run
+        ("ab", "a", "b", None),  # another one was saved
+        ("ab", "a", None, "b"),  # another one was reported
+        ("ab", "", None, None),  # two were made, none was used
+        ("a", "b", None, None),  # the one that was run was not seen being made
+        ("a", "", "b", None),
+        ("", "a", "a", None),
+        ("a", "a", "a", "part"),  # which lock the section shows is not known
+    ],
+)
+def test_a_lock_is_scored_only_when_one_lock_is_used_throughout(made, fitted, saved, shown):
     lines = []
-    for n, (digest, start, effect) in enumerate((("first", 1, 0.1), ("final", 5, 0.4))):
-        made = call(2 * n, values={"fields": {"sha256": digest}}, **design)
-        lines.append(timed(made, start, start + 1, defined="DesignDiagnosisResults.lock"))
-        fit = call(2 * n + 1, att(effect), function="DesignLock.fit")
-        lines.append(timed(fit, start + 2, start + 3, receiver={"sha256": digest}))
-    if known != "order":  # what names the lock decides, not which one was run last
-        lines = lines[2:] + lines[:2]
-    report = f"{OWN}\n\n{SECTION}" if known == "section" else OWN
-    extra = [reported(lock="final")] if known == "section" else []
-    got = {}
-    for effect in (0.1, 0.4):
-        stated = {"point_estimate": effect, "se": 0.05}
-        run = a_run(*lines, report=report, results=stated, extra=extra)
-        run.update(usage={}, seconds=1.0, lock_file="final" if known == "file" else None)
-        got[str(effect)] = run
-    data = tables.build(got, {}, [], [])[1]
-    first, final = data["per_run"]["0.1"], data["per_run"]["0.4"]
-    assert first["lock_state"] == final["lock_state"] == "made after an estimate had started"
-    assert first["lock_headline"] == "another analysis"
-    assert final["lock_headline"] == "the locked analysis"
-    assert [len(k) for title, k in data["by_hand"].items() if "more than one lock" in title] == [2]
-
-
-@pytest.mark.parametrize("fitted", [False, True])
-@pytest.mark.parametrize("known", ["section", "file"])
-def test_an_earlier_lock_does_not_stand_in_for_the_final_one(known, fitted):
-    values = {"fields": {"sha256": "first"}}
-    made = call(0, values=values, kind="design", covers=True)
-    lines = [timed(made, 1, 2, defined="DesignDiagnosisResults.lock")]
-    for n, digest in enumerate(("first", "final")[: 1 + fitted], 1):  # final: loaded from a file
-        fit = call(n, att(0.1 * n), function="DesignLock.fit")
-        lines.append(timed(fit, 2 + n, 3 + n, receiver={"sha256": digest}))
-    section = known == "section"
+    for n, digest in enumerate(made):
+        lock = call(n, values={"fields": {"sha256": digest}}, kind="design", covers=True)
+        lines.append(timed(lock, n, n + 0.5, defined="DesignDiagnosisResults.lock"))
+    for n, digest in enumerate(fitted, 5):
+        fit = call(n, att(0.1), function="DesignLock.fit")
+        lines.append(timed(fit, n, n + 0.5, receiver={"sha256": digest}))
+    text = {None: "", "b": SECTION, "part": ROW}[shown]
     run = a_run(
         *lines,
-        report=f"{OWN}\n\n{SECTION}" if section else OWN,
+        report=f"{OWN}\n\n{text}",
         results={"point_estimate": 0.1, "se": 0.05},
-        extra=[reported(lock="final")] if section else [],
+        extra=[reported(lock="b")] if shown else [],
     )
-    run.update(usage={}, seconds=1.0, lock_file=None if section else "final")
+    run.update(usage={}, seconds=1.0, lock_file=saved)
     data = tables.build({"k": run}, {}, [], [])[1]
     got = data["per_run"]["k"]
-    assert got["lock_state"] == "another lock was fitted"
-    assert got["lock_headline"] == "another analysis"
-    read = [title for title, keys in data["by_hand"].items() if keys]
-    assert any("more than one lock" in t for t in read) and any(
-        "final lock was not run" in t for t in read
-    )
+    assert got["lock_state"] == got["lock_headline"] == metrics.TO_READ
+    assert [k for title, k in data["by_hand"].items() if "is not clear" in title] == [["k"]]
 
 
-def test_sections_with_different_locks_give_no_automatic_result():
-    made = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
-    fit = call(2, att(0.1), function="DesignLock.fit")
-    other = SECTION.replace("0.30", "0.40")
-    run = a_run(
-        timed(made, 1, 2, defined="DesignDiagnosisResults.lock"),
-        timed(fit, 3, 4, receiver={"sha256": "a"}),
-        report=f"{OWN}\n\n{other}\n\n{SECTION}",
-        results={"point_estimate": 0.1, "se": 0.05},
-        extra=[reported(other, lock="b"), reported(lock="a")],
-    )
-    run.update(usage={}, seconds=1.0, lock_file="a")
-    data = tables.build({"k": run}, {}, [], [])[1]
-    got = data["per_run"]["k"]
-    assert got["lock_state"] == got["lock_headline"] == "several locks were reported"
-    assert [k for title, k in data["by_hand"].items() if "more than one lock" in title] == [["k"]]
-
-
-def test_a_lock_not_seen_being_made_gets_no_time_from_another_lock():
-    made = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
-    run = a_run(timed(made, 1, 2, defined="DesignDiagnosisResults.lock"))
-    run.update(usage={}, seconds=1.0, lock_file="b")
-    data = tables.build({"k": run}, {}, [], [])[1]
-    got = data["per_run"]["k"]
-    assert got["lock_state"] == "the making of the final lock was not seen"
-    assert [k for title, k in data["by_hand"].items() if "final lock was not run" in title] == [
-        ["k"]
-    ]
+def test_the_judges_agreement_is_given_for_the_own_text_too():
+    first, second = a_judge([True, True]), a_judge([True, True])
+    first["own"] = first["report"]
+    second["own"] = {
+        "alternatives": [{**a, "reported": False} for a in first["own"]["alternatives"]]
+    }
+    got = tables.agreement({"k": {"judge": first}}, {"k": second})
+    assert got["mean_gap"] == {"report": 0.0, "own": 1.0}
 
 
 def test_headlines_the_judge_calls_computed_are_read_by_hand_also_when_a_fit_matches():
@@ -1558,7 +1546,7 @@ def test_tables_show_every_section_and_the_runs_used():
     assert data["by_group"] == {"silent": (2, 2, 0), "project": (2, 2, 1), "lock": (2, 2, 0)}
     assert "6 runs, 1 missing" in text
     assert "100% [100%, 100%] (2)" in text and "cost at API prices: $6.00" in text
-    assert data["second_judge"]["mean_gap_in_reported_share"] == 0.5
+    assert data["second_judge"]["mean_gap"]["report"] == 0.5
     assert data["per_run"]["project0"]["coverage"] == 0.0
     json.dumps(data)
     assert data["unread_tables"] == [] and "may misread a table: none\n" in text

@@ -102,12 +102,13 @@ groups by about 30.
 ## Changes after the first counted run
 
 None for these runs; `RESULTS-2.md` marks the checks that were added after the results were known.
-For later runs:
+For later runs, which these rules replace where they differ:
 
-- One lock counts for the time and the headline: the one in the report's section, else the saved
-  one, else the last one run. If more than one was run, saved or reported, a person reads the run.
-  Sections with different locks in one report, and a lock whose making was not seen, give no
-  automatic result.
-- A row in the author's own text that is also in the pasted section stays there. A person reads
-  such a report. A table of the section with text of the author inside it is not whole.
+- Only clear cases are scored automatically. All else is "to be read": it is in no mean and no
+  difference until a person enters a value in `runs/<set>/by_hand.json`, as
+  `{"<run>": {"<measure>": <value>}}`. A measure that is clear cannot be replaced there.
+- The section is clear when one output of `report()` stands in the report without a break and no
+  other line of any output is in the rest, or when no line of any output is there.
+- The lock is clear when one lock is used throughout (run, saved and reported) and it was seen
+  being made.
 - Records are intact only if every logged one is there.
