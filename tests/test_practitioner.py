@@ -11,6 +11,7 @@ from diff_diff import (
     DifferenceInDifferences,
     HeterogeneousAdoptionDiDEventStudyResults,
     HeterogeneousAdoptionDiDResults,
+    SunAbraham,
     SurveyDesign,
     generate_did_data,
     generate_staggered_data,
@@ -385,6 +386,17 @@ class TestResultTypeDispatch:
         # Bacon should suggest switching to a robust estimator
         labels = [s["label"] for s in output["next_steps"]]
         assert any("heterogeneity-robust" in lbl for lbl in labels)
+
+    def test_sa_comparison_example_runs(self, mock_sa_results):
+        """The advised estimators can be made; SunAbraham has no not-yet-treated option."""
+        steps = practitioner_next_steps(mock_sa_results, verbose=False)["next_steps"]
+        (code,) = [s["code"] for s in steps if "sa_alt" in s["code"]]
+        made = {}
+        source = "\n".join(line[2:] for line in code.split("\n") if not line.endswith(":"))
+        exec(source, {"SunAbraham": SunAbraham, "CallawaySantAnna": CallawaySantAnna}, made)
+        assert made["sa_alt"].anticipation == 1
+        assert made["cs_alt"].control_group == "not_yet_treated"
+        assert made["cs_alt"].base_period == "universal"
 
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)

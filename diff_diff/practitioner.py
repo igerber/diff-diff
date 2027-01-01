@@ -630,7 +630,9 @@ def _handle_sa(results: Any):
             code=(
                 "# Re-estimate with other anticipation / comparison units:\n"
                 "# sa_alt = SunAbraham(anticipation=1)\n"
-                "# cs_alt = CallawaySantAnna(control_group='not_yet_treated')"
+                "# Same reference period as SunAbraham, so that leads are comparable:\n"
+                "# cs_alt = CallawaySantAnna(control_group='not_yet_treated',\n"
+                "#                           base_period='universal')"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification
