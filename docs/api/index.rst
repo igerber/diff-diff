@@ -39,6 +39,7 @@ DiD and the power tools keep their own sections:
    diff_diff.LWDiD
    diff_diff.DMLDiD
    diff_diff.DurationDiD
+   diff_diff.ForecastedTreatmentEffects
    diff_diff.RegressionDiscontinuity
 
 Results Classes
@@ -85,6 +86,7 @@ Result containers returned by estimators:
    diff_diff.dml_did_results.DMLDiDResults
    diff_diff.duration_did_results.DurationDiDResults
    diff_diff.duration_did_results.DurationDiDPretestResults
+   diff_diff.ForecastedTreatmentEffectsResults
    diff_diff.Comparison2x2
    diff_diff.TWFEWeightsResult
    diff_diff.RegressionDiscontinuityResults
@@ -414,6 +416,7 @@ Estimators
    lwdid
    dml_did
    duration_did
+   forecasted_effects
 
 Infrastructure
 ~~~~~~~~~~~~~~

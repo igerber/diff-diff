@@ -30,6 +30,7 @@ Start here and follow the questions:
 
 3. **Is treatment staggered?** (Different units treated at different times)
 
+   - **No, and every unit was treated on the same date** (no untreated group) → Use :class:`~diff_diff.ForecastedTreatmentEffects` if a long history before the launch exists (see the limits in its section below)
    - **No** → Go to question 4
    - **Yes** → Use :class:`~diff_diff.CallawaySantAnna` (or :class:`~diff_diff.EfficientDiD` for tighter SEs under PT-All)
    - **Yes, and parallel trends is credible in every pre-treatment period** → Use :class:`~diff_diff.ImputationDiD` or :class:`~diff_diff.TwoStageDiD` for a possible precision gain
@@ -143,6 +144,10 @@ Quick Reference
      - Binary absorbing outcome (spell ended), two groups, common timing
      - Constant gap (CD) or ratio (PH) between the groups' untreated hazards
      - Per-date absorption ATT + uniform average (whole-individual bootstrap bands, pretest)
+   * - ``ForecastedTreatmentEffects``
+     - A launch that reached every unit at once, with no untreated group
+     - Each unit's own past forecasts its path without the launch; nothing else changed at the launch
+     - Average effect + event study (interval from placebo launch dates; experimental)
    * - ``ChangesInChanges(method="qdid")``
      - 2x2 quantile-DiD comparison alongside ChangesInChanges
      - Additive quantile model (scale-dependent, testable restrictions)
@@ -806,6 +811,29 @@ distributional DiD for continuous outcomes, not a duration model.
     print(results.to_dataframe())
     print(results.pretest.summary())
 
+ForecastedTreatmentEffects (Botosaru, Giacomini & Weidner 2027)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**When to use**: A price change, a feature or a policy reached every unit on the same
+date, so there is no untreated group, and you have a long history from before it.
+Each unit is forecast from its own past, and the effect is the average of actual minus
+forecast. If any units are untreated, use a DiD estimator: it removes the shocks that both
+groups share, which this method cannot do.
+
+**Key features**:
+
+- ``forecast_window=`` (required), ``trend_degree=`` and ``season_length=`` set the forecast
+- The default interval comes from placebo launches at earlier dates. It needs
+  ``forecast_window + season_length + 12 * (horizon_max + 1)`` periods before the launch;
+  with fewer, the estimate has no standard error
+- ``variance_method="cross_sectional"`` is the paper's standard error, which leaves out
+  every shock that units share
+
+**Limits**: anything else that happened from the launch on is counted as the effect, and
+intervals are too narrow when the periods after the launch are less predictable than the
+past. The estimator is experimental. :doc:`api/forecasted_effects` has a runnable example and
+results on real data.
+
 Bacon Decomposition
 ~~~~~~~~~~~~~~~~~~~
 
@@ -924,6 +952,9 @@ differences helps interpret results and choose appropriate inference.
    * - ``EfficientDiD``
      - Analytical (EIF-based)
      - Uses efficient influence function SE = sqrt(mean(EIF^2) / n). Use ``n_bootstrap`` for multiplier bootstrap.
+   * - ``ForecastedTreatmentEffects``
+     - Placebo launch dates
+     - Built from the misses of earlier placebo launches, plus any extra spread between units at the launch; t distribution with one degree of freedom per placebo date. ``variance_method='cross_sectional'`` assumes independent units.
    * - ``LWDiD``
      - HC1 on the collapsed regression
      - ``estimation_method='reg'`` accepts ``classical`` (exact small-sample t with ``n_bootstrap=0`` — a positive ``n_bootstrap`` replaces the headline inference with the unit/cluster bootstrap — valid down to one treated unit; causal only under the LWDiD identifying assumptions — no anticipation, parallel trends or its heterogeneous-linear-trends variant for ``rolling='detrend'``, and overlap — and exact only under the classical error assumptions; the complete contract, including the covariate-design fallback, is in :doc:`api/lwdid` Key Assumptions / Small-Sample Inference; staggered aggregates other than the eligible never-treated composite use large-sample IF inference instead), ``hc1``, ``hc2``, ``hc3``; ``cluster=`` gives CR1 (composes with ``hc1`` only). ``ipw``/``dr`` use the influence-function variance (``hc1`` only). Post-fit ``randomization_test()`` and ``wild_cluster_bootstrap()`` on common-timing ``reg`` fits. ``psm`` reports NaN inference (no valid matching variance implemented).
@@ -1133,6 +1164,11 @@ estimation. The depth of support varies by estimator and variance method:
      - --
      - --
    * - ``DurationDiD``
+     - N/A (no survey support)
+     - N/A
+     - --
+     - --
+   * - ``ForecastedTreatmentEffects``
      - N/A (no survey support)
      - N/A
      - --

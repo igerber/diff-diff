@@ -576,6 +576,18 @@ class DiagnosticReport:
                 "restriction on an absorbing outcome. Use results.pretest (the "
                 "Algorithm 2 hazard-restriction test) and results.summary()."
             )
+        # Rejected by type too: the battery checks parallel trends with an
+        # untreated group, and this estimator has none.
+        from diff_diff.forecasted_effects_results import ForecastedTreatmentEffectsResults
+
+        if isinstance(results, ForecastedTreatmentEffectsResults):
+            raise TypeError(
+                "DiagnosticReport does not support ForecastedTreatmentEffectsResults: its "
+                "checks are keyed to parallel trends with an untreated group, and this "
+                "estimator has no untreated group. Use results.summary() and "
+                "results.to_dataframe(level='placebo_dates') (the same calculation at "
+                "earlier dates) instead."
+            )
         # Marked diagnostic results (spec section 3.5, ledger row M-091)
         # are rejected BY TYPE — except Bacon, whose dedicated read-out
         # is retained. Before the marker, such inputs silently produced

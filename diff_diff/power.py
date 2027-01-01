@@ -58,6 +58,10 @@ class _NegativeVarianceError(ValueError):
     """A replicate without inference because its estimated variance is negative."""
 
 
+class _ShortHistoryError(ValueError):
+    """A replicate without inference because it has too few earlier periods."""
+
+
 class _AllWithheldError(RuntimeError):
     """Every replicate was one of the first two errors, which a larger sample can cure."""
 
@@ -1228,7 +1232,7 @@ class SimulationPowerResults(Diagnostic):
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
     # The failures without inference because the sample gives none (_LoneSideError,
-    # _NoSlopesError, _NegativeVarianceError)
+    # _NoSlopesError, _NegativeVarianceError, _ShortHistoryError)
     _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
@@ -2277,7 +2281,7 @@ def simulate_power(
 
     A replicate whose standard error the estimator withheld (rounding residue
     of data without noise, e.g. ``sigma=0``, or one cluster or unit on the
-    treated or comparison side) has no usable p-value and
+    treated or comparison side, or too short a history) has no usable p-value and
     counts as a failed simulation; ``RuntimeError`` is raised when every
     replicate fails. A NaN p-value for another reason, such as a standard
     error of exactly 0, counts as a non-rejection. This check reads the headline
@@ -2567,7 +2571,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = n_lone = n_no_slopes = n_negative = 0
+        n_failures = n_lone = n_no_slopes = n_negative = n_short = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2685,6 +2689,7 @@ def simulate_power(
                         "lone side": _LoneSideError,
                         "slopes": _NoSlopesError,
                         "variance": _NegativeVarianceError,
+                        "history": _ShortHistoryError,
                     }
                     kind = kinds.get(getattr(result, "_withheld_for", "lone side"), ValueError)
                     raise kind(f"inference withheld: {reason}")
@@ -2733,7 +2738,11 @@ def simulate_power(
                 n_lone += isinstance(e, _LoneSideError)
                 n_no_slopes += isinstance(e, _NoSlopesError)
                 n_negative += isinstance(e, _NegativeVarianceError)
-                withheld = isinstance(e, (_LoneSideError, _NoSlopesError, _NegativeVarianceError))
+                n_short += isinstance(e, _ShortHistoryError)
+                withheld = isinstance(
+                    e,
+                    (_LoneSideError, _NoSlopesError, _NegativeVarianceError, _ShortHistoryError),
+                )
                 last_error = str(e) if withheld else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
@@ -2771,7 +2780,7 @@ def simulate_power(
             primary_rejections = rejections
             primary_ci_contains = ci_contains_true
             primary_n_failures = n_failures
-            primary_n_withheld = n_lone + n_no_slopes + n_negative
+            primary_n_withheld = n_lone + n_no_slopes + n_negative + n_short
 
     # Compute confidence interval for power (primary effect)
     power_val = all_powers[primary_idx]

@@ -2,7 +2,7 @@
 
 This document records the methodology choices embedded in
 `BusinessReport` and `DiagnosticReport` — the convenience layer that
-produces plain-English stakeholder narratives from a diff-diff estimator result (every scalar estimator result except the two rejected by type: `EventStudyResults` surfaces and `DurationDiDResults` — see the constructor rejection branches).
+produces plain-English stakeholder narratives from a diff-diff estimator result (every scalar estimator result except the three rejected by type: `EventStudyResults` surfaces, `DurationDiDResults` and `ForecastedTreatmentEffectsResults` — see the constructor rejection branches).
 
 Methodology for estimators lives in `REGISTRY.md`. This file is the
 single source for reporting-layer decisions; `REGISTRY.md` cross-links
@@ -15,7 +15,7 @@ here rather than duplicating content.
   `DiagnosticReportResults`.
 
 Both modules dispatch by `type(results).__name__` lookup to avoid
-circular imports across the result classes named in `_APPLICABILITY` / the per-class handlers. `DurationDiDResults` (Deaner & Ku 2026) is rejected by type: its identification is an untreated-hazard restriction on an absorbing outcome, so the mean-outcome parallel-trends battery and narrative do not apply — use `results.summary()`, `results.pretest` and `results.aggregate("event_study")`; admission is tracked in `TODO.md`. They do no estimator
+circular imports across the result classes named in `_APPLICABILITY` / the per-class handlers. `DurationDiDResults` (Deaner & Ku 2026) is rejected by type: its identification is an untreated-hazard restriction on an absorbing outcome, so the mean-outcome parallel-trends battery and narrative do not apply — use `results.summary()`, `results.pretest` and `results.aggregate("event_study")`; admission is tracked in `TODO.md`. `ForecastedTreatmentEffectsResults` is rejected by type as well: the method has no untreated group, so there are no parallel trends to describe — use `results.summary()` and `practitioner_next_steps(results)`. They do no estimator
 fitting; every effect, SE, p-value, CI, and sensitivity bound is
 either read from the fitted result, derived from the result's own
 post-fit `aggregate('event_study')` surface, or produced by an
