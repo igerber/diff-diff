@@ -93,7 +93,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
         F = (n - J) / ( J (n - 1) ) * n dbar' S^{-1} dbar,     compared with F_{J, n-J}
 
   Exact under the null for i.i.d. multivariate normal `d_i`. With independent units, a common mean and regularity conditions, `n dbar' S^{-1} dbar` is asymptotically chi-squared with `J` degrees of freedom under the null; the test is asymptotically conservative if the means of `d_i` differ across units.
-- **Curvature test (pp. 19-20).** Under Assumption P with `qbar = q + 1`, a t-test on the cross-sectional mean of the unit coefficients on the `(q+1)`-th orthogonal polynomial over the last `L` periods. With staggered adoption it can use each unit's whole pre-treatment period and its coefficient on event time to the power `q + 1`; it is then valid if each unit's untreated mean path is a polynomial of degree at most `q + 1`. When window lengths differ, a zero average coefficient does not generally imply an unbiased forecast; a zero average within every window-length group is sufficient. **[Reviewer check - not in paper]** That last rule needs complete, equally spaced windows: with gaps, units with equally many observed periods can still weight their curvature differently in the forecast.
+- **Curvature test (pp. 19-20).** Under Assumption P with `qbar = q + 1`, a t-test on the cross-sectional mean of the unit coefficients on the `(q+1)`-th orthogonal polynomial over the last `L` periods. With staggered adoption it can use each unit's whole pre-treatment period and its coefficient on event time to the power `q + 1`; it is then valid if each unit's untreated mean path is a polynomial of degree at most `q + 1`. When window lengths differ, a zero average coefficient does not generally imply an unbiased forecast; a zero average within every window-length group is sufficient. **[Reviewer check - not in paper]** That last rule needs every unit in a group to have the same window relative to its target: the same observed periods and the same distance to the target. In general, if each unit's untreated mean path has degree at most `q + 1` with coefficient `kappa_i` on event time to the power `q + 1`, the bias of FAT is the average of `kappa_i * e_i` over the units used at that horizon, where `e_i` is the forecast error that the unit's weights make on event time to the power `q + 1`. Gaps in the window, or different anticipation periods, change `e_i`.
 - **Split-sample test (p. 20).** Fit order `q` on the first part of a pre-treatment window, forecast the rest, and test the forecast errors jointly with Hotelling's statistic. Table 6 fits 1875-1896 and forecasts 1897-1918; Table 10 fits event times -5 to -3 and forecasts -2 to 0.
 - **Joint placebo test (Tables 10 and 11).** Hotelling's test on several one-step placebo FATs, as if each unit had adopted 1, 2 (and 3) periods earlier.
 - **With an untreated group.** Compare the group means of the same unit-level statistics: a two-sample test with unequal covariance matrices (Krishnamoorthy and Yu 2004), and Welch's test for the curvature. Both groups must use the same `(q, R)` (pp. 20, 58).
@@ -102,6 +102,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 *Staggered timing and anticipation (Section 2.4, p. 21):*
 - `tau_i` may differ across units; the basis functions then use the time to adoption `t - tau_i`, and the gap at horizon `h` is taken at `tau_i + h`. This works after all units are treated.
 - Limited anticipation of `delta_i` periods: end the window at `tau_i - delta_i`, so `T_i = {tau_i - delta_i - R_i + 1, ..., tau_i - delta_i}`, and adjust `h`: the same target `tau_i + h` is then `h + delta_i` steps from the end of the window.
+- **[Reviewer check - not in paper]** With anticipation the pre-treatment tests need the same cutoff: every period they use, fitted or forecast, must be at or before `tau_i - delta_i`. Otherwise an anticipation effect looks like a wrong order. If too few periods remain, the order cannot be tested.
 
 *With an untreated group: DFAT (Appendix C.1, pp. 55-58; Equation 37):*
 
@@ -132,7 +133,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 - **Exactly `q + 1` pre-treatment periods in total:** FAT can be computed, but its order cannot be tested, which needs `q + 2` (p. 20). A window of `q + 1` with a longer history can be tested.
 - **One pre-treatment period:** only `q = 0`, and the absence of a deterministic trend "remains an untested assumption" (p. 11).
 - **`n <= J`, or a singular `S`:** Equation 17 cannot be computed. **[Reviewer check - not in paper]**
-- **Units missing at horizon `h`:** average over the units with both a forecast and an outcome at `h` (p. 87); the composition can then change with `h` (Appendix C.4, p. 71, holds the sample fixed as a check).
+- **Units missing at horizon `h`:** average over the units with both a forecast and an outcome at `h` (p. 87); the composition can then change with `h` (Appendix C.4, p. 71, holds the sample fixed as a check). **[Reviewer check - not in paper]** The target is then the average effect over the units used at `h`. It equals `ATT_h` over all units only if the average effect of the units left out is the same, for example if missingness is unrelated to the effects. Unbiased forecasts alone do not give this.
 - **Only the averaged series available:** the point estimate can be computed if the underlying panel is balanced with a common launch date and `(q, R)`, but not the variance or the tests, "and time-series alternatives require many periods" (p. 22).
 - **Unequally spaced periods:** for `q >= 1` the result can depend on the time index. Appendix C.5 uses the election number and reports calendar months in footnote 18 (pp. 74-75).
 - **Adoption period partly treated:** the applications in Section 5.2 and Appendix C.4 treat it as the last untreated period, which assumes that any effect in that year does not bias the forecast (p. 63). Ending the window one year earlier leaves the conclusions unchanged in the first; in the second the point estimates with `q = 1` change little up to three years after adoption, but none is significant at 5% (p. 68, footnote 17).
@@ -140,9 +141,9 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 *Algorithm (assembled from Sections 2.1-2.5 and Appendix B; the paper has no numbered algorithm):*
 1. For each unit take the last `R_i` untreated periods, moved back by any anticipation, in time to adoption if timing is staggered.
 2. Compute the weights (Equation 33) and the forecast for each target `tau_i + h`.
-3. Compute the gap of each unit that has a forecast and an outcome at `tau_i + h`. Their unweighted mean is `FAT_h`.
+3. Compute the gap of each unit that has a forecast and an outcome at `tau_i + h`. Their unweighted mean is `FAT_h`, for the average effect over these units (see "Units missing at horizon `h`").
 4. Compute the variance from the gaps (Appendix B).
-5. Repeat for every order considered, run the pre-treatment tests where enough periods exist, and report all orders with the test results.
+5. Repeat for every order considered, run the pre-treatment tests on periods up to `tau_i - delta_i` where enough exist, and report all orders with the test results.
 
 On a balanced panel with a common launch date and `(q, R)` the point estimate equals the same fit on the cross-sectional averages (Equation 18, p. 22), and the coefficient on the dummy for `tau + h` in a pooled regression over `tau - R + 1, ..., tau + h` with polynomial terms and one dummy for every period after `tau` (Equation 19, p. 22; whether the trends are unit-specific does not matter, footnote 10). On unbalanced panels these shortcuts "may yield inconsistent estimates for ATT" (p. 21).
 
@@ -153,7 +154,8 @@ On a balanced panel with a common launch date and `(q, R)` the point estimate eq
 **Requirements checklist:**
 - [ ] Unit-level outcomes for the variance and the tests; the averaged series gives only the point estimate, on a balanced panel
 - [ ] Window counted back from the last untreated period; `R >= q + 1` enforced
-- [ ] Gaps averaged with equal weights over the units with a forecast and an outcome at each horizon
+- [ ] Gaps averaged with equal weights over the units with a forecast and an outcome at each horizon, with their number reported and the target defined over those units
+- [ ] Pre-treatment tests restricted to periods before any anticipation
 - [ ] Variance from the unit gaps, with its independence assumption stated in the output
 - [ ] A statement that the pre-treatment tests cannot detect a change that starts after treatment, and that the standard error does not account for an unforecastable common shock
 - [ ] Results for several orders, each marked as rejected, not rejected or not testable
