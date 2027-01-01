@@ -2680,8 +2680,9 @@ delta_sd = DeltaSD(M=0.5)
 # Relative magnitudes: post violations <= Mbar * max pre violation
 delta_rm = DeltaRM(Mbar=1.0)
 
-# Combined restriction
-delta_sdrm = DeltaSDRM(M=0.5, Mbar=1.0)
+# Smoothness relative to the pre-period (method="combined"): post second differences
+# <= Mbar * max pre second difference. Needs two pre-periods besides the reference.
+delta_sdrm = DeltaSDRM(Mbar=1.0)
 ```
 
 ### HonestDiD Class
@@ -2737,7 +2738,7 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 | `method` | `str` | Restriction type |
 | `original_estimate` | `float` | Original point estimate |
 | `original_se` | `float` | Original SE |
-| `ci_method` | `str` | "C-LF" (relative magnitudes) or "FLCI" (smoothness, combined) |
+| `ci_method` | `str` | "C-LF" (relative magnitudes, combined) or "FLCI" (smoothness) |
 | `target_label` | `str` | What the bounds and CI are for: the average post-treatment effect, or the `l_vec` combination |
 | `event_study_bounds` | `dict` | Per-period bounds set by the caller, for `plot_honest_event_study`; `fit()` leaves it `None` |
 
@@ -2830,8 +2831,7 @@ honest_plan = HonestDiD(method="relative_magnitude").power_by_M(
 #          n_simulations, n_simulation_failures, size_controlled
 # mde / power are NaN and size_controlled is False on a row that fails the
 # diagnosis size rule (typical for method="smoothness" at M=0 on a small
-# panel). method="combined" is refused; a fitted model is refused (use
-# sensitivity_analysis).
+# panel). A fitted model is refused (use sensitivity_analysis).
 # The formula assumes each coefficient's own test holds its level. For the
 # pre-periods being planned, PreTrendsPower compares the pre-trend test's
 # rejection rate in the placebo draws with the rate the formula assumes and

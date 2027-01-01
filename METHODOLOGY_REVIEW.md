@@ -1240,7 +1240,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Delta^SD: second-difference constraints [1,-2,1] with delta_0=0 boundary handling
 - [x] Delta^SD: T+Tbar-1 constraint rows (bridge constraint at t=0)
 - [x] Delta^RM: constrains first differences (not levels), union of polyhedra per Lemma 2.2
-- [x] Identified set: pins delta_pre = beta_pre (Equations 5-6), via LP equality constraints for Delta^SD and in closed form for Delta^RM
+- [x] Identified set: pins delta_pre = beta_pre (Equations 5-6), via LP equality constraints for Delta^SD and in closed form for Delta^RM and Delta^SDRM
 - [x] M=0 for Delta^SD: linear extrapolation gives finite point-identified bounds
 - [x] Mbar=0 for Delta^RM: point identification (all post first-diffs = 0)
 - [x] Optimal FLCI for Delta^SD: folded normal cv_alpha, Nelder-Mead over pre-period weights
@@ -1250,12 +1250,14 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] CallawaySantAnna integration: universal base period, reference period filtering
 - [x] Three-period analytical case matches paper Section 2.3
 - [x] ARP hybrid confidence set for Delta^RM: closed-form dual vertices, exact least-favorable critical value, coverage simulated at the boundary
-- [x] R comparison: Delta^SD optimal FLCI and Delta^RM hybrid set against `HonestDiD` (goldens in `benchmarks/data/`)
+- [x] Delta^SDRM (`method="combined"`): the paper's restriction, with the same hybrid confidence set
+- [x] R comparison: Delta^SD optimal FLCI and the Delta^RM and Delta^SDRM hybrid sets against `HonestDiD` (goldens in `benchmarks/data/`)
 
 **Test Coverage:**
 - Comprehensive unit-test coverage in `tests/test_honest_did.py` (15 test classes spanning DeltaSD/DeltaRM/DeltaSDRM bounds, FLCI, CS integration, edge cases) — all passing
 - Methodology verification tests in `tests/test_methodology_honest_did.py`, including R parity
-  (`TestHonestFLCIParityR`, `TestRelativeMagnitudesParityR`)
+  (`TestHonestFLCIParityR`, `TestRelativeMagnitudesParityR`,
+  `TestSecondDifferenceRestrictionParityR`)
 - Paper review on file: `docs/methodology/papers/rambachan-roth-2023-review.md`
 
 **Corrections Made:**
@@ -1298,25 +1300,24 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    nominal 95% interval. Replaced with the paper's conditional least-favorable hybrid set
    (Section 3.2.2, kappa = alpha/10).
 
+8. **Delta^SDRM for `method="combined"`** (`honest_did.py`, `_sdrm_confidence_set`):
+   The method intersected the Delta^SD and Delta^RM bounds at one `M` and widened the
+   intersection by `z*se`. The two sets could be disjoint or empty, and the interval had no
+   coverage guarantee. It is now the paper's restriction (Section 2.4.5), with the hybrid set
+   of item 7 in second differences.
+
 **Outstanding Concerns:**
-- Combined method uses single M for both SD and RM (DeltaSDRM dataclass has separate M/Mbar)
+- The paper's sign and monotonicity restrictions are not implemented.
 
 **Deviations from R's HonestDiD:**
-1. **Deviation from R:** the Delta^RM hybrid set uses an exact least-favorable critical value
+1. **Deviation from R:** the Delta^RM and Delta^SDRM hybrid sets use an exact least-favorable critical value
    (R: 1,000 simulated draws), and caps the second-stage truncation at that value with a single
    post-period too, as the paper does (R: only with several post-periods).
 2. **Note:** Delta^SD optimal FLCI matches the paper's Section 4.1 methodology: first-difference
    reparameterization, slope weights with sum(w)=sum_j j*l_j constraint (Eq. 17), bias LP in
    fd-space, folded normal (or folded non-central t for survey df). Nelder-Mead optimizer vs
    R's custom solver may produce numerical differences at tolerance level.
-3. **Note:** `method="combined"` intersects the SD and RM bounds, each computed separately at
-   the same M, and widens the intersection by a naive FLCI. It is a library construction, not
-   the paper's Delta^SDRM (which bounds second differences relative to the largest pre-period
-   second difference; tracked in #1055). A runtime UserWarning is emitted, and a second one
-   when both sets are finite and do not overlap and the bounds fall back to the original
-   estimate (the results summary does not yet flag that fallback; #1055). Use
-   `method="smoothness"` or `method="relative_magnitude"` separately.
-4. **Note (deviation from R):** Python warns (doesn't error) when CallawaySantAnna results use
+3. **Note (deviation from R):** Python warns (doesn't error) when CallawaySantAnna results use
    `base_period != "universal"`. R's HonestDiD requires universal base period.
 
 ---
