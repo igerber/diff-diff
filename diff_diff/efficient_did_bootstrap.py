@@ -7,12 +7,11 @@ of ATT(g,t) and aggregated parameters.
 """
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.aggregation import takes_survey_multiplier_path
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -28,6 +27,44 @@ from diff_diff.efficient_did_aggregation import _EfficientAggregationMixin
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
+
+
+def bootstrap_design(
+    resolved_survey: Optional["ResolvedSurveyDesign"],
+    cluster_indices: Optional[np.ndarray],
+) -> Optional["ResolvedSurveyDesign"]:
+    """The design whose PSU multipliers the bootstrap draws, or None for raw unit draws.
+
+    The analytical SE centers the PSU sums of the scores and applies the
+    ``n/(n-1)`` factor under every survey design and under a bare ``cluster=``.
+    The bootstrap targets the same variance when its multipliers come from the
+    centered survey generator, so a bare ``cluster=`` becomes the PSU of an
+    unstratified design, and each unit becomes its own PSU when the design has
+    weights only. Without either, the analytical SE is the uncentered
+    ``sqrt(mean(EIF^2) / n)``, which the raw unit-level draws target.
+    """
+    if resolved_survey is not None:
+        if (
+            resolved_survey.strata is None
+            and resolved_survey.psu is None
+            and resolved_survey.fpc is None
+        ):
+            return replace(resolved_survey, psu=np.arange(len(resolved_survey.weights)))
+        return resolved_survey
+    if cluster_indices is None:
+        return None
+    from diff_diff.survey import ResolvedSurveyDesign
+
+    return ResolvedSurveyDesign(
+        weights=np.ones(len(cluster_indices)),
+        weight_type="pweight",
+        strata=None,
+        psu=cluster_indices,
+        fpc=None,
+        n_strata=1,
+        n_psu=len(np.unique(cluster_indices)),
+        lonely_psu="remove",
+    )
 
 
 @dataclass
@@ -87,7 +124,6 @@ class EfficientDiDBootstrapMixin:
         cohort_fractions: Dict[float, float],
         unit_cohorts: np.ndarray,
         cluster_indices: Optional[np.ndarray] = None,
-        n_clusters: Optional[int] = None,
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         unit_level_weights: Optional[np.ndarray] = None,
         *,
@@ -100,8 +136,9 @@ class EfficientDiDBootstrapMixin:
             ATT_b(g,t) = ATT(g,t) + (1/n) * xi_b @ eif_gt
 
         where ``xi_b`` is an i.i.d. weight vector of length ``n_units``.
-        When ``cluster_indices`` is provided, weights are generated at the
-        cluster level and expanded to units.
+        With ``cluster_indices`` or a survey design, weights are generated per
+        cluster or PSU, centered and rescaled by ``sqrt(n/(n-1))`` (within
+        strata), and expanded to units; see :func:`bootstrap_design`.
 
         The overall and event-study draws perturb the combined score of the
         aggregate, the same one its analytical SE uses: the weighted cell EIFs
@@ -137,17 +174,16 @@ class EfficientDiDBootstrapMixin:
         # Bootstrap weights are generated AND consumed one draw-block at a time so
         # the dense (n_bootstrap, n_units) weight matrix is never materialized in
         # full — the dominant allocation at large n_units. Weight source per path:
-        # PSU-level under a survey design, cluster-level if clustered, unit-level
-        # otherwise. The weight stream is bit-identical to the un-chunked path; the
-        # BLAS weights @ eif reductions may reassociate, so SEs match to within
-        # ~1 ULP (far below bootstrap Monte-Carlo error), not bit-for-bit.
+        # centered PSU-level under a survey design or cluster= (the cluster is the
+        # PSU), raw unit-level otherwise. The weight stream is bit-identical to the
+        # un-chunked path; the BLAS weights @ eif reductions may reassociate, so SEs
+        # match to within ~1 ULP (far below bootstrap Monte-Carlo error), not
+        # bit-for-bit.
         # Shared with the replay stamp (BootstrapReplaySpec.multiplier_scheme),
         # so the recorded scheme always names the stream drawn here.
-        _use_survey_bootstrap = takes_survey_multiplier_path(resolved_survey)
+        design = bootstrap_design(resolved_survey, cluster_indices)
 
-        if _use_survey_bootstrap:
-            # The flag definition above guarantees this (mypy can't track it).
-            assert resolved_survey is not None
+        if design is not None:
             # PSU-level multiplier weights, generated and expanded one draw-block
             # at a time (unstratified designs tile the generation; stratified
             # designs have few PSUs and fall back to full generation + slicing).
@@ -157,10 +193,10 @@ class EfficientDiDBootstrapMixin:
             # replayable stream below must snapshot the rng state before any
             # draw. Duplicates the rng-free resolution both generator branches
             # use (np.unique / np.arange).
-            if resolved_survey.psu is not None:
-                psu_ids = np.unique(resolved_survey.psu)
+            if design.psu is not None:
+                psu_ids = np.unique(design.psu)
             else:
-                psu_ids = np.arange(len(resolved_survey.weights))
+                psu_ids = np.arange(len(design.weights))
             # Single-cluster (G<2) survey-PSU multiplier bootstrap collapses
             # to constant multiplier draws → BLAS roundoff produces ≈0
             # variance (NOT NaN). Downstream zero-SE guards check exact 0 and
@@ -192,10 +228,10 @@ class EfficientDiDBootstrapMixin:
                 nan_result._replay_backend = "portable"
                 return nan_result
             # Build unit -> PSU column map
-            if resolved_survey.psu is not None:
+            if design.psu is not None:
                 psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
                 unit_to_psu_col = np.array(
-                    [psu_id_to_col[int(resolved_survey.psu[i])] for i in range(n_units)]
+                    [psu_id_to_col[int(design.psu[i])] for i in range(n_units)]
                 )
             else:
                 unit_to_psu_col = np.arange(n_units)
@@ -211,7 +247,7 @@ class EfficientDiDBootstrapMixin:
             ) -> Iterator[Tuple[int, np.ndarray]]:
                 _, _psu_blocks = iter_survey_multiplier_weight_blocks(
                     self.n_bootstrap,
-                    resolved_survey,
+                    design,
                     self.bootstrap_weights,
                     rng_,
                     block_size=_block_size,
@@ -225,20 +261,6 @@ class EfficientDiDBootstrapMixin:
                             yield _cs, _psu_block[:, unit_to_psu_col]
 
                 return _expanded()
-
-        elif cluster_indices is not None and n_clusters is not None:
-            # Cluster-level weights, expanded to unit level per block via the
-            # helper's expand_index (block[:, cluster_indices]).
-            def _make_weight_iter(
-                rng_: np.random.Generator,
-            ) -> Iterator[Tuple[int, np.ndarray]]:
-                return iter_weight_blocks(
-                    self.n_bootstrap,
-                    n_clusters,
-                    self.bootstrap_weights,
-                    rng_,
-                    expand_index=cluster_indices,
-                )
 
         else:
             # Standard unit-level weights, generated one row-block at a time.
@@ -257,11 +279,10 @@ class EfficientDiDBootstrapMixin:
         # from the same bit-generator state. (The n_psu < 2 case stamped
         # "portable" at its early return above and never reaches here.)
         _backend_independent = False
-        if _use_survey_bootstrap:
-            assert resolved_survey is not None
-            _fpc = getattr(resolved_survey, "fpc", None)
+        if design is not None:
+            _fpc = getattr(design, "fpc", None)
             _n_psu = len(psu_ids)  # bound above in the survey branch
-            _backend_independent = resolved_survey.strata is not None or (
+            _backend_independent = design.strata is not None or (
                 _fpc is not None and _n_psu / _fpc[0] >= 1.0
             )
         replay_backend = "portable" if _backend_independent else effective_weight_backend()
@@ -271,10 +292,10 @@ class EfficientDiDBootstrapMixin:
         weight_stream = ReplayableWeightStream(_make_weight_iter, rng)
 
         # eif SCALING is a SEPARATE axis from the weight PATH: it is keyed on
-        # unit_level_weights (set whenever a SurveyDesign was passed — including a
-        # weights-only design that takes the unit weight path above), NOT on
-        # _use_survey_bootstrap. With weights present we perturb the survey-score
-        # object w_i * eif_i / sum(w) (matches compute_survey_if_variance);
+        # unit_level_weights (set whenever a SurveyDesign was passed), NOT on
+        # ``design``, which a bare cluster= sets too. With weights present we perturb
+        # the survey-score object w_i * eif_i / sum(w) (matches
+        # compute_survey_if_variance);
         # otherwise the raw eif with a 1/n prefactor applied after the matmul.
         _has_unit_weights = unit_level_weights is not None
         _total_w = float(np.sum(unit_level_weights)) if _has_unit_weights else 1.0

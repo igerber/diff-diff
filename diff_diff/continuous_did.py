@@ -6643,20 +6643,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             assert pre_unit_resolved is not None
             unit_resolved = pre_unit_resolved
 
-        # Generate bootstrap weights — PSU-level when survey design is present
-        _use_survey_bootstrap = unit_resolved is not None and (
-            unit_resolved.strata is not None
-            or unit_resolved.psu is not None
-            or unit_resolved.fpc is not None
-        )
-
-        if _use_survey_bootstrap:
+        # Generate bootstrap weights: centered PSU-level ones under every survey
+        # design, as in its analytical variance (with weights only each unit is
+        # its own PSU), raw unit-level ones otherwise.
+        if unit_resolved is not None:
             from diff_diff.bootstrap_utils import (
                 generate_survey_multiplier_weights_batch,
             )
 
-            # The survey bootstrap branch always has a resolved design.
-            assert unit_resolved is not None
             psu_weights, psu_ids = generate_survey_multiplier_weights_batch(
                 self.n_bootstrap, unit_resolved, self.bootstrap_weights, rng
             )

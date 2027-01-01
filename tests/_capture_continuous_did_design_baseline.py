@@ -11,10 +11,19 @@ once per backend; each run writes its own section of
     DIFF_DIFF_BACKEND=python python -m tests._capture_continuous_did_design_baseline
     DIFF_DIFF_BACKEND=rust python -m tests._capture_continuous_did_design_baseline
 
+A later change that is meant to move some entries names them, on the CHANGED tree, once
+per backend. The other entries stay as stored; if one moved, nothing is written::
+
+    python -m tests._capture_continuous_did_design_baseline spline/weights/49 ...
+
+(done for issue #1445, every ``*/weights/49``, ``*/aweights/49`` and ``*/fweights/49``:
+the weights-only bootstrap centers its multipliers.)
+
 ``tests/test_continuous_did.py::TestDesignMissingVariance`` replays the same cases.
 """
 
 import json
+import sys
 import warnings
 from pathlib import Path
 
@@ -148,14 +157,30 @@ def cases():
                     yield panel_name, design_name, n_boot
 
 
-def main():
+def main(replace=()):
     from diff_diff.bootstrap_chunking import effective_weight_backend
 
     stored = json.loads(PATH.read_text()) if PATH.exists() else {}
-    stored[effective_weight_backend()] = {
-        "/".join(map(str, case)): results(fit(*case), case[1]) for case in cases()
-    }
-    stored[effective_weight_backend()]["old_kit"] = old_kit()
+    backend = effective_weight_backend()
+    new = {"/".join(map(str, case)): results(fit(*case), case[1]) for case in cases()}
+    if replace:
+        # "old_kit" holds what a kit looked like before the jackknife: never rewritten.
+        old = stored[backend]
+        if old.keys() - {"old_kit"} != new.keys() or not new.keys() >= set(replace):
+            raise SystemExit("not written: the cases differ")
+        # A rebuilt backend moves last digits, so not bit for bit.
+        moved = [
+            k
+            for k in new
+            if k not in replace
+            and any(not np.allclose(new[k][q], v, 1e-10, 1e-12, True) for q, v in old[k].items())
+        ]
+        if moved:
+            raise SystemExit(f"not written: {moved} moved as well")
+        new = {k: new[k] if k in replace else v for k, v in old.items()}
+    else:
+        new["old_kit"] = old_kit()
+    stored[backend] = new
     sections = []
     for backend, by_case in sorted(stored.items()):
         lines = ",\n".join(
@@ -166,4 +191,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

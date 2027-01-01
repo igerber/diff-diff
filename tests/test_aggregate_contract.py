@@ -3095,7 +3095,7 @@ class TestEfficientBootstrapReplayDesigns:
         _assert_edid_group_replay_parity(res.aggregate("group"), orow)
 
     def test_weights_only_survey_matches_oracle(self):
-        # Weights-only design: unit weight PATH + survey EIF scaling.
+        # Weights-only design: each unit its own PSU + survey EIF scaling.
         d, _ = _efficient_survey_panel()
         sd = _efficient_survey_design()
         res = _efficient_boot_fit(d, survey_design=sd)

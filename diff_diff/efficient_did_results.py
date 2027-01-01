@@ -28,7 +28,7 @@ from diff_diff.bootstrap_utils import (
     apply_bootstrap_group_overrides,
 )
 from diff_diff.efficient_did_aggregation import LoneEstimates, _EfficientAggregationMixin
-from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin
+from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin, bootstrap_design
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     BaseResults,
@@ -489,7 +489,14 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                     "extension). aggregate('simple') and, where supported, "
                     "aggregate('total') relay the stored inference."
                 )
-            check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
+            check_replay_multiplier_scheme(
+                spec,
+                bootstrap_design(
+                    kit.bookkeeping.get("resolved_survey_unit"),
+                    kit.bookkeeping.get("cluster_indices"),
+                ),
+                level,
+            )
             if (
                 level == "event_study"
                 and len(kit.bookkeeping["treatment_groups"]) > 1
@@ -528,7 +535,6 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 cohort_fractions=bk["cohort_fractions"],
                 unit_cohorts=bk["unit_cohorts"],
                 cluster_indices=bk["cluster_indices"],
-                n_clusters=bk["n_clusters"],
                 resolved_survey=bk["resolved_survey_unit"],
                 unit_level_weights=bk["unit_level_weights"],
                 _replay_bitgen_state=spec.bitgen_state,

@@ -646,7 +646,7 @@ class JackknifeReplicates:
 #: generator started centering within strata (see
 #: ``generate_survey_multiplier_weights_batch``).
 SURVEY_MULTIPLIER_SCHEME = "survey-centered-v1"
-#: Multiplier scheme of the non-survey (unit / cluster) multiplier bootstrap.
+#: Multiplier scheme of the unit-level multiplier bootstrap (raw draws).
 PLAIN_MULTIPLIER_SCHEME = "plain"
 
 
@@ -665,7 +665,12 @@ def takes_survey_multiplier_path(resolved_survey: Any) -> bool:
 
 
 def replay_multiplier_scheme(resolved_survey: Any) -> str:
-    """The ``multiplier_scheme`` to stamp on a fit's replay spec."""
+    """The ``multiplier_scheme`` to stamp on a fit's replay spec.
+
+    ``resolved_survey`` is the design the engine draws its multipliers for.
+    EfficientDiD passes its ``bootstrap_design``, which also covers a bare
+    ``cluster=`` and weights-only designs.
+    """
     if takes_survey_multiplier_path(resolved_survey):
         return SURVEY_MULTIPLIER_SCHEME
     return PLAIN_MULTIPLIER_SCHEME
@@ -678,8 +683,9 @@ def check_replay_multiplier_scheme(spec: Any, resolved_survey: Any, level: str) 
     multiplier path and its replay spec does not carry
     :data:`SURVEY_MULTIPLIER_SCHEME` (fits saved before the generator began
     centering within strata, including ones whose spec predates the
-    field). Non-survey and weights-only fits are unaffected: their weight
-    stream did not change.
+    field, and EfficientDiD fits with a bare ``cluster=`` or survey weights
+    only saved before they took this path). Fits on the plain path are
+    unaffected: their weight stream did not change.
     """
     if not takes_survey_multiplier_path(resolved_survey):
         return
@@ -687,8 +693,8 @@ def check_replay_multiplier_scheme(spec: Any, resolved_survey: Any, level: str) 
         return
     raise NotImplementedError(
         f"aggregate({level!r}) cannot replay this bootstrapped survey-design "
-        "fit: it was saved by an older diff-diff whose survey multiplier "
-        "bootstrap did not center the multipliers within strata, so a replay "
+        "or clustered fit: it was saved by an older diff-diff whose multiplier "
+        "bootstrap did not center the multipliers (within strata), so a replay "
         "here would pair new draws with the stored fit-time inference. Refit "
         "to enable the post-fit replay. aggregate('simple') and, where "
         "supported, aggregate('total') relay the stored inference."
