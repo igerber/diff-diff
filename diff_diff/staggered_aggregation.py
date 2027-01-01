@@ -1045,7 +1045,7 @@ class CallawaySantAnnaAggregationMixin:
             groups_at_e = balanced_cohorts(
                 {gt: data["effect"] for gt, data in group_time_effects.items()},
                 balance_e,
-                surveyed=time_periods,
+                time_periods,
             )
 
             # Filter effects to only include balanced groups

@@ -541,6 +541,7 @@ class _EfficientAggregationMixin:
             groups_at_e = balanced_cohorts(
                 {gt: data["effect"] for gt, data in group_time_effects.items()},
                 balance_e,
+                time_periods,
                 truncate=True,
             )
             balanced: Dict[int, List[Tuple[Tuple[Any, Any], float, float]]] = {}

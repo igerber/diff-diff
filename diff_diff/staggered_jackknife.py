@@ -811,13 +811,14 @@ def few_treated_event_study_message(
     full_cells: Dict[Any, Dict[str, Any]],
     effects: Dict[Any, Dict[str, Any]],
     balance_e: Optional[int],
+    time_periods: List[Any],
 ) -> Optional[str]:
     """Event-study horizons resting on too few treated clusters, if any."""
     retained = None
     if balance_e is not None:
         # The cohorts a balanced aggregation keeps (same rule as the aggregator).
         retained = balanced_cohorts(
-            {gt: cell["effect"] for gt, cell in full_cells.items()}, balance_e
+            {gt: cell["effect"] for gt, cell in full_cells.items()}, balance_e, time_periods
         )
     few = []
     for e, row in effects.items():

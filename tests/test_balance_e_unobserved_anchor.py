@@ -152,6 +152,38 @@ def test_jackknife_sample_that_loses_the_anchor_year():
     assert balanced.loc[0, "se"] == pytest.approx(only_six.loc[0, "se"] * ratio)
 
 
+@pytest.mark.parametrize("estimator", [CallawaySantAnna, EfficientDiD])
+@pytest.mark.parametrize("options", [{}, {"n_bootstrap": 199, "seed": 1}], ids=["analytic", "boot"])
+def test_an_anchor_between_the_first_two_waves(estimator, options):
+    # Waves 2000, 2003, 2006, 2009 and adoption in 2001 and 2004: the anchors 2002 and 2005
+    # have no wave. EfficientDiD has no cells for the first wave.
+    data = _panel()
+    data = data[data["time"] < 4]
+    data = data.assign(
+        time=2000 + 3 * data["time"], cohort=data["cohort"].replace({4: 2001, 6: 2004})
+    )
+    data["y"] += np.where(data["cohort"] == 2001, 2.0, 5.0) * (
+        (data["cohort"] > 0) & (data["time"] >= data["cohort"])
+    )
+    result = _fit(estimator, data, **options)
+    balanced, _ = _event_study(result, balance_e=1)
+    everyone, _ = _event_study(result)
+    assert balanced.loc[2, "att"] == pytest.approx(3.5, abs=0.2)
+    pd.testing.assert_frame_equal(balanced, everyone)
+
+
+def test_jackknife_warning_counts_the_cohorts_of_that_calendar():
+    # Four treated clusters per cohort are enough; event time 8 rests on cohort 2001 alone.
+    data = _panel()
+    data = data[data["time"] < 4]
+    data = data.assign(
+        time=2000 + 3 * data["time"], cohort=data["cohort"].replace({4: 2001, 6: 2004})
+    )
+    result = _fit(CallawaySantAnna, data, cluster="state", vcov_type="jackknife")
+    _, messages = _event_study(result, balance_e=1)
+    assert not any("treated cluster" in text for text in messages), messages
+
+
 NAN = float("nan")
 
 
@@ -171,17 +203,17 @@ NAN = float("nan")
     ],
 )
 def test_the_rule(effects, balance_e, kept):
-    assert balanced_cohorts(effects, balance_e) == kept
+    assert balanced_cohorts(effects, balance_e, [t for _, t in effects]) == kept
 
 
 def test_a_surveyed_period_without_any_cell():
     effects = {(4, 4): 1.0, (4, 6): 1.0, (6, 6): 1.0, (6, 7): 1.0}
-    assert balanced_cohorts(effects, 1, surveyed=[4, 5, 6, 7]) == {6}
+    assert balanced_cohorts(effects, 1, [4, 5, 6, 7]) == {6}
 
 
 def test_fractional_periods_share_an_integer_horizon():
     # 2003.0 is 2.5 after treatment: EfficientDiD puts it at horizon 2, where it has no estimate.
     effects = {(2000.5, 2000.5): 1.0, (2000.5, 2003.0): NAN, (2000.5, 2004.0): 1.0}
-    assert balanced_cohorts(effects, 2, truncate=True) == set()
+    assert balanced_cohorts(effects, 2, [], truncate=True) == set()
     # CallawaySantAnna keeps it at 2.5, so nobody was surveyed exactly 2 after treatment.
-    assert balanced_cohorts(effects, 2) == {2000.5}
+    assert balanced_cohorts(effects, 2, []) == {2000.5}

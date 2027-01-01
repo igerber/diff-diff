@@ -955,7 +955,7 @@ class CallawaySantAnnaBootstrapMixin:
             groups_at_e = balanced_cohorts(
                 {gt: data["effect"] for gt, data in group_time_effects.items()},
                 balance_e,
-                surveyed=time_periods,
+                time_periods,
             )
 
             balanced_effects: Dict[int, List[Tuple[int, float, float]]] = {}

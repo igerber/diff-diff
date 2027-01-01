@@ -653,21 +653,20 @@ PLAIN_MULTIPLIER_SCHEME = "plain"
 def balanced_cohorts(
     effects: Mapping[Tuple[Any, Any], float],
     balance_e: int,
+    surveyed: Iterable[Any],
     *,
     truncate: bool = False,
-    surveyed: Iterable[Any] = (),
 ) -> Set[Any]:
     """Cohorts that an event study balanced at ``balance_e`` keeps.
 
     ``effects`` has the effect of every ``(cohort, period)`` cell, ``NaN`` where it
     is not estimable. A cohort stays if its effect ``balance_e`` after treatment is
-    finite. It also stays if no cohort has a cell in that period, because the
-    period was not surveyed, and the period is not after the last one with an
+    finite. It also stays if that period was not surveyed and is not after the last one with an
     effect: Callaway and Sant'Anna (2021, Eq. 3.5) ask only that ``g + e' <= T``.
 
     ``truncate`` compares ``int(t - g)``, as ``EfficientDiD`` groups its horizons.
-    ``surveyed`` names periods that were surveyed even if ``effects`` has no cell in
-    them: a delete-one sample can lose all rows of a period.
+    ``surveyed`` are the periods of the fit. ``effects`` can lack cells for some of them:
+    the first period, or one that a delete-one sample has no rows in.
     """
     periods = {t for _, t in effects}.union(surveyed)
     estimated = {gt for gt, effect in effects.items() if np.isfinite(effect)}
