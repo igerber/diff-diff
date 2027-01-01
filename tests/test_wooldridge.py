@@ -8023,3 +8023,58 @@ class TestCovariateMeanUncertainty:
         _given_covariates(monkeypatch)
         ratio, coverage = simulate()
         assert ratio < 0.9 and coverage < 0.92
+
+
+class TestNonlinearRowsWithoutWeight:
+    """Rows outside `SurveyDesign.subpopulation()` do not decide whether a fit is possible."""
+
+    DESIGN = SurveyDesign(weights="w", strata="stratum", psu="psu")
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(5)
+        rows = []
+        for unit in range(360):
+            first = (0, 3, 5)[unit % 3]
+            weight = rng.uniform(0.5, 3.0)
+            for wave in (1, 2, 3):
+                p = 0.35 + 0.08 * (wave == 3) + 0.05 * (first == 3) + 0.15 * (first == wave == 3)
+                y = float(rng.random() < p)
+                rows.append((unit, wave, first, unit % 4, unit % 40, weight, y))
+        return pd.DataFrame(rows, columns=["unit", "wave", "first", "stratum", "psu", "w", "y"])
+
+    @staticmethod
+    def _fit(data, method, design, **covariates):
+        return WooldridgeDiD(method=method, rank_deficient_action="error").fit(
+            data, "y", "unit", "wave", "first", survey_design=design, **covariates
+        )
+
+    @pytest.mark.parametrize("method", ["logit", "poisson"])
+    def test_outcome_code_outside_the_domain(self, method):
+        d = self._panel()
+        refused = np.arange(len(d)) % 90 == 7
+        fits = []
+        for code in (-999.0, 0.0):
+            coded = d.assign(y=d["y"].mask(refused, code))
+            design, domain = self.DESIGN.subpopulation(coded, ~refused)
+            fits.append(self._fit(domain, method, design))
+        assert fits[0].att == fits[1].att and fits[0].se == fits[1].se > 0
+
+    @pytest.mark.parametrize("covariates", [{}, {"exovar": ["x"]}])
+    @pytest.mark.parametrize("method", ["logit", "poisson"])
+    def test_never_treated_units_outside_the_domain(self, method, covariates):
+        d = self._panel().assign(x=np.random.default_rng(6).normal(size=1080))
+        inside = d["first"] > 0
+        design, domain = self.DESIGN.subpopulation(d, inside)
+        fit = self._fit(domain, method, design, **covariates)
+        only = self._fit(d[inside], method, self.DESIGN, **covariates)
+        assert fit.att == pytest.approx(only.att, rel=1e-8) and fit.se > 0
+
+    @pytest.mark.parametrize("method, bad", [("logit", 2.0), ("poisson", -1.0)])
+    def test_outcome_out_of_range_in_the_domain_is_refused(self, method, bad):
+        d = self._panel()
+        d.loc[0, "y"], d.loc[1, "y"] = bad, -999.0
+        design, domain = self.DESIGN.subpopulation(d, d["y"] != -999.0)
+        with pytest.raises(ValueError, match=f"method='{method}' requires") as err:
+            self._fit(domain, method, design)
+        assert "999" not in str(err.value) and f"{bad:.4f}" in str(err.value)
