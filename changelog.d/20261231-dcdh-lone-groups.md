@@ -11,8 +11,9 @@
     effects, paths, `DID_M`, `DID_+`, `DID_-`), also with a bootstrap, and in survey fits to cohorts in
     a single PSU, with strata, `fpc` and all five replicate types. Estimates and all other effects do
     not change.
-  - In simulations with 10 to 40 groups, 95% intervals of these effects covered 97-99%. They are
-    cautious, and the standard error is larger than with two groups in each cohort: by 50-70% with 10
+  - In simulations with 10 to 40 groups, 95% intervals covered 98-99% on average over the effects that
+    had no standard error under the 20% rule. Single cases were lower, down to 91% (`delta` with rare
+    0/1 outcomes). The standard error is larger than with two groups in each cohort: by 50-70% with 10
     groups, 10-25% with 40.
   - With `covariates`, these standard errors include the uncertainty of the covariate slopes. Those of
     the other effects still do not, and the fit warns as before.

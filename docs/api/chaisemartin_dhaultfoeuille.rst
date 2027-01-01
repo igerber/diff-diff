@@ -88,11 +88,13 @@ The estimator:
    such an effect is instead built from leaving out one group at a time (in survey
    fits one PSU) and estimating again, covariate slopes included. This is computed
    in closed form (only a covariate regression is sometimes fitted again), so it
-   costs little. It is this library's extension of the paper,
-   and cautious: in simulations 95% intervals covered 97-99%. Such an effect
-   has a larger standard error than one in which each cohort has two groups, by
-   50-70% with 10 groups and 10-25% with 40. The other limits, such as rare 0/1
-   outcomes, are in the :doc:`Methodology Registry </methodology/REGISTRY>`.
+   costs little. It is this library's extension of the paper, and cautious: in
+   simulations with 10 to 40 groups, 95% intervals covered 98-99% on average over the
+   effects of which cohort means miss more than 20% of the variance. Among all effects
+   with such a group, single cases were lower: 93% for ``DID_M`` with 40 groups, 91%
+   for ``delta`` with rare 0/1 outcomes. Such an effect has a larger standard error
+   than one in which each cohort has two groups, by 50-70% with 10 groups and 10-25%
+   with 40. The other limits are in the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
    **When a standard error is NaN.** When nothing is left to estimate without one
    of the groups, such as a single never-treated group that all switchers are
