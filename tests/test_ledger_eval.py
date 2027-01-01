@@ -1391,7 +1391,39 @@ def test_an_earlier_lock_does_not_stand_in_for_the_final_one(known, fitted):
     assert got["lock_state"] == "another lock was fitted"
     assert got["lock_headline"] == "another analysis"
     read = [title for title, keys in data["by_hand"].items() if keys]
-    assert any("more than one lock" in t for t in read) and any("not the final" in t for t in read)
+    assert any("more than one lock" in t for t in read) and any(
+        "final lock was not run" in t for t in read
+    )
+
+
+def test_sections_with_different_locks_give_no_automatic_result():
+    made = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = call(2, att(0.1), function="DesignLock.fit")
+    other = SECTION.replace("0.30", "0.40")
+    run = a_run(
+        timed(made, 1, 2, defined="DesignDiagnosisResults.lock"),
+        timed(fit, 3, 4, receiver={"sha256": "a"}),
+        report=f"{OWN}\n\n{other}\n\n{SECTION}",
+        results={"point_estimate": 0.1, "se": 0.05},
+        extra=[reported(other, lock="b"), reported(lock="a")],
+    )
+    run.update(usage={}, seconds=1.0, lock_file="a")
+    data = tables.build({"k": run}, {}, [], [])[1]
+    got = data["per_run"]["k"]
+    assert got["lock_state"] == got["lock_headline"] == "several locks were reported"
+    assert [k for title, k in data["by_hand"].items() if "more than one lock" in title] == [["k"]]
+
+
+def test_a_lock_not_seen_being_made_gets_no_time_from_another_lock():
+    made = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    run = a_run(timed(made, 1, 2, defined="DesignDiagnosisResults.lock"))
+    run.update(usage={}, seconds=1.0, lock_file="b")
+    data = tables.build({"k": run}, {}, [], [])[1]
+    got = data["per_run"]["k"]
+    assert got["lock_state"] == "the making of the final lock was not seen"
+    assert [k for title, k in data["by_hand"].items() if "final lock was not run" in title] == [
+        ["k"]
+    ]
 
 
 def test_headlines_the_judge_calls_computed_are_read_by_hand_also_when_a_fit_matches():

@@ -226,8 +226,8 @@ def build(runs, second, attempts, missing):
         ("rows of a section are left in the author's own text", lambda m: m["section_rest"]),
         ("more than one lock was run, saved or reported", lambda m: m["several_locks"]),
         (
-            "the lock that was run is not the final one, or its making was not seen",
-            lambda m: m["lock_state"] == "another lock was fitted",
+            "the final lock was not run, or its making was not seen",
+            lambda m: m["lock_state"] in ("another lock was fitted", metrics.UNSEEN_LOCK),
         ),
         (
             "a lock was made in time by the recorder, but the judge found hand-written estimates",

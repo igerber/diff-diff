@@ -106,6 +106,8 @@ For later runs:
 
 - One lock counts for the time and the headline: the one in the report's section, else the saved
   one, else the last one run. If more than one was run, saved or reported, a person reads the run.
+  Sections with different locks in one report, and a lock whose making was not seen, give no
+  automatic result.
 - A row in the author's own text that is also in the pasted section stays there. A person reads
   such a report. A table of the section with text of the author inside it is not whole.
 - Records are intact only if every logged one is there.

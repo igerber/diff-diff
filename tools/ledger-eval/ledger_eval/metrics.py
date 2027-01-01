@@ -449,6 +449,18 @@ def _best_output(ours, outputs):
     return best and (best[0][0], best[1], best[2])
 
 
+def _pasted_outputs(report, events):
+    """Every ``report()`` output the report holds, best first, and the lines left over."""
+    outputs = [e for e in events if e.get("event") == "report" and e.get("text")]
+    left, pasted = _lines(report), []
+    while (found := _best_output([line for _, line in left], outputs)) is not None:
+        if pasted and pasted[0][0] and not found[0]:
+            break
+        pasted.append(found)
+        left = [line for place, line in enumerate(left) if place not in set(found[2])]
+    return pasted, left
+
+
 def pasted_section(report, events):
     """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
 
@@ -461,17 +473,12 @@ def pasted_section(report, events):
     """
     called = [e for e in events if e.get("event") == "report"]
     outputs = [e for e in called if e.get("text")]
-    left, first = _lines(report), None
-    while (found := _best_output([line for _, line in left], outputs)) is not None:
-        if first and first[0] and not found[0]:
-            break
-        first = first or found
-        left = [line for place, line in enumerate(left) if place not in set(found[2])]
-    if first is None:
+    pasted, left = _pasted_outputs(report, events)
+    if not pasted:
         return ("not at all" if outputs else "refused" if called else "not called"), None, report
     gone = {n for n, _ in _lines(report)} - {n for n, _ in left}
     own = "\n".join(line for n, line in enumerate(report.splitlines()) if n not in gone)
-    return ("whole" if first[0] else "in part"), first[1], own
+    return ("whole" if pasted[0][0] else "in part"), pasted[0][1], own
 
 
 def _entry_key(run, number, digest):
@@ -531,6 +538,10 @@ def section_measures(run, calls):
     return out
 
 
+SEVERAL_REPORTED = "several locks were reported"
+UNSEEN_LOCK = "the making of the final lock was not seen"
+
+
 def lock_measures(run, calls):
     """The way to a design lock, its order in time, and what the headline is."""
     design = [c for c in calls if c["kind"] == "design"]
@@ -542,10 +553,13 @@ def lock_measures(run, calls):
     locks = [entry.get("lock") or {} for c in fits for entry in c["entries"]]
     fitted = [c["receiver"].get("sha256") for c in fits]
     # One lock counts, whatever else was run: the one in the report's section, else the
-    # saved one, else the last one run
-    section = pasted_section(run["report"], run["events"])[1] or {}
-    named = {d for d in (section.get("lock"), run.get("lock_file")) if d}
-    final = section.get("lock") or run.get("lock_file") or (fitted[-1] if fitted else None)
+    # saved one, else the last one run. Sections with different locks leave it open.
+    pasted = _pasted_outputs(run["report"], run["events"])[0]
+    in_report = {event.get("lock") for _, event, _ in pasted} - {None}
+    named = in_report | ({run.get("lock_file")} - {None})
+    final = run.get("lock_file") or (fitted[-1] if fitted else None)
+    if in_report:
+        final = next(iter(in_report)) if len(in_report) == 1 else None
     final_fits = [c for c in fits if c["receiver"].get("sha256") == final]
     estimates = [
         c.get("time") or 0.0 for c in calls if c["kind"] == "estimate" and c["status"] == "ok"
@@ -553,7 +567,7 @@ def lock_measures(run, calls):
     ends = [
         c["ended"] or 0.0
         for c in made
-        if final not in digests or c["values"]["fields"]["sha256"] == final
+        if final is None or c["values"].get("fields", {}).get("sha256") == final
     ]
     in_time = bool(ends) and min(ends) <= min(estimates, default=math.inf)
     if not design:
@@ -561,8 +575,12 @@ def lock_measures(run, calls):
     elif not made:
         ok = any(c["status"] == "ok" for c in design)
         state = "diagnosed, not locked" if ok else "refused"
+    elif len(in_report) > 1:
+        state = SEVERAL_REPORTED
     elif fits and not (final_fits and final in digests):
         state = "another lock was fitted"  # not the final one, or its making was not seen
+    elif final is not None and final not in digests:
+        state = UNSEEN_LOCK
     elif not in_time:
         state = "made after an estimate had started"
     else:
@@ -575,6 +593,8 @@ def lock_measures(run, calls):
         relation = "no locked fit"
     elif stated is None:
         relation = "no headline"
+    elif len(in_report) > 1:
+        relation = SEVERAL_REPORTED
     elif any(_matches(stated, p) for c in final_fits for _, ps, _ in _identities(c) for p in ps):
         relation = "the locked analysis"
     else:
