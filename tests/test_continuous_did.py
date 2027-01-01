@@ -2939,7 +2939,7 @@ class TestDesignMissingVariance:
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     @pytest.mark.parametrize("panel_name", ["spline", "nyt", "discrete", "exact", "lone"])
-    def test_unchanged_results(self, panel_name, n_boot, monkeypatch):
+    def test_unchanged_results(self, panel_name, n_boot):
         """Estimates, overall ATT and event study of every design, and everything
         without a design or with weights only."""
         import json
@@ -2947,17 +2947,13 @@ class TestDesignMissingVariance:
         from diff_diff.bootstrap_chunking import effective_weight_backend
         from tests import _capture_continuous_did_design_baseline as base
 
-        if n_boot and panel_name in ("exact", "lone"):
-            # Replay the normal exact-fit draws used to capture the baseline.
-            monkeypatch.setattr(
-                "diff_diff.continuous_did._resample_exact_errors",
-                lambda draws, pool, mean_noise: draws,
-            )
         stored = json.loads(base.PATH.read_text())[effective_weight_backend()]
         cases = [c for c in base.cases() if c[0] == panel_name and c[2] == n_boot]
         assert len(cases) == (9 if n_boot else 11)
         for case in cases:
-            got, want = base.results(base.fit(*case), case[1]), stored["/".join(map(str, case))]
+            with base.normal_exact_draws():
+                fitted = base.fit(*case)
+            got, want = base.results(fitted, case[1]), stored["/".join(map(str, case))]
             assert got.keys() == want.keys()
             for key in want:
                 np.testing.assert_allclose(

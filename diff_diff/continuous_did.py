@@ -6809,9 +6809,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 unit_to_psu_col = np.array(
                     [psu_id_to_col[int(unit_resolved.psu[i])] for i in range(n_units)]
                 )
+                all_weights = psu_weights[:, unit_to_psu_col]
             else:
-                unit_to_psu_col = np.arange(n_units)
-            all_weights = psu_weights[:, unit_to_psu_col]
+                all_weights = psu_weights[:, :n_units]  # a view: one column per unit
         else:
             all_weights = generate_bootstrap_weights_batch(
                 self.n_bootstrap, n_units, self.bootstrap_weights, rng

@@ -25,7 +25,9 @@ the weights-only bootstrap centers its multipliers.)
 import json
 import sys
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from scipy.linalg import hadamard
@@ -92,6 +94,15 @@ def with_design(data):
         **brr,
     }
     return data.assign(**columns), list(jk1), list(brr)
+
+
+@contextmanager
+def normal_exact_draws():
+    """The draws of cells without error are the normal ones that the baseline was made with."""
+    with mock.patch(
+        "diff_diff.continuous_did._resample_exact_errors", lambda draws, pool, mean_noise: draws
+    ):
+        yield
 
 
 def fit(panel_name, design_name, n_bootstrap):
@@ -162,7 +173,8 @@ def main(replace=()):
 
     stored = json.loads(PATH.read_text()) if PATH.exists() else {}
     backend = effective_weight_backend()
-    new = {"/".join(map(str, case)): results(fit(*case), case[1]) for case in cases()}
+    with normal_exact_draws():
+        new = {"/".join(map(str, case)): results(fit(*case), case[1]) for case in cases()}
     if replace:
         # "old_kit" holds what a kit looked like before the jackknife: never rewritten.
         old = stored[backend]
