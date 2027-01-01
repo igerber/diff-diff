@@ -2701,7 +2701,8 @@ honest = HonestDiD(
 # A gap in name labels ("Jan", "wave 1") is not seen: use numbers, dates or pd.Period.
 # CallawaySantAnna and DMLDiD event studies: evenly spaced periods with any step (2002, 2004,
 # 2006) give the bounds of waves numbered 1, 2, 3. M then counts per wave, not per year.
-bounds = honest.fit(event_study_results)
+# Signature: fit(results, M=None, *, event_study=False)
+bounds = honest.fit(event_study_results, event_study=True)  # Optional pointwise post-period CIs
 print(bounds.summary())
 
 # Sensitivity analysis over M grid
@@ -2721,6 +2722,8 @@ plan_table = honest.power_by_M(diagnosis, M_grid=[0, 0.5, 1.0], effect_size=0.5)
 ```python
 from diff_diff import compute_honest_did, sensitivity_plot
 
+# Signature: compute_honest_did(results, method="relative_magnitude", M=1.0, alpha=0.05,
+#                               l_vec=None, event_study=False)
 bounds = compute_honest_did(results, method="relative_magnitude", M=1.0, alpha=0.05)
 sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2])
 ```
@@ -2739,7 +2742,7 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 | `original_se` | `float` | Original SE |
 | `ci_method` | `str` | "C-LF" (relative magnitudes) or "FLCI" (smoothness, combined) |
 | `target_label` | `str` | What the bounds and CI are for: the average post-treatment effect, or the `l_vec` combination |
-| `event_study_bounds` | `dict` | Per-period bounds set by the caller, for `plot_honest_event_study`; `fit()` leaves it `None` |
+| `event_study_bounds` | `dict or None` | With `event_study=True`, maps each retained post-period label to `lb`, `ub`, `ci_lb` and `ci_ub` for `plot_honest_event_study`. Intervals are pointwise with no simultaneous coverage guarantee; with `method="combined"` they have no coverage guarantee. Defaults to `None`. |
 
 **Properties:** `is_significant` (CI excludes zero)
 

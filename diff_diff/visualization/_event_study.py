@@ -1330,8 +1330,9 @@ def plot_honest_event_study(
     Create event study plot with the Honest DiD confidence interval.
 
     Shows the standard confidence interval of each period (assuming parallel
-    trends) and, to the right of the periods, the robust confidence interval of
-    the target of the ``HonestDiD`` fit, which allows for bounded violations.
+    trends) and the robust confidence interval of the ``HonestDiD`` fit, which
+    allows for bounded violations: by default the one of its target, to the right
+    of the periods, and after ``fit(..., event_study=True)`` one at each post-period.
 
     Parameters
     ----------
@@ -1380,22 +1381,24 @@ def plot_honest_event_study(
 
     Notes
     -----
-    ``HonestDiD.fit()`` returns one robust interval, for one target: by default
+    The default plot displays the scalar target from ``HonestDiD.fit()``: either
     the average effect over the post-treatment periods, or the combination of
-    them that ``l_vec`` gives. It is not an interval of any single period, so it is
-    drawn once, behind a dotted line and labeled with ``target_label``, with the
-    estimate of that target (``original_estimate``). The periods have only the standard
-    intervals stored by the estimator, at its own ``alpha`` (a ``UserWarning`` names a
-    level that differs from the one of ``HonestDiD``); a withheld one is not drawn. For a robust interval of one period, fit ``HonestDiD`` with
-    an ``l_vec`` that selects it. An interval that is not finite is not drawn, and
-    the legend says so.
+    them that ``l_vec`` gives. The plot draws the interval once behind a dotted line,
+    labeled with ``target_label`` and accompanied by ``original_estimate``. The periods
+    have only the standard intervals stored by the estimator, at its own ``alpha``
+    (a ``UserWarning`` names a level that differs from the one of ``HonestDiD``);
+    a withheld interval is not drawn.
+    An interval that is not finite is not drawn, and the legend says so.
 
-    If ``honest_results.event_study_bounds`` is set (``HonestDiD.fit()`` leaves it
-    empty), it maps periods to ``{"ci_lb": ..., "ci_ub": ...}``: these intervals
-    are drawn at their periods, and the target is not drawn.
+    Use ``HonestDiD.fit(..., event_study=True)`` to populate
+    ``honest_results.event_study_bounds`` with pointwise intervals for the
+    retained post-treatment periods. A caller can also supply a mapping from
+    period labels to rows with ``ci_lb`` and ``ci_ub``. The plot draws these
+    intervals at their periods in place of the scalar target. They are not simultaneous,
+    and those of ``method="combined"`` have no coverage guarantee.
 
-    With the target, both backends place the periods at equal distances, in calendar
-    order or in the order of ``periods``.
+    Both backends place the periods at equal distances, in calendar order or in the
+    order of ``periods``.
     """
     from scipy import stats as scipy_stats
 
@@ -1567,18 +1570,17 @@ def plot_honest_event_study(
             honest_note = f"Honest CI not finite at {undrawn} period(s), not drawn"
         elif not np.isfinite(honest_ci_lower).any():
             honest_note = "No honest CI for the plotted periods"
+        if honest_results.method == "combined":
+            caveat = "Combined method: no coverage guarantee"
+            honest_note = f"{honest_note}. {caveat}" if honest_note else caveat
     else:
         target = _honest_target(honest_results, len(periods))
 
     if backend == "plotly":
-        labels = None
-        if target is not None or getattr(original_results, "_declared_categories", None):
-            # Drawn at positions, as matplotlib does: the target has no place among the
-            # labels, and plotly would sort them again.
-            labels, periods = list(periods), list(range(len(periods)))
-            reference_period = (
-                labels.index(reference_period) if reference_period in labels else None
-            )
+        # Drawn at positions, as matplotlib does: the target has no place among the labels,
+        # plotly would put text labels in another order, and it cannot serialize a Period.
+        labels, periods = list(periods), list(range(len(periods)))
+        reference_period = labels.index(reference_period) if reference_period in labels else None
         return _render_honest_event_study_plotly(
             labels=labels,
             periods=periods,
@@ -1860,17 +1862,15 @@ def _render_honest_event_study_plotly(
         )
 
     _plotly_default_layout(fig, title=title, xlabel=xlabel, ylabel=ylabel)
-    ticks, tick_labels = list(periods), []
-    if labels is not None:
-        # ``periods`` are positions: show the labels on the ticks and on hover.
-        tick_labels = [str(p) for p in labels]
-        fig.for_each_trace(
-            lambda t: t.update(
-                customdata=[str(labels[x]) for x in t.x],
-                hovertemplate="Period: %{customdata}<br>Effect: %{y:.4f}<extra></extra>",
-            ),
-            selector=dict(mode="markers"),
-        )
+    # ``periods`` are positions: show the labels on the ticks and on hover.
+    ticks, tick_labels = list(periods), [str(p) for p in labels]
+    fig.for_each_trace(
+        lambda t: t.update(
+            customdata=[str(labels[x]) for x in t.x],
+            hovertemplate="Period: %{customdata}<br>Effect: %{y:.4f}<extra></extra>",
+        ),
+        selector=dict(mode="markers"),
+    )
     if target is not None:
         x = target["x"]
         ticks.append(x)
@@ -1918,8 +1918,7 @@ def _render_honest_event_study_plotly(
                 name="<br>".join(textwrap.wrap(honest_note, 32)),
             )
         )
-    if labels is not None:
-        fig.update_xaxes(tickmode="array", tickvals=ticks, ticktext=tick_labels)
+    fig.update_xaxes(tickmode="array", tickvals=ticks, ticktext=tick_labels)
 
     if show:
         fig.show()

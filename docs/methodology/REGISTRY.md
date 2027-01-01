@@ -8359,6 +8359,13 @@ CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients
 - **Note:** the values the Delta^RM test keeps need not form an interval. The reported one is the smallest interval that contains them, so filling the gaps can only add coverage. The ends are found on a grid of 400 points per component, bounded by the first-stage test, and refined by subdivision.
 - **Note:** `method="combined"` is a library construction, not the paper's Delta^SDRM: it computes the Delta^SD bounds (absolute `M`) and the Delta^RM bounds (`Mbar = M`) separately, intersects them, and widens the intersection by the naive FLCI. The paper's Delta^SDRM bounds post-treatment second differences by `Mbar` times the largest pre-treatment second difference, and the two can give different identified sets (pre-period coefficients `(-2, -1)`, reference 0, post coefficient 0, `M = 1`: the library gives `[-1, 0]`, Delta^SDRM gives `{-1}`). When both sets are finite and do not overlap (no violation path that matches the estimated pre-treatment coefficients satisfies both restrictions; the true violation may still satisfy both), the bounds fall back to the original estimate and a second UserWarning names `M` and both sets (the internal fits of `sensitivity_analysis` and `breakdown_value`, at `M` values the user did not request, do not emit it); the fallback is not point identification, and neither the results summary (its robustness verdict can read Yes) nor the breakdown searches (`breakdown_value` can stop at a fallback interval) account for it yet; tracked in #1055. When a component set is itself empty (NaN bounds), the combined bounds and interval are NaN. The interval has no coverage guarantee; a runtime UserWarning says so. Implementing Delta^SDRM as the paper defines it is tracked in #1055.
 
+- **Note (pointwise post-period bounds):** With `fit(event_study=True)`, each retained post
+  period `k` uses the basis vector `e_k` as `l_vec` and the same restriction, covariance,
+  and inference settings as the headline target. The identified-set and CI endpoints
+  are stored by period in `event_study_bounds`. The CIs are pointwise, with no guarantee
+  of joint coverage at `1 - alpha` or of coverage after selecting a period from the results.
+  Those of `method="combined"` have no coverage guarantee, like its headline interval.
+
 *Standard errors:*
 - Inherits Σ̂ from underlying event-study estimation
 - Sensitivity analysis reports identified set bounds and confidence sets
@@ -9202,11 +9209,10 @@ true identifying constraints, so normalization should be a deliberate user choic
   surface, where only the result's own `reference_period` metadata verified, went at 4.0). An estimated zero-SE row - even one with
   effect exactly 0.0 but a positive count - cannot be promoted past the gate (it is
   excluded on implicit selection and raises when explicitly requested).
-- **Note (`plot_honest_event_study` target):** `HonestDiD.fit()` returns one robust
-  interval, for one linear combination of the post-treatment effects (their equal-weight
-  average unless `l_vec` is given). It says nothing about a single period, and nothing about
-  a pre-treatment period, so the plot draws it once, beside the periods, labeled with
-  `target_label`, with `original_estimate`. An `l_vec` that selects one effect is labeled
+- **Note (`plot_honest_event_study` target):** By default the plot shows the robust
+  interval for the scalar target (the equal-weight post-treatment average unless `l_vec`
+  is given). It draws this interval once, beside the periods, with `original_estimate`
+  and the label `target_label`. An `l_vec` that selects one effect is labeled
   with its period, as "on-impact" only where treatment starts (event time 0, dCDH horizon 1,
   the first declared post period of a calendar fit): with `anticipation=k` the first element
   is event time `-k`. The periods have their standard intervals only: the ones the estimator
@@ -9214,9 +9220,8 @@ true identifying constraints, so normalization should be a deliberate user choic
   one of `HonestDiD`); an interval it withheld is not drawn. Only a row that stores none, on
   a hand-built surface, gets one from its SE.
   An interval that is not finite is not drawn and the legend gives its bounds. If the
-  caller sets `event_study_bounds`, those intervals are drawn at the periods they name, and
-  the target is not drawn. Until 4.3 the one interval was repeated at every estimated
-  period (#1160).
+  fit computes pointwise `event_study_bounds` with `event_study=True` or the caller supplies
+  them, the plot draws the intervals at their named periods in place of the scalar target.
 
 **Reference implementation(s):**
 - R: `fixest::coefplot()` with reference category shown at 0 with no CI
