@@ -63,6 +63,10 @@ class _AllWithheldError(RuntimeError):
     """Every replicate was one of the first two errors, which a larger sample can cure."""
 
 
+class _AllShortError(RuntimeError):
+    """Every replicate had too short a history, which more units alone do not cure."""
+
+
 @dataclass
 class _EstimatorProfile:
     """Internal profile describing how to run power simulations for an estimator."""
@@ -2745,6 +2749,11 @@ def simulate_power(
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
 
+        if n_short == n_simulations:
+            raise _AllShortError(
+                "All simulations failed: the history before the launch is too short. "
+                f"Last error: {last_error}"
+            )
         if n_lone + n_no_slopes == n_simulations:
             cause = "the sample is too small, or treats too few units"
             if n_no_slopes:
@@ -3367,9 +3376,12 @@ def simulate_sample_size(
         sample size at which every replicate has a single cluster or unit on one side,
         or no inference because the slopes of the covariates are not identified, does
         not stop the search: it counts as power 0, unless it is the largest one tried
-        (the upper end of ``n_range``, or of the automatic range). One at which every
-        replicate has too short a history does stop it, because more units do not
-        lengthen the history.
+        (the upper end of ``n_range``, or of the automatic range). The same
+        holds for too short a history in every replicate if ``n_range`` is given. Without
+        ``n_range`` that stops the search, because more units do not lengthen a history.
+    ValueError
+        If the upper end of ``n_range`` is below the number of units that
+        :class:`ForecastedTreatmentEffects` needs.
 
     Notes
     -----
@@ -3474,6 +3486,12 @@ def simulate_sample_size(
             if largest:
                 raise
             pwr = 0.0
+        except _AllShortError:
+            # Only a generator that lengthens the history with n can do better at a larger n.
+            # Try the rest of a range that was asked for, but do not search for one.
+            if largest or n_range is None:
+                raise
+            pwr = 0.0
         search_path.append({"n_units": float(n), "power": pwr})
         if progress:
             print(f"  Sample size search: n={n}, power={pwr:.3f}")
@@ -3513,6 +3531,16 @@ def simulate_sample_size(
             f"sample size ({abs_min}) needed to populate all (group, partition) "
             f"cells for group_frac/partition_frac. Raise the upper bound or move "
             f"the split closer to 0.5."
+        )
+    if (
+        estimator_name == "ForecastedTreatmentEffects"
+        and n_range is not None
+        and n_range[1] < abs_min
+    ):
+        raise ValueError(
+            f"n_range upper bound ({n_range[1]}) is below the {abs_min} unit(s) that "
+            f"ForecastedTreatmentEffects needs with variance_method="
+            f"{estimator.variance_method!r}."
         )
     if n_range is not None:
         lo, hi = _snap_n(n_range[0], "up", floor=abs_min), _snap_n(

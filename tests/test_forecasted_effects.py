@@ -492,6 +492,52 @@ class TestConsumers:
                 )
         assert len(set(sizes)) == 1
 
+    @pytest.mark.parametrize("short", [14, 2], ids=["no standard error", "no forecast"])
+    @pytest.mark.parametrize(
+        "enough_from, n_range", [(21, (20, 21)), (23, (20, 26)), (99, (20, 24))]
+    )
+    def test_sample_size_search_tries_the_rest_of_a_given_range(self, short, enough_from, n_range):
+        """A generator whose history is long enough only from some number of units on."""
+
+        def generator(n_units, seed, **_):
+            launch = 15 if n_units >= enough_from else short
+            data = make(units=n_units, launch=launch, after=1, seed=seed)
+            return data.assign(y=data["y"] + 50 * (data["time"] >= launch))
+
+        def search():
+            return simulate_sample_size(
+                ForecastedTreatmentEffects(3),
+                data_generator=generator,
+                estimator_kwargs=COLUMNS,
+                n_range=n_range,
+                n_simulations=5,
+                seed=1,
+                progress=False,
+            )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if enough_from > n_range[1]:
+                with pytest.raises(RuntimeError, match="history before the launch is too short"):
+                    search()
+            else:
+                found = search()
+                assert (found.required_n, found.power_at_n) == (enough_from, 1.0)
+                assert found.search_path[0] == {"n_units": 20.0, "power": 0.0}
+
+    @pytest.mark.parametrize(
+        "method, n_range", [("cross_sectional", (1, 1)), ("placebo_dates", (0, 0))]
+    )
+    def test_sample_size_range_below_the_minimum_is_refused(self, method, n_range):
+        with pytest.raises(ValueError, match="n_range upper bound"):
+            simulate_sample_size(
+                ForecastedTreatmentEffects(3, variance_method=method),
+                data_generator=lambda **_: make(),
+                estimator_kwargs=COLUMNS,
+                n_range=n_range,
+                progress=False,
+            )
+
     @pytest.mark.parametrize("method, smallest", [("placebo_dates", 1), ("cross_sectional", 2)])
     @pytest.mark.parametrize("needed", [1, 2, 3])
     def test_sample_size_search_reaches_the_smallest_samples(self, method, smallest, needed):
