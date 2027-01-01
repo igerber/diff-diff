@@ -1181,6 +1181,9 @@ def _error_pool(
 _ErrorPool = Tuple[np.ndarray, np.ndarray, float]
 # A peer is drawn from only if its own error makes up this share of its residual's variance.
 _MIN_SHAPE_SHARE = 0.8 - 1e-8
+# Fewer peers than this show too little of the tails: with 200 peers and an event in 2 to 4%
+# of the units, 95% intervals from peer draws covered 90 to 91% (93 to 94% with 500).
+_MIN_SHAPE_PEERS = 500
 
 
 def _own_error_share(
@@ -2380,9 +2383,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Each cell standardizes its own pool and counts frequency weights as
         observations. Overall and dose targets that combine several post-treatment
         cells of the unit keep the normal draws, as does any target whose pool is
-        missing or unusable. Event-study bins use their own cells. Peers must share the unit's error
-        distribution. With few peers and a rare event (such as 5% with 25 peers),
-        coverage can stay low, as with normal draws.
+        missing or unusable (fewer than 500 suitable peers). Event-study bins use
+        their own cells. Peers must share the unit's error distribution. For rare
+        events (such as 2% of the units) coverage can be a few points lower than
+        with normal draws.
         Several cells average, and
         several cohorts add the sampling variability of the cohort shares. With survey
         weights the analytical SE is the square root of the design-based variance
@@ -4192,9 +4196,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "Bootstrap intervals use a reflected, standardized peer residual plus a normal "
                 "term for the error in the peers' mean, rescaled to variance one. Frequency "
                 "weights count as observations. Overall and dose targets that combine several "
-                "post-treatment cells of that unit, and targets with an unusable pool, keep the "
-                "normal draw. Each event-study bin uses its own cells. Peers must share the unit's error distribution. With few peers "
-                "and a rare event (such as 5% with 25 peers), coverage can stay low, as with "
+                "post-treatment cells of that unit, and targets with fewer than 500 suitable "
+                "peers, keep the "
+                "normal draw. Each event-study bin uses its own cells. Peers must share the unit's error distribution. For rare "
+                "events (such as 2% of the units) coverage can be a few points lower than with "
                 "normal draws"
                 if _bootstrap_ran
                 else "Intervals that rest on that unit assume its error is close to normal"
@@ -5952,7 +5957,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 rounding = ROUNDING_SE_RTOL * (
                     pool_scales[bool(treated_mask[pool_units[0]])] or 0.0
                 )
-                if count >= _MIN_ERROR_DF and np.max(np.abs(pool_resid[shown])) > rounding:
+                if count >= _MIN_SHAPE_PEERS and np.max(np.abs(pool_resid[shown])) > rounding:
                     me_pool = _standardize_error_pool(
                         peer[shown],
                         None if frequencies is None else frequencies[shown],
@@ -6843,23 +6848,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         z_overall = z_me
         peer_targets = np.zeros(2 + 2 * n_grid, dtype=bool)
         if z_me is not None and mean_noise is not None:
-            cells_of: Dict[int, List[Tuple]] = {}
-            for gt, weight in cell_weights.items():
-                if weight <= 0:
-                    continue
-                info = gt_bootstrap_info[gt]
-                for u, load in zip(
-                    info.get("missing_error_units", ()),
-                    info.get("missing_error_load", ()),
-                ):
-                    if np.any(load != 0):
-                        cells_of.setdefault(int(u), []).append(gt)
-            # A unit with several cells keeps its normal draw: the plug-in variance is
-            # then a bound, and a skewed draw of that size would move the interval.
+            # A unit with several post-treatment cells keeps its normal draw: the plug-in
+            # variance is then a bound, and a skewed draw of that size would move the interval.
+            post = [gt[0] for gt, weight in cell_weights.items() if weight > 0]
             columns: Dict[Tuple, List[int]] = {}
-            for u, cells in cells_of.items():
-                if len(cells) == 1 and gt_bootstrap_info[cells[0]].get("missing_error_pool"):
-                    columns.setdefault(cells[0], []).append(me_col[u])
+            for gt, weight in cell_weights.items():
+                info = gt_bootstrap_info[gt]
+                if weight > 0 and post.count(gt[0]) == 1 and info.get("missing_error_pool"):
+                    columns[gt] = [
+                        me_col[int(u)]
+                        for u, load in zip(info["missing_error_units"], info["missing_error_load"])
+                        if np.any(load != 0)
+                    ]
             if columns:
                 z_overall = z_me.copy()
             for gt, cols in columns.items():

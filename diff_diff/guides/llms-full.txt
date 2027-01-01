@@ -953,9 +953,9 @@ and event-study SEs for a cohort's only treated unit. Analytical intervals use a
 The bootstrap draws a reflected, standardized peer residual plus a normal term for the
 error in the peers' mean, then rescales to variance one. Each cell standardizes its own
 pool and counts frequency weights as observations. Overall and dose targets that combine several
-post-treatment cells of the unit, and targets with an unusable pool, keep the original normal
-draw. Event-study bins use their own cells. Peers must share the unit's error distribution. With few
-peers and a rare event (such as 5% with 25 peers), coverage can stay low, as with normal draws. Where
+post-treatment cells of the unit, and targets with fewer than 500 suitable peers, keep the original normal
+draw. Event-study bins use their own cells. Peers must share the unit's error distribution. For rare
+events (such as 2% of the units) coverage can be a few points lower than with normal draws. Where
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or
 replicate weights no variance is imputed for the overall ATT and event study of a cohort's only treated unit,

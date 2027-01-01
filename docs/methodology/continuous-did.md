@@ -427,10 +427,10 @@ their coverage can stay low. Each event-study bin uses its own cell. All targets
 of random draws for a given unit and replicate. The combined draw is rescaled to variance one
 because the loads already include each cell's pooled SD. Peers whose
 own error makes up less than 80% of their residual's variance (such as two units alone at a dose) are
-not drawn from, and a pool with fewer than 20 other observations is unusable. An unusable pool keeps
+not drawn from, and a pool with fewer than 500 other observations is unusable. An unusable pool keeps
 the original normal draw. The term assumes homoskedastic errors and the bootstrap assumes
-the peers share the unit's error distribution (under precision weights, of the scaled errors). With few peers and a rare event (such as 5%
-with 25 peers), coverage can stay low, as with normal draws. The term treats
+the peers share the unit's error distribution (under precision weights, of the scaled errors). For rare events (such
+as 2% of the units) coverage can be a few points lower than with normal draws. The term treats
 the unit's role as a not-yet-treated control in earlier cells as independent. A dose a rounding
 distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is

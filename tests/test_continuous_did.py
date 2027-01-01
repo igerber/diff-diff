@@ -11731,10 +11731,9 @@ class TestStepCurveSlope:
 
 class TestExactFitBootstrapPeerDraws:
     @staticmethod
-    def _panel(errors, lone_cohort=False, *, dose=None):
+    def _panel(errors, *, dose=None):
         if dose is None:
-            treated = np.r_[1.0] if lone_cohort else np.r_[np.ones(200), 2.0]
-            dose = np.r_[treated, np.zeros(200)]
+            dose = np.r_[np.ones(500), 2.0, np.zeros(200)]
         n = len(dose)
         return pd.DataFrame(
             {
@@ -11779,7 +11778,7 @@ class TestExactFitBootstrapPeerDraws:
         peer_hits, normal_hits = [], []
         for i in range(160):
             rng = np.random.default_rng(1072 + i)
-            data = self._panel(rng.choice([-1.0, 0.0, 1.0], 401, p=[0.1, 0.8, 0.1]))
+            data = self._panel(rng.choice([-1.0, 0.0, 1.0], 701, p=[0.1, 0.8, 0.1]))
             kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=3091 + i)
             peer = _ef_fit(data, **kw).dose_response_att
             with monkeypatch.context() as m:
@@ -11800,7 +11799,7 @@ class TestExactFitBootstrapPeerDraws:
 
     def test_bernoulli_coverage(self):
         rng = np.random.default_rng(1072)
-        dose = np.repeat([1.0, 2.0, 0.0], [50, 1, 1000])
+        dose = np.repeat([1.0, 2.0, 0.0], [500, 1, 1000])
         hits = 0
         for i in range(200):
             data = self._panel(rng.binomial(1, 0.2, size=len(dose)), dose=dose)
@@ -11816,7 +11815,7 @@ class TestExactFitBootstrapPeerDraws:
 
         # A deterministic exponential quantile grid and quiet controls expose the
         # sign of the exact-unit perturbation without comparator-score skew.
-        peers = -np.log1p(-(np.arange(200) + 0.5) / 200) - 1
+        peers = -np.log1p(-(np.arange(500) + 0.5) / 500) - 1
         error = np.r_[peers, 0.0, 0.1 * np.tile([-1.0, 1.0], 100)]
         data = self._panel(error)
         kw = dict(treatment_type="discrete", dvals=[1.0, 2.0], seed=4)
@@ -11919,7 +11918,8 @@ class TestExactFitBootstrapPeerDraws:
         assert np.dot(values**2, mass) == pytest.approx(1)
         assert mean_variance == pytest.approx(1 / len(expanded))
 
-    def test_average_over_periods_keeps_the_normal_draws(self, monkeypatch):
+    @pytest.mark.parametrize("quiet", [False, True])  # nothing varies in the first period
+    def test_average_over_periods_keeps_the_normal_draws(self, monkeypatch, quiet):
         """Its variance is a bound, which a skewed draw would turn into a shifted interval."""
         import diff_diff.continuous_did as module
 
@@ -11927,14 +11927,15 @@ class TestExactFitBootstrapPeerDraws:
         dose = np.r_[np.ones(500), 2.0, np.zeros(1000)]
         rng = np.random.default_rng(0)
         rare = (rng.uniform(size=n) < 0.02) - 0.02 + rng.uniform(-0.001, 0.001, n)
-        errors = np.r_[[np.zeros(n)], [rare], [-rare / 2]]
+        errors = np.r_[[np.zeros(n)], [0 * rare if quiet else rare], [-rare / 2]]
+        effect = np.array([[0], [0 if quiet else 1], [1]])
         data = pd.DataFrame(
             {
                 "unit": np.tile(np.arange(n), 3),
                 "period": np.repeat([1, 2, 3], n),
                 "first_treat": np.tile(np.where(dose > 0, 2, 0), 3),
                 "dose": np.tile(dose, 3),
-                "outcome": (errors + 2 * dose * np.array([[0], [1], [1]])).ravel(),
+                "outcome": (errors + 2 * dose * effect).ravel(),
             }
         )
         kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=4)
@@ -11948,7 +11949,7 @@ class TestExactFitBootstrapPeerDraws:
                 check_exact=True,
             )
         att = fit.dose_response_att
-        assert att.conf_int_lower[0] < 4 < att.conf_int_upper[0]
+        assert att.conf_int_lower[0] < (2 if quiet else 4) < att.conf_int_upper[0]
 
     @pytest.mark.parametrize("kind", [None, "pweight", "aweight", "fweight"])
     def test_own_error_share_is_that_of_the_residual_maker(self, kind):
@@ -11995,8 +11996,8 @@ class TestExactFitBootstrapPeerDraws:
 
     def test_rounding_residue_is_not_a_shape(self):
         """The only units with an error share a dose in pairs; the others show rounding."""
-        dose = np.r_[np.repeat([1.0, 2.0, 3.0], [23, 21, 2]), 4.0, np.zeros(60)]
-        change = np.r_[np.full(23, 1.0), np.full(21, 2.0), 2.0, 4.0, 0.29, np.zeros(60)]
+        dose = np.r_[np.repeat([1.0, 2.0, 3.0], [330, 310, 2]), 4.0, np.zeros(60)]
+        change = np.r_[np.full(330, 1.0), np.full(310, 2.0), 2.0, 4.0, 0.29, np.zeros(60)]
         kw = dict(treatment_type="discrete", dvals=[4.0], n_bootstrap=199, seed=4)
         got = []
         for scale in (1.0, 10.0):
@@ -12006,7 +12007,7 @@ class TestExactFitBootstrapPeerDraws:
         assert got[0][0] > 0
         np.testing.assert_allclose(got[0], got[1], rtol=1e-9)
 
-    @pytest.mark.parametrize("extra", [0, 30])
+    @pytest.mark.parametrize("extra", [0, 499, 500])
     def test_peers_in_pairs_do_not_show_the_error_shape(self, monkeypatch, extra):
         """Two units alone at a dose have opposite residuals, whatever their errors are."""
         import diff_diff.continuous_did as module
@@ -12023,8 +12024,8 @@ class TestExactFitBootstrapPeerDraws:
         kw = dict(treatment_type="discrete", dvals=[42.0], n_bootstrap=199, seed=4)
         fit = _ef_fit(self._panel(errors, dose=dose), **kw).dose_response_att
         assert np.isfinite(fit.se[0]) and fit.se[0] > 0
-        if extra:  # only the units that share a dose with many others are drawn from
-            peers = errors[80:110] - errors[80:110].mean()
+        if extra == 500:  # only the units that share a dose with many others are drawn from
+            peers = errors[80:580] - errors[80:580].mean()
             np.testing.assert_allclose(seen[0][0], np.sort(-peers / peers.std()))
         else:
             assert not seen
@@ -12044,7 +12045,7 @@ class TestExactFitBootstrapPeerDraws:
         import diff_diff.continuous_did as module
         from diff_diff import SurveyDesign
 
-        freq = np.array([5, 90, 5, 1, *np.ones(200, dtype=int)])
+        freq = np.array([25, 450, 25, 1, *np.ones(200, dtype=int)])
         dose = np.r_[1.0, 1.0, 1.0, 2.0, np.zeros(200)]
         errors = np.r_[-1.0, 0.0, 1.0, 0.0, 0.1 * np.tile([-1.0, 1.0], 100)]
         n = len(dose)
@@ -12083,7 +12084,7 @@ class TestExactFitBootstrapPeerDraws:
         # on the same normals instead of the resulting percentile intervals.
         np.testing.assert_allclose(seen[0], seen[1], atol=1e-14)
         np.testing.assert_allclose(
-            seen[0][[0, -1]], (np.array([-np.sqrt(10), np.sqrt(10)]) + 0.1) / np.sqrt(1.01)
+            seen[0][[0, -1]], (np.sqrt([10, 10]) * [-1, 1] + np.sqrt(0.002)) / np.sqrt(1.002)
         )
 
     @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated", "lowest_dose"])
@@ -12091,8 +12092,8 @@ class TestExactFitBootstrapPeerDraws:
         import diff_diff.continuous_did as module
         from diff_diff import SurveyDesign
 
-        controls = -np.log1p(-(np.arange(200) + 0.5) / 200) - 1
-        data = self._panel(np.r_[0.0, controls], lone_cohort=True)
+        controls = -np.log1p(-(np.arange(800) + 0.5) / 800) - 1
+        data = self._panel(np.r_[0.0, controls], dose=np.r_[1.0, np.zeros(800)])
         later = (data["unit"] != 0) & (data["unit"] % 4 == 0)
         if control_group == "lowest_dose":
             data["first_treat"] = 2
@@ -12120,7 +12121,7 @@ class TestExactFitBootstrapPeerDraws:
             seed=4,
         )
         peers = (
-            controls[np.arange(1, 201) % 4 != 0] if control_group == "never_treated" else controls
+            controls[np.arange(1, 801) % 4 != 0] if control_group == "never_treated" else controls
         )
         assert len(seen) == 2  # overall ATT and event time zero
         for values in seen:
@@ -12133,8 +12134,8 @@ class TestExactFitBootstrapPeerDraws:
     def test_lone_unit_pre_period_pool_stays_in_its_event_bin(self, monkeypatch):
         import diff_diff.continuous_did as module
 
-        n = 201
-        skew = -np.log1p(-(np.arange(200) + 0.5) / 200)
+        n = 501
+        skew = -np.log1p(-(np.arange(500) + 0.5) / 500)
         pre = np.r_[0.0, skew]
         post = np.r_[2.0, -skew]
         later = np.r_[2.0, 10 * skew]
@@ -12184,8 +12185,8 @@ class TestExactFitBootstrapPeerDraws:
         import diff_diff.continuous_did as module
 
         # Cohort 5 only enters the event study. Its non-reference pre-period
-        # comparison has 40 never-treated controls.
-        data = _ef_panel({2: [1.0] * 30, 5: [1.0]}, periods=(1, 2, 3), n_never=40)
+        # comparison has 550 never-treated controls.
+        data = _ef_panel({2: [1.0] * 30, 5: [1.0]}, periods=(1, 2, 3), n_never=550)
         kw = dict(treatment_type="discrete", dvals=[1.0], seed=4)
         fit = _ef_fit(data, n_bootstrap=499, **kw)
         monkeypatch.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
@@ -12209,7 +12210,7 @@ class TestExactFitBootstrapPeerDraws:
     def test_covariate_pool_uses_treated_regression(self, monkeypatch):
         import diff_diff.continuous_did as module
 
-        data = _ef_panel({2: [1.0] * 30 + [2.0] * 2}, n_never=40, x=True)
+        data = _ef_panel({2: [1.0] * 550 + [2.0] * 2}, n_never=40, x=True)
         peers = data.loc[data.dose == 1.0]
         y = peers.pivot(index="unit", columns="period", values="outcome").diff(axis=1)[2]
         x = peers.loc[peers.period == 2, "x"]
