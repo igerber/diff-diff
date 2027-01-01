@@ -1,110 +1,50 @@
+:html_theme.sidebar_secondary.remove:
+
 .. meta::
    :description: diff-diff — Python library for Difference-in-Differences causal inference. Callaway-Sant'Anna, Synthetic DiD, Honest DiD, event studies, parallel trends. sklearn-like API, validated against R.
    :keywords: difference-in-differences, python, causal inference, DiD, econometrics, treatment effects, staggered adoption, event study
 
-diff-diff: Difference-in-Differences in Python
-==============================================
+Difference-in-Differences in Python
+===================================
 
-**diff-diff** is a Python library for Difference-in-Differences (DiD) causal inference analysis.
-It provides sklearn-like estimators with statsmodels-style output for econometric analysis.
+.. container:: dd-intro
 
-.. code-block:: python
+   Measure the impact of policies, product launches and marketing campaigns. diff-diff is a Python
+   library for causal inference with 20+ estimators. Core estimators are validated against R.
 
-   from diff_diff import DifferenceInDifferences, generate_did_data
+   .. container:: dd-install
 
-   # Simulate a panel: 100 units, 10 periods, true treatment lift of 5.0
-   data = generate_did_data(
-       n_units=100,
-       n_periods=10,
-       treatment_effect=5.0,
-       treatment_period=5,
-       treatment_fraction=0.5,
-       seed=42,
-   )
+      .. code-block:: bash
 
-   # Fit a basic DiD model
-   did = DifferenceInDifferences()
-   results = did.fit(data, outcome='outcome', treatment='treated', post='post')
-   print(results.summary())
+         pip install diff-diff
 
-Key Features
-------------
+.. raw:: html
+   :file: _homepage/chart.html
 
-- **20+ Estimators**: Basic DiD, TWFE, Event Study, Synthetic DiD/Control, modern staggered estimators (Callaway-Sant'Anna, Sun-Abraham, Imputation, Two-Stage, Stacked, LP-DiD), reversible and heterogeneous-adoption designs (dCDH, HAD), distributional methods (Changes-in-Changes), and Regression Discontinuity
-- **Modern Inference**: Robust standard errors, cluster-robust SEs, wild cluster bootstrap, and multiplier bootstrap
-- **Assumption Testing**: Parallel trends tests, placebo tests, Bacon decomposition, and comprehensive diagnostics
-- **Sensitivity Analysis**: Honest DiD (Rambachan & Roth 2023) for robust inference under parallel trends violations
-- **Built-in Datasets**: Real-world datasets from published studies (Card & Krueger, Castle Doctrine, and more)
-- **High Performance**: Optional Rust backend for compute-intensive estimators like Synthetic DiD and TROP
-- **Publication-Ready Output**: Summary tables, event study plots, and sensitivity analysis figures
+.. grid:: 1 1 1 3
+   :gutter: 0
+   :class-container: dd-ways
 
-Installation
-------------
-
-.. code-block:: bash
-
-   pip install diff-diff
-
-For development:
-
-.. code-block:: bash
-
-   pip install diff-diff[dev]
-
-Quick Links
------------
-
-- :doc:`practitioner_getting_started` - Measuring campaign impact? Start here
-- :doc:`practitioner_decision_tree` - Which method fits your business problem?
-- :doc:`quickstart` - Installation and your first DiD analysis
-- :doc:`choosing_estimator` - Which estimator should I use?
-- :func:`~diff_diff.aggregate_survey` - Have BRFSS/ACS/CPS microdata? Bridge it to a geographic panel for DiD
-- :doc:`tutorials/01_basic_did` - Hands-on basic tutorial
-- :doc:`troubleshooting` - Common issues and solutions
-- :doc:`r_comparison` - Coming from R?
-- :doc:`api/index` - Full API reference
-- `GitHub Discussions <https://github.com/igerber/diff-diff/discussions>`_ - Questions, ideas, and what others use diff-diff for
-
-Explore the Documentation
--------------------------
-
-.. grid:: 1 2 2 3
-   :gutter: 3
-
-   .. grid-item-card:: Getting Started
-      :link: getting_started
+   .. grid-item-card:: I'm measuring a campaign or launch
+      :link: practitioner_getting_started
       :link-type: doc
+      :shadow: none
 
-      Install, run your first DiD analysis, and pick the right estimator
-      for your design.
+      Go from sales data to a result you can share. No econometrics background needed.
 
-   .. grid-item-card:: Practitioner Guide
-      :link: practitioners
+   .. grid-item-card:: I know DiD, show me the estimators
+      :link: choosing_estimator
       :link-type: doc
+      :shadow: none
 
-      Measuring campaign impact? A business-first path through DiD, no
-      econometrics background required.
+      Find the estimator that fits your design, from 2x2 to staggered rollouts.
 
-   .. grid-item-card:: Tutorials
-      :link: tutorials/index
+   .. grid-item-card:: I'm coming from R
+      :link: r_comparison
       :link-type: doc
+      :shadow: none
 
-      More than 35 hands-on notebooks, from basic 2x2 DiD to survey-weighted and
-      spillover-aware designs.
-
-   .. grid-item-card:: User Guide
-      :link: user_guide
-      :link-type: doc
-
-      References, R and Python comparisons, benchmarks, the 4.0 migration
-      guide, and the methodology registry.
-
-   .. grid-item-card:: API Reference
-      :link: api/index
-      :link-type: doc
-
-      Complete reference for all estimators, results classes, diagnostics,
-      and utilities.
+      See how did, fixest, synthdid and HonestDiD map to diff-diff.
 
 .. toctree::
    :maxdepth: 2
@@ -116,24 +56,69 @@ Explore the Documentation
    User Guide <user_guide>
    API Reference <api/index>
 
-What is Difference-in-Differences?
-----------------------------------
+Run a first estimate
+--------------------
 
-Difference-in-Differences (DiD) is a quasi-experimental research design that estimates
-causal treatment effects by comparing outcome changes over time between treated and
-control groups. It is one of the most widely used methods in applied economics,
-public policy evaluation, and social science research.
+The example simulates a panel with a true effect of 5.0 and estimates it. Each unit is observed
+in 10 periods, so the standard error is clustered by unit.
 
-Why diff-diff?
---------------
+.. container:: dd-example
 
-- **Complete method coverage**: 20+ estimators from basic 2x2 DiD to cutting-edge methods like Efficient DiD (Chen et al. 2025), TROP (Athey et al. 2025), and HAD (de Chaisemartin et al. 2026)
-- **Familiar API**: sklearn-like ``fit()`` interface — if you know scikit-learn, you know diff-diff
-- **Modern staggered methods**: Callaway-Sant'Anna, Sun-Abraham, Imputation DiD, Two-Stage DiD, and Stacked DiD handle heterogeneous treatment timing correctly
-- **Robust inference**: Heteroskedasticity-robust, cluster-robust, wild cluster bootstrap, and multiplier bootstrap
-- **Sensitivity analysis**: Honest DiD (Rambachan & Roth 2023) for robust inference under parallel trends violations
-- **Validated against R**: Benchmarked against ``did``, ``synthdid``, and ``fixest`` — see :doc:`benchmarks`
-- **No heavy dependencies**: Only numpy, pandas, and scipy
+   .. code-block:: python
+
+      from diff_diff import DifferenceInDifferences, generate_did_data
+
+      # Simulate a panel: 100 units, 10 periods, true effect of 5.0
+      data = generate_did_data(
+          n_units=100,
+          n_periods=10,
+          treatment_effect=5.0,
+          treatment_period=5,
+          treatment_fraction=0.5,
+          seed=42,
+      )
+
+      did = DifferenceInDifferences(cluster='unit')
+      results = did.fit(
+          data, outcome='outcome', treatment='treated', post='post'
+      )
+      print(results.summary())
+
+   .. code-block:: text
+
+      Parameter           Estimate    Std. Err.     t-stat      P>|t|
+      ----------------------------------------------------------------------
+      ATT                   5.1216       0.1434     35.716     0.0000   ***
+      ----------------------------------------------------------------------
+
+      95% Confidence Interval: [4.8371, 5.4062]
+
+What is in the library
+----------------------
+
+Designs
+   Staggered rollouts, treatments that switch on and off, continuous doses, designs with no
+   untreated group, synthetic control and regression discontinuity.
+
+Standard errors
+   Robust and cluster-robust standard errors, wild cluster bootstrap and multiplier bootstrap.
+   Each estimator's page lists what it supports.
+
+Checks
+   Parallel trends tests, placebo tests, Bacon decomposition, Honest DiD sensitivity analysis
+   and power analysis.
+
+Validation
+   Core estimators are compared with the R packages ``did``, ``synthdid`` and ``fixest``.
+   See the :doc:`benchmarks <benchmarks>`.
+
+API
+   Call ``fit()`` as in scikit-learn and read a summary table as in statsmodels. Results can
+   also be exported as a dictionary or a data frame.
+
+Dependencies
+   Only numpy, pandas and scipy. Released wheels include an optional Rust backend for the
+   heavier estimators.
 
 Supported Estimators
 --------------------
@@ -232,9 +217,15 @@ section):
    * - :func:`~diff_diff.did_had_pretest_workflow`
      - Bundled QUG / Stute / Yatchew pre-test battery for :class:`~diff_diff.HeterogeneousAdoptionDiD`, dispatched from the panel shape
 
-Indices and tables
+More documentation
 ------------------
 
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
+- :doc:`getting_started`
+- :doc:`practitioners`
+- :doc:`tutorials/index`
+- :doc:`user_guide`
+- :doc:`api/index`
+- :doc:`troubleshooting`
+- `GitHub Discussions <https://github.com/igerber/diff-diff/discussions>`_
+- :ref:`genindex`
+- :ref:`modindex`
