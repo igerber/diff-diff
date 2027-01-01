@@ -781,6 +781,118 @@ def _long_steps(labels: List[Any]) -> List[Tuple[Any, Any]]:
     return gaps
 
 
+def _panel_step(periods: Any) -> Tuple[Any, List[Tuple[Any, Any]]]:
+    """Distance between neighbouring periods of a fit, and the longer steps if it varies.
+
+    A fit with unevenly spaced (or unknown) periods has no common step: event times must
+    then be 1 apart.
+    """
+    labels = sorted({t.item() if isinstance(t, np.generic) else t for t in periods or ()})
+    steps = [after - before for before, after in zip(labels, labels[1:])]
+    if not steps:
+        return 1, []
+    if min(steps) == max(steps):
+        return steps[0], []
+    return 1, [(labels[i], labels[i + 1]) for i, step in enumerate(steps) if step > min(steps)]
+
+
+def _between_periods_hint(periods: Any, event_times: List[Any]) -> str:
+    """What to do when event times of evenly spaced periods do not share one grid, or ''."""
+    step, _ = _panel_step(periods)
+    if len({t % step for t in event_times}) < 2:
+        return ""
+    hint = (
+        f" The periods of this fit are {step} apart, but some cohorts have a first-treatment "
+        "date between two periods, so their event times fall between those of the other "
+        "cohorts. Set such a date to the first period on or after it, then fit again. In a fit "
+        "with anticipation, set the date of every cohort to the first period that its treatment "
+        "can affect (on or after the date minus `anticipation`), and use anticipation=0."
+    )
+    if min(periods) <= 0:
+        hint += (
+            " A first-treatment date of 0 means never treated, so first add a constant to the "
+            "periods and to the dates of the treated units that makes all of them positive."
+        )
+    return hint
+
+
+def _anticipated_changes_clause(periods: Any, event_times: Any, anticipation: Any) -> str:
+    """Warning text on a varying base inside the anticipation window, or ''.
+
+    Before the first-treatment date, a varying base compares each period with the one
+    before it. From the second period of the window on, that one may be affected too.
+    """
+    window = int(anticipation or 0)
+    step, _ = _panel_step(periods)
+    changes = [e for e in sorted(event_times) if e < 0 and e - step >= -window]
+    if not changes:
+        return ""
+    return (
+        f"With anticipation={window}, the estimates at event times {changes} are changes from "
+        "the period before, which may be affected already, so they can miss part of the "
+        "effect, and so can bounds that use them, such as those for the default average. "
+    )
+
+
+def _require_neighbouring_event_times(
+    pre_times: List[Any],
+    post_times: List[Any],
+    ref_period: Any,
+    periods: Any,
+    rows: Any,
+    remedy: str,
+) -> None:
+    """Refuse event times that are not neighbours on the time axis of the fit.
+
+    The restrictions are built by position, so each step between the event times used
+    (with the reference, if there is one) must be one step of the panel. The step comes
+    from ``periods``, the periods of the fit, and not from the event times that are left:
+    if every second one lost its standard error, those would look evenly spaced.
+    ``rows`` holds every event time that the event study lists.
+    """
+    # Without post-periods there is no boundary to check; ``fit`` refuses that case itself.
+    around = [ref_period] if ref_period is not None and post_times else []
+    used = [*pre_times, *around, *post_times]
+    step, long_steps = _panel_step(periods)
+    no_se = [t for t in sorted(rows) if used[0] < t < used[-1] and t not in used] if used else []
+    even = all(after - before == step for before, after in zip(used, used[1:]))
+    if even and not no_se:
+        return
+
+    reference = f", reference {ref_period}" if ref_period is not None else ""
+    message = (
+        "HonestDiD requires a consecutive event-time grid, because the Rambachan-Roth "
+        "restrictions compare neighbouring periods. Event times with a usable standard "
+        f"error: pre-periods {pre_times}{reference}, post-periods {post_times}."
+    )
+    if no_se:
+        message += f" Event times {no_se} have no usable standard error (non-finite or 0)."
+    # If the usable ones are neighbours, those without a standard error lie between periods.
+    between = _between_periods_hint(periods, [*used, *no_se] if even else used)
+    if between:
+        raise ValueError(message + between)
+    if not periods:
+        message += (
+            " This object does not record the periods of its fit, so they are taken to be 1 "
+            "apart. If they are not, build it again with aggregate('event_study')."
+        )
+    elif long_steps:
+        shown = ", ".join(f"{before} to {after}" for before, after in long_steps[:5])
+        message += (
+            f" The periods of the fit are not evenly spaced: {shown}. If periods are missing "
+            "there, keep only periods that are evenly spaced. If none is missing (survey "
+            "waves), number the periods 1, 2, 3, ... in order, in both the time and the "
+            "first-treatment column, and count `anticipation` in waves. Then fit again."
+        )
+    else:
+        on_grid = (t for t in rows if used[0] < t < used[-1] and (t - used[0]) % step == 0)
+        listed = sorted({*used, *on_grid})
+        absent = [f"{a} and {b}" for a, b in zip(listed, listed[1:]) if b - a > step]
+        if absent:
+            message += f" The event study has no event time between {', '.join(absent[:5])}."
+    raise ValueError(f"{message} {remedy}" if no_se or not long_steps else message)
+
+
 def _extract_calendar_container_params(
     surface: Any,
 ) -> Tuple[np.ndarray, np.ndarray, int, int, List[Any], List[Any], Optional[float]]:
@@ -1147,10 +1259,14 @@ def _extract_container_params(
             f"at event times {sorted(set(_ref_e))}. Coefficients "
             "normalized against different bases are not jointly "
             "interpretable under Rambachan-Roth's delta_0 = 0 "
-            "normalization. For CallawaySantAnna and DMLDiD this arises "
-            "from base_period='universal' on a gapped time grid - "
-            "re-estimate on a consecutive (ungapped) time grid so every "
-            "cohort's base falls at the same event time."
+            "normalization."
+            + (
+                _between_periods_hint(surface._time_periods, list(_ref_e))
+                or " For CallawaySantAnna and DMLDiD this arises "
+                "from base_period='universal' on a gapped time grid - "
+                "re-estimate on a consecutive (ungapped) time grid so every "
+                "cohort's base falls at the same event time."
+            )
         )
 
     # Universal-base interpretation warning. Fail-safe: a container with
@@ -1165,6 +1281,9 @@ def _extract_container_params(
             else "With base_period='varying', pre-treatment coefficients "
             "use consecutive comparisons (not a common reference period), "
             "which changes the meaning of the parallel trends restriction. "
+            + _anticipated_changes_clause(
+                surface._time_periods, surface.event_time.tolist(), surface.anticipation
+            )
         )
         # Remedy is producer-conditional: CallawaySantAnna and DMLDiD
         # expose a base_period knob (StackedDiD is single-reference by
@@ -1273,26 +1392,17 @@ def _extract_container_params(
             "identified pre-period coefficient."
         )
 
-    # Consecutive-grid validation, mirroring the fit-time branch: for a
-    # universal base pre[-1]+1 = ref and ref+1 = post[0] (gap of 2); for a
-    # varying base pre ends at -1 and post starts at 0 (gap of 1).
-    if pre_times and post_times:
-        ref_gap = post_times[0] - pre_times[-1]
-        has_gap = ref_gap != (2 if ref_period is not None else 1)
-    else:
-        has_gap = False
-    for block in [pre_times, post_times]:
-        if len(block) >= 2:
-            for i in range(len(block) - 1):
-                if block[i + 1] - block[i] != 1:
-                    has_gap = True
-                    break
-    if has_gap:
-        # Remedy is producer-conditional: balance_e is CS aggregation
-        # machinery; StackedDiD's aggregate() has no balance_e level
-        # (its kappa trimming already balances retained windows), so
-        # recommending it there would point at a non-existent recovery.
-        _gap_remedy = (
+    # Remedy is producer-conditional: balance_e is CS aggregation
+    # machinery; StackedDiD's aggregate() has no balance_e level
+    # (its kappa trimming already balances retained windows), so
+    # recommending it there would point at a non-existent recovery.
+    _require_neighbouring_event_times(
+        pre_times,
+        post_times,
+        ref_period,
+        surface._time_periods,
+        _all_labels,
+        (
             "Ensure all event-study periods have valid estimates, "
             "or use balance_e to restrict to a balanced subset."
             if surface.source in ("CallawaySantAnnaResults", "DMLDiDResults")
@@ -1300,14 +1410,8 @@ def _extract_container_params(
             "(for StackedDiD, an interior horizon with a non-finite SE "
             "indicates a rank-dropped event-time column - inspect the "
             "fit's rank_deficient_action warnings)."
-        )
-        raise ValueError(
-            "HonestDiD requires a consecutive event-time grid "
-            "around the omitted reference period. Retained "
-            f"pre-periods {pre_times} and post-periods "
-            f"{post_times} have gaps. This can happen when "
-            "some event-study horizons have non-finite SEs. " + _gap_remedy
-        )
+        ),
+    )
 
     # beta_hat/sigma are subset in EXPLICIT [sorted pre; sorted post]
     # order: the fit-side Rambachan-Roth split takes the first num_pre
@@ -1544,15 +1648,19 @@ def _extract_event_study_params(
                     "normalized against one common reference period, "
                     "but this CallawaySantAnna base_period='universal' "
                     "fit selected cohort-specific positional bases at "
-                    f"event times {sorted(set(_ref_e))} (gapped time "
-                    "grid). On such grids a cohort's base can overlap "
+                    f"event times {sorted(set(_ref_e))}. A cohort's base "
+                    "can then overlap "
                     "another cohort's estimated horizon, so the "
                     "coefficients are normalized against different "
                     "bases and are not jointly interpretable under "
-                    "Rambachan-Roth's delta_0 = 0 normalization. "
-                    "Re-estimate on a consecutive (ungapped) time grid "
-                    "so every cohort's base falls at the same event "
-                    "time."
+                    "Rambachan-Roth's delta_0 = 0 normalization."
+                    + (
+                        _between_periods_hint(results.time_periods, list(_ref_e))
+                        or " This arises on a gapped time grid. "
+                        "Re-estimate on a consecutive (ungapped) time grid "
+                        "so every cohort's base falls at the same event "
+                        "time."
+                    )
                 )
 
             # Warn if not using universal base period (R's HonestDiD requires it)
@@ -1565,7 +1673,12 @@ def _extract_event_study_params(
                     "With base_period='varying', pre-treatment coefficients use "
                     "consecutive comparisons (not a common reference period), "
                     "which changes the meaning of the parallel trends restriction. "
-                    "Re-run with CallawaySantAnna(base_period='universal') for "
+                    + _anticipated_changes_clause(
+                        results.time_periods,
+                        results.event_study_effects,
+                        getattr(results, "anticipation", 0),
+                    )
+                    + "Re-run with CallawaySantAnna(base_period='universal') for "
                     "methodologically valid HonestDiD bounds.",
                     UserWarning,
                     stacklevel=3,
@@ -1682,41 +1795,15 @@ def _extract_event_study_params(
                     )
                 sigma = np.diag(np.array(ses) ** 2)
 
-            # Validate the full event-time grid is consecutive.
-            # For universal base: exactly one gap for the omitted reference.
-            # For varying base: no gap expected (pre ends at -1, post starts at 0).
-            if pre_times and post_times:
-                if ref_period is not None:
-                    # Universal: pre[-1]+1 = ref, ref+1 = post[0] → gap of 2
-                    ref_gap = post_times[0] - pre_times[-1]
-                    has_gap = ref_gap != 2
-                else:
-                    # Varying: pre ends at -1, post starts at 0 → gap of 1
-                    ref_gap = post_times[0] - pre_times[-1]
-                    has_gap = ref_gap != 1
-            elif pre_times:
-                has_gap = False  # only pre, no ref gap to check
-            elif post_times:
-                has_gap = False  # only post, no ref gap to check
-            else:
-                has_gap = False
-            # Also check within-block consecutiveness
-            for block in [pre_times, post_times]:
-                if len(block) >= 2:
-                    for i in range(len(block) - 1):
-                        if block[i + 1] - block[i] != 1:
-                            has_gap = True
-                            break
-            if has_gap:
-                raise ValueError(
-                    "HonestDiD requires a consecutive event-time grid "
-                    "around the omitted reference period. Retained "
-                    f"pre-periods {pre_times} and post-periods "
-                    f"{post_times} have gaps. This can happen when "
-                    "some event-study horizons have non-finite SEs. "
-                    "Ensure all event-study periods have valid estimates, "
-                    "or use balance_e to restrict to a balanced subset."
-                )
+            _require_neighbouring_event_times(
+                pre_times,
+                post_times,
+                ref_period,
+                results.time_periods,
+                results.event_study_effects,
+                "Ensure all event-study periods have valid estimates, "
+                "or use balance_e to restrict to a balanced subset.",
+            )
 
             # Extract inference df via the shared precedence helper
             # (``survey_metadata.df_survey`` -> replicate 0.0 sentinel
@@ -3129,8 +3216,11 @@ class HonestDiD(BaseEstimator):
           warning; ``summary()`` does not yet flag that fallback.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
-        - smoothness: Max second difference
+
+        - smoothness: Max second difference, in units of the outcome per step
+          between periods (per wave for a survey held every two years, not per year)
         - relative_magnitude: Scaling factor for max pre-period first difference
+
         Default is 1.0 for relative_magnitude, 0.0 for smoothness.
         At ``M = 0`` the smoothness interval excludes zero too often on small
         samples: ``fit`` warns when fewer than 10 treated (or comparison)

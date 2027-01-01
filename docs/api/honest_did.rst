@@ -40,8 +40,9 @@ which the interval excludes zero too often are shown with that rate and without
 planned numbers. With declared treated units the placebo draws are the
 placebo dates, and the size rule uses the effective number of dates; nothing
 is planned when the estimator failed a size check of the diagnosis.
-The sensitivity analysis needs event times one unit apart, so number the periods
-of the panel 1, 2, 3, ... before the diagnosis.
+The periods must be evenly spaced; for estimators other than ``CallawaySantAnna``,
+number them 1, 2, 3, ... before the diagnosis. ``M`` counts per
+period of the panel, as in ``fit``.
 ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See
 :doc:`design` and the ``HonestDiD`` section of the methodology registry.
@@ -97,6 +98,14 @@ design (survey waves, trading days with holidays), number the periods 0, 1, 2, .
 the event-study fit. A gap in names such as ``"Jan"`` or ``"wave 1"`` cannot be seen: use
 ``pd.PeriodIndex(["2024-01", ...], freq="M")``, dates or numbers, or an ordered categorical
 that lists all periods.
+
+For event studies of ``CallawaySantAnna`` and ``DMLDiD`` the periods of the fit may be evenly
+spaced with any step. A survey held in 2002, 2004, 2006, ... gives the same bounds as the same
+data with the waves numbered 1, 2, 3, ... The restrictions count in waves: with
+``method="smoothness"``, ``M`` bounds the change of slope from one wave to the next, not from
+one year to the next. ``fit()`` raises ``ValueError`` when an event time between two others is
+missing or has no standard error, and when the periods are unevenly spaced and the event times
+are not 1 apart.
 
 HonestDiDResults
 ----------------
