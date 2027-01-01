@@ -553,6 +553,25 @@ class TestComputeRobustVcov:
         vcov = compute_robust_vcov(X, np.zeros(4), np.array([0, 0, 1, 1]))
         assert np.all(np.isnan(vcov))
 
+    @pytest.mark.parametrize("weight_type", [None, "pweight", "aweight", "fweight"])
+    def test_saturated_classical_returns_nan(self, weight_type):
+        """A classical variance without residual DOF is NaN, not a ZeroDivisionError."""
+        X = np.column_stack([np.ones(3), [0.0, 1.0, 0.0]])
+        y = np.array([1.0, 2.0, 1.0])
+        weights = None if weight_type is None else np.array([1.0, 1.0, 0.0])
+        if weight_type is None:
+            X, y = X[:2], y[:2]
+        vcov, dof = compute_robust_vcov(
+            X,
+            np.zeros(len(y)),
+            weights=weights,
+            weight_type=weight_type or "pweight",
+            vcov_type="classical",
+            return_dof=True,
+        )
+        assert np.all(np.isnan(vcov))
+        assert np.all(np.isnan(dof))
+
     def test_cluster_count_check_normalizes_series_cluster_ids(self):
         """The early cluster-count validation must normalize `cluster_ids` to an
         array before the zero-weight groupby, so a non-default-index pandas

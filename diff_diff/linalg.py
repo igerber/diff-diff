@@ -3629,6 +3629,13 @@ def _compute_robust_vcov_numpy(
     # Classical (non-robust) OLS SE.
     # ------------------------------------------------------------------
     if vcov_type == "classical":
+        # Without residual degrees of freedom sigma_hat^2 is undefined. Return NaN,
+        # as the HC1 / CR1 branch below does for a saturated design.
+        if n_eff <= k:
+            nan_vcov = np.full((k, k), np.nan)
+            if return_dof:
+                return nan_vcov, np.full(k, np.nan, dtype=np.float64)
+            return nan_vcov
         # sigma_hat^2 = sum(w * u^2) / (n_eff - k) for pweight/aweight; for
         # fweight, divide by (sum_w - k).
         if weights is not None:

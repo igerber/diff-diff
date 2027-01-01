@@ -2234,6 +2234,24 @@ class TestWooldridgeVcovType:
         assert res.cluster_name is None
         assert res.n_clusters is None
 
+    def test_classical_saturated_fit_has_nan_inference(self):
+        """As many parameters as rows: the estimate stands, its inference is NaN."""
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat([1, 2], 3),
+                "time": np.tile([1, 2, 3], 2),
+                "cohort": np.repeat([0, 2], 3),
+                "y": [1.0, 2.0, 2.5, 1.5, 4.0, 5.0],
+            }
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = WooldridgeDiD(method="ols", vcov_type="classical").fit(
+                df, outcome="y", unit="unit", time="time", first_treat="cohort"
+            )
+        assert res.att == pytest.approx(1.75)
+        assert np.isnan([res.se, res.t_stat, res.p_value, *res.conf_int]).all()
+
     def test_hc2_drops_auto_cluster(self):
         df = _make_vcov_panel()
         res = WooldridgeDiD(method="ols", vcov_type="hc2").fit(
