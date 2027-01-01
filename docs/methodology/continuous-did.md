@@ -420,15 +420,16 @@ factor. Each cell's pool is centered and scaled to variance one, counting each r
 frequency weight when present. The bootstrap draws a reflected, standardized peer residual
 plus a normal term for the error in the peers' mean. The mean term has variance equal to the
 sum of squared pool probabilities, or one divided by the number of observations under
-frequency weights. Overall and dose targets average each peer's residuals over the contributing
-cells, by the cells' parts of the load. Each event-study bin uses its own cell. All targets use the same pair
+frequency weights. Overall and dose targets that combine several post-treatment cells of the unit
+keep the original normal draw: their variance term is the bound above, and a skewed draw of that
+size would move the interval away from the estimate. So with rare errors that last over several periods
+their coverage can stay low. Each event-study bin uses its own cell. All targets use the same pair
 of random draws for a given unit and replicate. The combined draw is rescaled to variance one
 because the loads already include each cell's pooled SD. Peers whose
 own error makes up less than 80% of their residual's variance (such as two units alone at a dose) are
-not drawn from, and a pool with fewer than 20 other observations is unusable. An unusable contributing pool keeps
+not drawn from, and a pool with fewer than 20 other observations is unusable. An unusable pool keeps
 the original normal draw. The term assumes homoskedastic errors and the bootstrap assumes
-the peers share the unit's error distribution (under precision weights, of the scaled errors), and
-for targets that combine periods also how its errors move together across them. With few peers and a rare event (such as 5%
+the peers share the unit's error distribution (under precision weights, of the scaled errors). With few peers and a rare event (such as 5%
 with 25 peers), coverage can stay low, as with normal draws. The term treats
 the unit's role as a not-yet-treated control in earlier cells as independent. A dose a rounding
 distance from a populated level is pooled with it (the

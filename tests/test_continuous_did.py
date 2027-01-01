@@ -11912,53 +11912,43 @@ class TestExactFitBootstrapPeerDraws:
 
         residuals = resid[rows] * np.sqrt(w[rows] / factors)
         frequencies = w[rows] if kind == "fweight" else None
-        values, mass, mean_variance, _ = _standardize_error_pool(residuals, frequencies)
+        values, mass, mean_variance = _standardize_error_pool(residuals, frequencies)
         expanded = np.repeat(residuals, frequencies.astype(int)) if kind == "fweight" else residuals
         np.testing.assert_allclose(values, np.sort(-(residuals - expanded.mean()) / expanded.std()))
         assert np.dot(values, mass) == pytest.approx(0, abs=1e-14)
         assert np.dot(values**2, mass) == pytest.approx(1)
         assert mean_variance == pytest.approx(1 / len(expanded))
 
-    def test_average_over_cells_uses_each_peers_own_history(self):
-        from diff_diff.continuous_did import _joint_error_pool, _standardize_error_pool
+    def test_average_over_periods_keeps_the_normal_draws(self, monkeypatch):
+        """Its variance is a bound, which a skewed draw would turn into a shifted interval."""
+        import diff_diff.continuous_did as module
 
+        n = 1501
+        dose = np.r_[np.ones(500), 2.0, np.zeros(1000)]
         rng = np.random.default_rng(0)
-        a, b = rng.exponential(size=(2, 50))
-        units = np.arange(50)
-        shuffled = rng.permutation(50)[:40]
-        first = _standardize_error_pool(a, None, units)
-        second = _standardize_error_pool(b[shuffled], None, shuffled)
-        got = _joint_error_pool([first, second], np.array([3.0, 1.0]))
-
-        def z(x):
-            return (x - x.mean()) / x.std()
-
-        both = 3 * z(a)[shuffled] + z(b[shuffled])
-        np.testing.assert_allclose(got[0], np.sort(-z(both)))
-        assert got[2] == pytest.approx(1 / 40)
-        shares = np.ones(2)
-        assert _joint_error_pool([first], np.ones(1)) is first
-        assert _joint_error_pool([first, None], shares) is None
-        nothing_in_common = _standardize_error_pool(b, None, units + 50)
-        assert _joint_error_pool([first, nothing_in_common], shares) is None
-        cancels = _standardize_error_pool(-a, None, units)
-        assert _joint_error_pool([first, cancels], shares) is None
-        # Also up to a constant, when the second cell has only some of the peers.
-        some = units[:30]
-        cancels = _standardize_error_pool(-a[some], None, some)
-        assert _joint_error_pool([first, cancels], np.array([a.std(), a[some].std()])) is None
-
-    @pytest.mark.parametrize("frequencies", [[1, 19], [3, 17], [7, 13], [1] * 20])
-    def test_twenty_common_observations_are_enough(self, frequencies):
-        from diff_diff.continuous_did import _joint_error_pool, _standardize_error_pool
-
-        frequencies = np.array(frequencies, dtype=float)
-        residuals = np.arange(len(frequencies), dtype=float) ** 2
-        pool = _standardize_error_pool(residuals, frequencies)
-        joint = _joint_error_pool([pool, pool], np.ones(2))
-        assert joint is not None
-        for got, want in zip(joint, pool):
-            np.testing.assert_allclose(got, want, atol=1e-14)
+        rare = (rng.uniform(size=n) < 0.02) - 0.02 + rng.uniform(-0.001, 0.001, n)
+        errors = np.r_[[np.zeros(n)], [rare], [-rare / 2]]
+        data = pd.DataFrame(
+            {
+                "unit": np.tile(np.arange(n), 3),
+                "period": np.repeat([1, 2, 3], n),
+                "first_treat": np.tile(np.where(dose > 0, 2, 0), 3),
+                "dose": np.tile(dose, 3),
+                "outcome": (errors + 2 * dose * np.array([[0], [1], [1]])).ravel(),
+            }
+        )
+        kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=4)
+        fit = _ef_fit(data, **kw)
+        monkeypatch.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
+        normal = _ef_fit(data, **kw)
+        for curve in ("dose_response_att", "dose_response_acrt"):
+            pd.testing.assert_frame_equal(
+                getattr(fit, curve).to_dataframe(),
+                getattr(normal, curve).to_dataframe(),
+                check_exact=True,
+            )
+        att = fit.dose_response_att
+        assert att.conf_int_lower[0] < 4 < att.conf_int_upper[0]
 
     @pytest.mark.parametrize("kind", [None, "pweight", "aweight", "fweight"])
     def test_own_error_share_is_that_of_the_residual_maker(self, kind):
@@ -12037,7 +12027,7 @@ class TestExactFitBootstrapPeerDraws:
             peers = errors[80:110] - errors[80:110].mean()
             np.testing.assert_allclose(seen[0][0], np.sort(-peers / peers.std()))
         else:
-            assert seen[0] is None
+            assert not seen
 
     @pytest.mark.parametrize("bad", [np.zeros(2), np.ones(2), [0.0, np.nan], [0.0, np.inf]])
     def test_unusable_pool_keeps_normal_draw(self, bad):
@@ -12168,17 +12158,15 @@ class TestExactFitBootstrapPeerDraws:
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         kw = dict(treatment_type="discrete", dvals=[1.0], n_bootstrap=499, seed=4)
         varying = _ef_fit(data, base_period="varying", **kw)
-        # Overall averages each peer over both post periods: there the later one, with ten
-        # times the errors, prevails. Each bin uses its own pool on the same z.
-        assert len(seen) == 5
+        # The overall ATT combines both post periods and keeps the normal draws.
+        # Each bin uses its own pool on the same z.
+        assert len(seen) == 4
         for draws, mean_noise, _ in seen:
             np.testing.assert_array_equal(draws, seen[0][0])
             np.testing.assert_array_equal(mean_noise, seen[0][1])
         reflected = np.sort(-(skew - skew.mean()) / skew.std())
         mirrored = -reflected[::-1]
-        for (_, _, values), expected in zip(
-            seen, (reflected, reflected, mirrored, mirrored, reflected)
-        ):
+        for (_, _, values), expected in zip(seen, (reflected, mirrored, mirrored, reflected)):
             np.testing.assert_allclose(values, expected, atol=1e-13)
 
         universal = _ef_fit(data, base_period="universal", **kw)

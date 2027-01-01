@@ -1177,8 +1177,8 @@ def _error_pool(
     return norm, den, df, factors
 
 
-# Reflected standardized residuals (sorted), probabilities, variance of their mean, units.
-_ErrorPool = Tuple[np.ndarray, np.ndarray, float, np.ndarray]
+# Reflected standardized residuals (sorted), probabilities, variance of their mean.
+_ErrorPool = Tuple[np.ndarray, np.ndarray, float]
 # A peer is drawn from only if its own error makes up this share of its residual's variance.
 _MIN_SHAPE_SHARE = 0.8 - 1e-8
 
@@ -1212,7 +1212,6 @@ def _error_pool_quantiles(peer: np.ndarray, mass: np.ndarray, quantiles: np.ndar
 def _standardize_error_pool(
     residuals: np.ndarray,
     frequencies: Optional[np.ndarray],
-    units: Optional[np.ndarray] = None,
 ) -> Optional[_ErrorPool]:
     """A cell's reflected, standardized residuals, probabilities and mean variance."""
     top = float(np.max(np.abs(residuals), initial=0.0))
@@ -1229,42 +1228,7 @@ def _standardize_error_pool(
     order = np.argsort(peer)
     peer, mass = peer[order], mass[order]
     total = float(mass.sum())
-    units = np.arange(len(peer)) if units is None else units
-    return peer, mass / total, 1.0 / total, units[order]
-
-
-def _joint_error_pool(
-    pools: Sequence[Optional[_ErrorPool]], shares: np.ndarray
-) -> Optional[_ErrorPool]:
-    """The pool of an average over cells: each peer's own average over the same cells.
-
-    The errors of one unit in several cells can be related in any way, and the peers'
-    histories show how. ``shares`` are the cells' parts of the unit's load. None unless
-    the cells have enough peers in common.
-    """
-    if not pools or any(pool is None for pool in pools):
-        return None
-    known = [pool for pool in pools if pool is not None]
-    if len(known) == 1:
-        return known[0]
-    common = known[0][3]
-    for pool in known[1:]:
-        common = np.intersect1d(common, pool[3])
-    total = np.zeros(len(common))
-    counts = np.ones(len(common))
-    for (peer, prob, mean_variance, units), share in zip(known, shares / np.sum(shares)):
-        order = np.argsort(units)
-        rows = order[np.searchsorted(units[order], common)]
-        total += share * peer[rows]
-        counts = np.rint(prob[rows] / mean_variance)  # 1, or the frequency weight
-    if counts.sum() < _MIN_ERROR_DF:
-        return None
-    # Each cell was centered over its own peers, not over the common ones.
-    total -= np.average(total, weights=counts)
-    if np.max(np.abs(total)) <= 1e-8:  # rounding: the cells' errors cancel
-        return None
-    # The cells' values are reflected already.
-    return _standardize_error_pool(-total, counts, common)
+    return peer, mass / total, 1.0 / total
 
 
 def _resample_exact_errors(
@@ -1273,7 +1237,7 @@ def _resample_exact_errors(
     """Draw from a pool and account for the error in its mean."""
     if pool is None:
         return draws
-    peer, prob, mean_variance, _ = pool
+    peer, prob, mean_variance = pool
     mapped = _error_pool_quantiles(peer, prob, ndtr(draws))
     return (mapped + np.sqrt(mean_variance) * mean_noise) / np.sqrt(1.0 + mean_variance)
 
@@ -2414,9 +2378,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         The bootstrap draws a reflected, standardized peer residual plus a
         normal term for the error in the peers' mean and rescales to variance one.
         Each cell standardizes its own pool and counts frequency weights as
-        observations. Overall and dose targets average each peer over the
-        contributing cells. Event-study bins use their own cells. The bootstrap keeps the normal
-        draws if a pool is missing or unusable. Peers must share the unit's error
+        observations. Overall and dose targets that combine several post-treatment
+        cells of the unit keep the normal draws, as does any target whose pool is
+        missing or unusable. Event-study bins use their own cells. Peers must share the unit's error
         distribution. With few peers and a rare event (such as 5% with 25 peers),
         coverage can stay low, as with normal draws.
         Several cells average, and
@@ -4227,9 +4191,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             exact_error_assumption = (
                 "Bootstrap intervals use a reflected, standardized peer residual plus a normal "
                 "term for the error in the peers' mean, rescaled to variance one. Frequency "
-                "weights count as observations. Overall and dose targets average each peer over "
-                "the contributing cells. Each event-study bin uses its own cells. An unusable pool keeps "
-                "the normal draw. Peers must share the unit's error distribution. With few peers "
+                "weights count as observations. Overall and dose targets that combine several "
+                "post-treatment cells of that unit, and targets with an unusable pool, keep the "
+                "normal draw. Each event-study bin uses its own cells. Peers must share the unit's error distribution. With few peers "
                 "and a rare event (such as 5% with 25 peers), coverage can stay low, as with "
                 "normal draws"
                 if _bootstrap_ran
@@ -5992,7 +5956,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     me_pool = _standardize_error_pool(
                         peer[shown],
                         None if frequencies is None else frequencies[shown],
-                        pool_units[shown],
                     )
             # No term where the pool is only rounding.
             from_treated = bool(len(pool_units) and treated_mask[pool_units[0]])
@@ -6874,14 +6837,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             else None
         )
         # Append the peer-mean stream after all existing draws and reuse it in each bin.
-        mean_noise = (
-            rng.standard_normal((self.n_bootstrap, len(me_units))) if len(me_units) else None
-        )
+        mean_noise = None
+        if any(i.get("missing_error_pool") is not None for i in gt_bootstrap_info.values()):
+            mean_noise = rng.standard_normal((self.n_bootstrap, len(me_units)))
         z_overall = z_me
         peer_targets = np.zeros(2 + 2 * n_grid, dtype=bool)
         if z_me is not None and mean_noise is not None:
             cells_of: Dict[int, List[Tuple]] = {}
-            shares_of: Dict[int, List[float]] = {}
             for gt, weight in cell_weights.items():
                 if weight <= 0:
                     continue
@@ -6892,27 +6854,22 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 ):
                     if np.any(load != 0):
                         cells_of.setdefault(int(u), []).append(gt)
-                        shares_of.setdefault(int(u), []).append(
-                            weight * float(np.max(np.abs(load)))
-                        )
-            # Units with the same contributing cells share a pool.
-            columns: Dict[Tuple[Tuple, ...], List[int]] = {}
-            shares: Dict[Tuple[Tuple, ...], np.ndarray] = {}
+            # A unit with several cells keeps its normal draw: the plug-in variance is
+            # then a bound, and a skewed draw of that size would move the interval.
+            columns: Dict[Tuple, List[int]] = {}
             for u, cells in cells_of.items():
-                columns.setdefault(tuple(cells), []).append(me_col[u])
-                shares.setdefault(tuple(cells), np.array(shares_of[u]))
+                if len(cells) == 1 and gt_bootstrap_info[cells[0]].get("missing_error_pool"):
+                    columns.setdefault(cells[0], []).append(me_col[u])
             if columns:
                 z_overall = z_me.copy()
-                for key, cols in columns.items():
-                    pool = _joint_error_pool(
-                        [gt_bootstrap_info[gt].get("missing_error_pool") for gt in key],
-                        shares[key],
-                    )
-                    raw = z_me[:, cols]
-                    mapped = _resample_exact_errors(raw, pool, mean_noise[:, cols])
-                    if mapped is not raw:
-                        z_overall[:, cols] = mapped
-                        peer_targets |= np.any(m_term[cols] != 0, axis=0)
+            for gt, cols in columns.items():
+                assert z_overall is not None
+                raw = z_me[:, cols]
+                pool = gt_bootstrap_info[gt]["missing_error_pool"]
+                mapped = _resample_exact_errors(raw, pool, mean_noise[:, cols])
+                if mapped is not raw:
+                    z_overall[:, cols] = mapped
+                    peer_targets |= np.any(m_term[cols] != 0, axis=0)
         # Jackknife standard errors (Note #21): the multipliers give a score its linear
         # variance exactly, so scaling its draws gives them the jackknife's. Where the
         # linear variance is only rounding, one normal column stands in, drawn after
@@ -6980,12 +6937,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     draws_e = rescaled(draws_e[:, np.newaxis], psi_e[:, np.newaxis], sd_e)[:, 0]
                 boot_es[e] = event_study_effects[e]["effect"] + draws_e
                 if z_me is not None and len(units_bin):
-                    assert mean_noise is not None
                     cols = [me_col[int(u)] for u in units_bin]
                     z_bin = z_me[:, cols]
                     for k in np.flatnonzero(m_bin):
                         g = precomp["unit_cohorts"][units_bin[k]]
                         pool = gt_bootstrap_info[es_cells[g, e]].get("missing_error_pool")
+                        if pool is None or mean_noise is None:
+                            continue
                         raw = z_bin[:, k]
                         mapped_bin = _resample_exact_errors(raw, pool, mean_noise[:, cols[k]])
                         if mapped_bin is not raw:
