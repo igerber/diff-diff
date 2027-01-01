@@ -1866,8 +1866,11 @@ class TestDcdhAggregate:
         assert float(agg.conf_int_upper[0]) == dcdh_fitted.conf_int[1]
         assert float(agg.n[0]) == float(dcdh_fitted.n_switcher_cells)
         assert agg.n_kind == "switcher_cells"
-        # Non-survey analytical inference is z-based: no df.
-        assert np.isnan(agg.df[0])
+        from scipy import stats
+
+        # The Satterthwaite df that the stored p-value and interval used.
+        half = stats.t.ppf(0.975, agg.df[0]) * dcdh_fitted.se
+        assert dcdh_fitted.conf_int[1] - dcdh_fitted.att == pytest.approx(half, rel=1e-12)
         assert agg.estimator == "ChaisemartinDHaultfoeuille"
 
     def test_simple_view_lmax1_groups(self, dcdh_panel):
@@ -1899,14 +1902,17 @@ class TestDcdhAggregate:
         assert np.isnan(agg.conf_int_lower[0]) and np.isnan(agg.conf_int_upper[0])
         assert np.isnan(agg.df[0])
 
-    def test_simple_view_bootstrap_percentile_relay(self, dcdh_panel):
+    def test_simple_view_bootstrap_relay(self, dcdh_panel):
+        from scipy import stats
+
         # Bootstrap fits are PERMITTED (pure view): the row relays the
-        # stored percentile-bootstrap inference; df is NaN (no df used).
+        # stored inference, the bootstrap SE with the df of its t interval.
         res = _fit_dcdh(dcdh_panel, est_kw=dict(n_bootstrap=49, seed=3))
         agg = res.aggregate("simple")
         assert float(agg.att[0]) == res.att
         assert float(agg.se[0]) == res.se
-        assert np.isnan(agg.df[0])
+        half = stats.t.ppf(0.975, agg.df[0]) * res.se
+        assert res.conf_int[1] - res.att == pytest.approx(half, rel=1e-12)
 
     def test_event_study_container_threads_survey_df(self):
         # CQ1 (local review R3): the dCDH builder threads the scalar

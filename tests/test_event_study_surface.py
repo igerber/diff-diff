@@ -1879,14 +1879,19 @@ def _dcdh_kwargs():
     return dict(outcome="outcome", unit="unit", time="time", treatment="treat", L_max=2)
 
 
-def test_dcdh_analytic_df_all_nan():
+def test_dcdh_df_of_each_row_without_survey():
     from diff_diff.chaisemartin_dhaultfoeuille import ChaisemartinDHaultfoeuille
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = ChaisemartinDHaultfoeuille().fit(_dcdh_df_panel(), **_dcdh_kwargs())
-    assert res.event_study_df is None  # z-inference, no df
-    assert np.isnan(build_event_study_surface(res).df).all()
+    # Every row carries the Satterthwaite df of its own effect.
+    dfs = res.event_study_df
+    assert set(dfs) == {*res.event_study_effects, *res.placebo_event_study}
+    surface = build_event_study_surface(res)
+    got = {int(t): d for t, d in zip(surface.event_time, surface.df) if np.isfinite(d)}
+    assert got == {h: d for h, d in dfs.items() if np.isfinite(d)}
+    assert len(got) == 4 and all(0 < d < 60 for d in got.values())
 
 
 def test_dcdh_survey_df_on_surface_covers_placebos():

@@ -969,7 +969,8 @@ cohorts at *t* = 3 and *t* = 4; 200-observation DDD cross-section (4 strata,
      - 1.5%
    * - S3
      - ``SunAbraham``
-     - ``svyglm()`` with cohort x period interactions; IW-aggregated ATT
+     - ``svyglm()`` with cohort x period interactions; IW-aggregated ATT with the cohort
+       shares held fixed (``cohort_shares="fixed"``)
      - < 1e-11
      - 0.00%
      - 1.5%

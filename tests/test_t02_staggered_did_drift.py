@@ -240,7 +240,9 @@ class TestComparisons:
     def test_cs_and_sun_abraham_coincide(self, df, cs, true_att):
         sa = SunAbraham(control_group="never_treated").fit(df, **FIT)
         np.testing.assert_allclose(sa.att, cs.att, rtol=1e-10)
-        assert sa.se != pytest.approx(cs.se, rel=0.05)  # different variance estimators
+        # The same variance but for small-sample factors
+        assert sa.se != cs.se
+        assert sa.se == pytest.approx(cs.se, rel=0.02)
         bjs = ImputationDiD().fit(df, **FIT)
         assert bjs.att == pytest.approx(3.6174, abs=5e-4)
         assert not np.isclose(bjs.att, cs.att, atol=0.01)

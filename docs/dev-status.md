@@ -144,7 +144,8 @@ moment under PT-All; covariate-path score centring). The stored power figures
 for that candidate predate them. Nothing fails, and that candidate was never
 selected in the stored runs. Scenario S5 (500 replicates) was regenerated in
 2026-12 for the size check's floor of 1.5 x alpha (`meta.reruns` records its
-commit); S1-S4 still predate the EfficientDiD corrections. Regenerate them the
+commit); S1-S4 still predate the EfficientDiD corrections, and S2 also predates the variance of the
+cohort shares in `SunAbraham` (2026-12-31), which was selected in 7 of its 400 comparisons. Regenerate them the
 next time the script is run for another reason.
 
 ## Test Coverage

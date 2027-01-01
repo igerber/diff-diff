@@ -380,11 +380,11 @@ and covariate-adjusted specifications.)
 - [x] Interaction-weighted event study effects (δ̂_e = Σ_g ŵ_{g,e} × δ̂_{g,e})
 - [x] IW weights match event-time sample shares (n_{g,e} / Σ_g n_{g,e})
 - [x] Overall ATT as weighted average of post-treatment effects
-- [x] Delta method SE for aggregated effects (Var = w' Σ w)
+- [x] SE of the averages: delta method (w' Σ w) with the sampling variance of the estimated cohort shares (Proposition 6); combined influences where clusters or PSUs hold whole units
 - [x] Cluster-robust SEs at unit level
 - [x] Reference period normalized to zero (e=-1 excluded from design matrix)
 - [x] R comparison: ATT matches `fixest::sunab()` within machine precision (<1e-11)
-- [x] R comparison: SE matches within 0.3% (small scale) / 0.1% (1k scale)
+- [x] R comparison: SE matches within 0.3% (small scale) / 0.1% (1k scale), with `cohort_shares="fixed"`
 - [x] R comparison: Event study effects correlation = 1.000000
 - [x] R comparison: Event study max diff < 1e-11
 - [x] Bootstrap inference (pairs bootstrap)
@@ -397,7 +397,7 @@ and covariate-adjusted specifications.)
 
 **R Comparison Results:**
 - Overall ATT matches within machine precision (diff < 1e-11 at both scales)
-- Cluster-robust SE matches within 0.3% (well within 1% threshold)
+- Cluster-robust SE matches within 0.3% (well within 1% threshold), with `cohort_shares="fixed"`
 - Event study effects match perfectly (correlation 1.0, max diff < 1e-11)
 - Validated at small (200 units) and 1k (1000 units) scales
 
@@ -441,6 +441,12 @@ and covariate-adjusted specifications.)
    Fixed by normalizing `np.inf` to `0` immediately after computing `_never_treated`.
    Same fix applied to `staggered.py` (`CallawaySantAnna`).
 
+8. **Variance of the estimated cohort shares (2026-12-31)** (`_sun_abraham_shares.py`):
+   The analytical and survey standard errors of the averages treated the cohort shares as known,
+   the second term of Proposition 6 only. With effects 1 and 3 the 95% interval of the overall ATT
+   covered in 73% of 300 simulated panels; it is 96% with the first term, as for
+   `CallawaySantAnna`. `cohort_shares="fixed"` gives the earlier numbers.
+
 **Outstanding Concerns:**
 - **Inference distribution**: Cohort-level p-values use t-distribution (via
   `LinearRegression.get_inference()`), while aggregated event study and overall ATT
@@ -454,6 +460,8 @@ and covariate-adjusted specifications.)
    when no post-treatment effects exist. R would error.
 2. **Normal distribution for aggregated inference**: Aggregated p-values use normal
    distribution (asymptotically equivalent). R uses t-distribution.
+3. **Cohort shares**: the default standard errors include the sampling variance of the shares;
+   `sunab` takes the shares as known (`cohort_shares="fixed"`).
 
 ---
 
@@ -849,7 +857,7 @@ and covariate-adjusted specifications.)
 1. **Equal-cell weighting (deviation from BOTH paper Equation 3 AND R `DIDmultiplegtDYN`).** Library: each `(g,t)` cell contributes once regardless of within-cell observation count. AER 2020 Equation 3 defines `N_{d,d',t} = sum_g N_{g,t}` (observation-sum weighting); R weights by cell size. Agreement is exact on one-observation-per-cell inputs (the parity test generator). Phase 2 estimands (`DID_l`, `DID^{pl}_l`, `DID^n_l`, delta cost-benefit) inherit the same contract. Locked by `tests/test_chaisemartin_dhaultfoeuille.py::test_cell_count_weighting_unbalanced_input` (in `TestDropLargerLower`).
 2. **Period-based vs cohort-based stable controls (deviation from R `DIDmultiplegtDYN`).** Python: `stable_0(t)` is any cell with `D_{g,t-1} = D_{g,t} = 0` regardless of baseline `D_{g,1}` (matches AER 2020 Theorem 3 transition-state notation `N_{0,0,t}` and `N_{1,1,t}` literally). R: cohort-based control sets additionally require `D_{g,1}` to match the side. Agreement exact on single-switch panels with one direction where every switch has controls (`DID_M` counts switches without controls as zero, `DID_1` leaves them out); ~1% point-estimate divergence where joiners' post-switch cells could serve as leavers' controls (or vice versa), and much larger differences with repeated switches. After the Round 2 full-IF fix, SE parity gap on pure-direction scenarios narrowed from ~18% to ~3%.
 3. **Balanced-baseline panel required + terminal missingness retained (deviation from R `DIDmultiplegtDYN`)** — one composite deviation with four enforcement paths: (a) groups missing the first global period raise `ValueError`; (b) groups with interior period gaps are dropped with `UserWarning`; (c) groups with terminal missingness (observed at baseline but missing one or more later periods) are **retained** and contribute from their observed periods only; (d) cell-period allocator paths (Binder TSL with within-group-varying PSU, Rao-Wu replicate ATT, cell-level wild PSU bootstrap) emit a targeted `ValueError` when cohort recentering would leak nonzero centered IF mass onto cells with no positive-weight observations. R accepts unbalanced panels with documented missing-treatment-before-first-switch handling. The four paths share a single underlying contract — "the panel must be balanced at baseline; terminal missingness is the only allowed unbalance; downstream variance machinery refuses to silently leak IF mass past the cell-period boundary".
-4. **SE centering and small-sample factor (~4% smaller analytical SE).** Python implements the dynamic paper's Section 3.7.3 plug-in formula verbatim: `SE = sigma-hat / sqrt(N_l)` where `N_l` is the number of eligible switcher groups at horizon `l`. R centers comparison groups on all not-yet-switched groups with the same baseline at that date rather than on their own cohort, and multiplies by `sqrt(n/(n-1))`; its division by `G` cancels. The paper's variance bounds the asymptotic variance from above (Jensen's inequality under Assumption 8), so each eligible horizon's interval is asymptotically conservative under Theorem 1; there is no finite-sample coverage guarantee. Gap is deterministic on identical data: ~3.5-5.1% across horizons on the short pure-direction binary scenarios and up to ~13% on the mixed-direction and long ones (the cost-benefit `delta` SE is about 4% below R's `Av_tot_eff` on the short pure-direction scenarios and about 9% below on the mixed-direction and long ones); with non-binary doses (R's cohorts also split on the dose at the switch) or cohorts only partly observed at a horizon (R centres over the observed switchers only), Python's SE can be above R's (tracked in `TODO.md`).
+4. **SE centering.** Python centers each score on its own cohort, as in the dynamic paper's Section 3.7.3; R centers comparison groups on all not-yet-switched groups with the same baseline at that date. Both multiply by `sqrt(n/(n-1))`, a finite-sample factor that the paper's formula does not have. The paper's variance bounds the asymptotic variance from above (Jensen's inequality under Assumption 8), so each eligible horizon's interval is asymptotically conservative under Theorem 1; there is no finite-sample coverage guarantee. The gap is deterministic on identical data: at most 1% in the binary parity scenarios, except at late horizons with few comparison groups (2-6%) and for `delta` there (2%). With non-binary doses (R's cohorts also split on the dose at the switch) or cohorts only partly observed at a horizon (R centers over the observed switchers only), it is larger and Python's SE can be above R's (tracked in `TODO.md`). REGISTRY's SE centering Note has the figures.
 5. **Singleton-cohort degeneracy → NaN with warning (deviation from R `DIDmultiplegtDYN`).** When every variance-eligible group forms its own `(D_{g,1}, F_g, S_g)` cohort, cohort recentering collapses the centered IF vector to all zeros and the estimator returns `overall_se = NaN` with `UserWarning`. R returns a non-zero SE on degenerate small-panel cases via small-sample sandwich machinery that Python does not implement. Both responses are valid for a degenerate case; Python's `NaN` + warning is the safer default. Bootstrap inherits the same degeneracy.
 6. **`<50%` switcher warning at far horizons (library extension).** When fewer than 50% of the `l=1` switchers contribute at a far horizon `l`, `fit()` emits a `UserWarning`. The dynamic paper (NBER WP 29873) recommends not reporting such horizons (Favara-Imbs application, footnote 14). Library convention is to warn but compute; not present in R.
 7. **DID^X covariate first-stage equal-cell weights (deviation from R `DIDmultiplegtDYN`).** Phase 3 covariate adjustment (`controls=[...]`) residualizes outcomes via per-baseline first-stage OLS on first-differenced covariates with time FEs. Python uses equal cell weights consistent with the Phase 1 cell-count convention (Deviation #1); R weights by `N_{gt}`. On one-observation-per-cell panels results are identical. When baseline-specific first stages fail (`n_obs = 0` or `n_obs < n_params`), both Python and R drop the affected strata. For covariates whose coefficient is not identified, see the DID^X Note in REGISTRY.md.
@@ -1328,7 +1336,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Wald noncentral-χ² form retained as paper-supported alternative (Propositions 1+3+4 all apply — convex ellipsoid acceptance region)
 - [x] Both forms produce form-consistent MDV via doubling + brentq bisection with 1000-cap non-convergence fallback
 - [x] Non-bootstrap CS adapter consumes full `event_study_vcov` sub-block (not diag)
-- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (W-matrix construction `event_study_vcov = W @ vcov_cohort @ W.T` added to `SunAbrahamResults`)
+- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (`event_study_vcov` on `SunAbrahamResults`: the covariance of the averages, with the sampling variance of the estimated cohort shares)
 - [x] Bootstrap CS/SA and replicate-weight survey paths fall through to `diag(ses^2)` (analytical VCV cleared to prevent mixing with bootstrap/replicate SE overrides)
 - [x] `_get_violation_weights('linear')` honors actual pre-period relative-time labels via `fit()` threading → reported MDV is in Roth's γ units on irregular and anticipation-shifted grids. On the TWFE event-study calendar container route (the removed `MultiPeriodDiDResults`'s successor), supported label types are numeric (`int` / `float` / `np.int64`) and `pandas.Period` / `pandas.Timestamp` / `np.datetime64`; **genuinely non-numeric labels** (string period IDs, unranked categoricals) emit an explicit `UserWarning` and fall through to the legacy count-based normalized direction (MDV is NOT in γ units in that case — re-fit with numeric labels)
 - [x] `PreTrendsPowerResults` persists fitted `violation_weights` + `pretest_form` + `nis_box_probability`; `power_at(M)` works for all four violation types on fresh fits
