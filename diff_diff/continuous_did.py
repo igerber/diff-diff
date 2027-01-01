@@ -403,6 +403,12 @@ class _DesignRoot:
         size = lay["root"] * np.where(n_h > 1, (n_h - 1) / n_h, 1.0)
         return np.where(size[:, np.newaxis] > 0, -size[:, np.newaxis] * C, 0.0)
 
+    def counting_rows(self) -> np.ndarray:
+        """Which rows of ``changed_totals`` enter the variance: not those of fixed PSUs."""
+        if self._resolved.uses_replicate_variance:
+            return np.ones(int(self._contributing().sum()), dtype=bool)
+        return self._taylor()["root"] > 0
+
     def sampling_units(self) -> np.ndarray:
         """A code per unit, equal for units that are always sampled together.
 
@@ -515,10 +521,13 @@ def _jackknife_means(
 
     Returns ``overall`` and ``event_study`` (by relative period), NaN where a
     contributing replicate leaves out a side of a cell; ``lost``, those cells with the
-    number of such replicates for the treated and the control side; and
+    number of such replicates for the treated and the control side;
     ``control_excess``, per cohort of the overall ATT the change of its average control
-    mean in each sample beyond the linear one. ``None`` (which tests and benchmarks
-    patch in) leaves the linear standard errors in place.
+    mean in each sample beyond the linear one; ``mass`` and ``changed_mass``, each
+    cohort's weight in the full sample and in each of the others; and ``kept``, the total
+    weight of each replicate relative to the full one (None without replicates).
+    ``None`` in place of it all (which tests and benchmarks patch in) leaves the linear
+    standard errors in place.
     """
     root = design["root"]
     n = len(unit_cohorts)
@@ -611,6 +620,9 @@ def _jackknife_means(
         "event_study": {e: standard_error(cells) for e, cells in bins.items()},
         "lost": lost,
         "control_excess": excess,
+        "mass": mass,
+        "changed_mass": changed_mass,
+        "kept": kept,
     }
 
 
@@ -2401,7 +2413,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         of the survey-weighted per-unit influence function (Taylor linearization
         or replicate weights), plus, unless the design has weights only, the part
         its residuals miss (REGISTRY Note #20), with a jackknife for the control
-        mean (Note #21).
+        mean, the cohort shares and overall ACRT's average over doses (Note #21).
         Multi-cohort fits must share the same dose support across cohorts (else
         ``NotImplementedError``); an off-support ``dvals`` value raises
         ``ValueError``. On the default spline path cohorts may differ in dose
@@ -2622,7 +2634,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             the weight of a side, or a replicate gives a side no weight. The
             overall ATT and the event-study bins that use the cell get NaN
             inference (and, for the control side, ATT(d) and the ACRT that uses
-            the control mean); estimates are kept. See REGISTRY ContinuousDiD
+            the control mean; for the treated side, overall ACRT, unless the
+            slope is the same at every dose); estimates are kept. See REGISTRY ContinuousDiD
             Note #21.
         UserWarning
             On the spline path, when a contributing cohort's doses cover so
@@ -4050,6 +4063,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 if gt_bootstrap_info.get(gt, {}).get("treated_mean_unidentified", False)
                 and _reported(gt)
             ]
+            jack = precomp.get("jackknife") or {}
+            # Averages over doses or cohorts that are gone as well (Note #21).
+            also = ""
+            if jack.get("mix_lost"):
+                also += ", for the overall ACRT, which averages the slope over their doses"
+            if jack.get("shares_lost"):
+                also += (
+                    ", for the ATT(d), ACRT(d) and overall ACRT that average cohorts of "
+                    "different effects, since no cohort is left"
+                )
             if m_cells:
                 t_parts.append(
                     f"in (g, t) cell(s) {m_cells} one sampling unit (a single treated unit, "
@@ -4057,8 +4080,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "so that nothing is left "
                     "without it; inference is NaN for the overall ATT when a "
                     "post-treatment cell is affected (and for ATT(d) and ACRT(d) where "
-                    "they are multiples of it), and for the event-study bins containing "
-                    "these cells"
+                    "they are multiples of it)"
+                    f"{also}, and for the event-study bins containing these cells"
                 )
             if t_parts:
                 warnings.warn(
@@ -4070,9 +4093,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
 
             lost = {}
-            for gt, (no_t, no_c) in sorted(
-                (precomp.get("jackknife") or {}).get("lost", {}).items()
-            ):
+            for gt, (no_t, no_c) in sorted(jack.get("lost", {}).items()):
                 if gt_bootstrap_info[gt]["treated_mean_unidentified"]:
                     no_t = 0  # said above
                 if (no_t or no_c) and _reported(gt):
@@ -4091,7 +4112,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     f"{type(self).__name__}: some replicate weights leave out a whole side of "
                     f"a (g, t) cell ({where}). Such a replicate has no estimate for the cell, "
                     "so inference is NaN for the overall ATT when a post-treatment cell is "
-                    "affected, for the event-study bins containing these cells, and, where "
+                    f"affected{also}, for the event-study bins containing these cells, and, where "
                     "the controls are left out, for ATT(d) and the ACRT that uses the control "
                     "mean. Point estimates are kept (REGISTRY ContinuousDiD Note #21).",
                     UserWarning,
@@ -6363,6 +6384,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     ) -> None:
         """Store the jackknife of the means and what the dose targets take from it.
 
+        ``value`` holds overall ACRT, ``ATT(d)`` and ``ACRT(d)`` by contributing cohort,
+        ``mix`` what overall ACRT needs to average a cohort's slopes again in each sample
+        (None where its units share one slope row). ``mix_lost``: some cohort with a dose
+        mix has nothing left in some sample. ``shares_lost``: no contributing cohort has.
+
         ``loading`` holds ``_control_loading`` by cohort. With one dose level per cohort
         and the same loading ``c`` everywhere, a dose target that uses the control mean
         is ``c`` times the overall ATT: ``multiple`` holds ``c`` (NaN for other targets)
@@ -6388,6 +6414,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if gt[0] not in loading:
                 loading[gt[0]] = self._control_loading(gt_bootstrap_info[gt])
         jack["loading"], jack["multiple"] = loading, None
+        self._attach_dose_averages(precomp, gt_results, gt_bootstrap_info, cells)
         infos = [gt_bootstrap_info[gt] for gt in cells]
         one_level = bool(infos) and all(
             info["design_fit"]["op"]["basis"].shape[1] == 1 for info in infos
@@ -6416,15 +6443,63 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 for g, m in precomp["design_missing"].items()
             }
 
+    @staticmethod
+    def _attach_dose_averages(
+        precomp: Dict[str, Any],
+        gt_results: Dict[Tuple, Dict],
+        gt_bootstrap_info: Dict[Tuple, Dict],
+        cells: List[Tuple],
+    ) -> None:
+        """The cohort values and dose mixes of ``_attach_jackknife``."""
+        jack, root = precomp["jackknife"], precomp["control_design"]["root"]
+        own: Dict[Any, List[Tuple]] = {}
+        for gt in cells:
+            own.setdefault(gt[0], []).append(gt)
+        jack["value"], jack["mix"], jack["mix_lost"] = {}, {}, False
+        for g, of_g in own.items():
+            each = [
+                np.concatenate([[r["acrt_glob"]], r["att_d"], r["acrt_d"]])
+                for r in (gt_results[gt] for gt in of_g)
+            ]
+            jack["value"][g] = each[0] + np.mean([v - each[0] for v in each], axis=0)
+            # A cohort's cells share its units, doses and weights.
+            info = gt_bootstrap_info[of_g[0]]
+            slopes, w = info["dPsi_treated"], info["w_treated_arr"]
+            rows = slopes[w > 0]
+            jack["mix"][g] = None
+            if np.all(np.ptp(rows, axis=0) <= 1e-12 * np.max(np.abs(rows))):
+                continue
+            beta = np.mean([gt_bootstrap_info[gt]["beta_pred"] for gt in of_g], axis=0)
+            X = np.zeros((precomp["n_units"], 2))
+            X[info["treated_indices"], 0] = w * (slopes @ beta - jack["value"][g][0])
+            X[info["treated_indices"], 1] = w
+            moved, weight = root.changed_totals(X).T
+            jack["mix"][g] = {"moved": moved, "weight": weight, "full_weight": info["w_treated"]}
+            if any(
+                gt_bootstrap_info[gt]["treated_mean_unidentified"]
+                or jack["lost"].get(gt, (0, 0))[0]
+                for gt in of_g
+            ):
+                jack["mix_lost"] = True
+        jack["shares_lost"] = False
+        if len(own) > 1:
+            full = sum(jack["mass"][g] for g in own)
+            left = np.sum([jack["changed_mass"][g] for g in own], axis=0)
+            kept = 1.0 if jack["kept"] is None else jack["kept"]
+            none_left = left <= _SIDE_LOST * kept * full
+            jack["shares_lost"] = bool(np.any(none_left & root.counting_rows()))
+
     def _jackknife_targets(
         self, precomp: Dict[str, Any], cell_weights: Dict[Tuple, float], psi: np.ndarray
     ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
         """Standard errors that replace those of the linear scores ``psi``, per column.
 
-        NaN in the first array keeps the linear one. The dose targets that use the
-        control mean keep their score, in which the linear change of that mean gives way
-        to the exact one; Note #20's part is added by the caller. The second array marks
-        the targets that have no standard error.
+        NaN in the first array keeps the linear one. The other dose targets keep their
+        score, in which the linear change of a weighted mean gives way to the exact one:
+        of the control mean, where the target uses it; of the cohort shares, with several
+        cohorts; and of the treated dose mix, for overall ACRT. The coefficients stay as
+        estimated. Note #20's part is added by the caller. The second array marks the
+        targets that have no standard error.
         """
         jack = precomp.get("jackknife")
         if jack is None:
@@ -6432,25 +6507,63 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         n_cols = psi.shape[1]
         out, gone = np.full(n_cols, np.nan), np.zeros(n_cols, dtype=bool)
         out[0], gone[0] = jack["overall"], np.isnan(jack["overall"])
-        used = np.any([k != 0 for k in jack["loading"].values()], axis=0)
-        cols = 1 + np.flatnonzero(used)
+        if not jack["loading"]:
+            return out, gone
+        root = precomp["control_design"]["root"]
+        total = sum(cell_weights.values())
+        cohorts = list(jack["value"])
+        share = {g: sum(w for gt, w in cell_weights.items() if gt[0] == g) / total for g in cohorts}
+        # Relative to one cohort, so that equal cohorts give exactly 0.
+        level = np.array([jack["value"][g] - jack["value"][cohorts[0]] for g in cohorts])
+        controls = np.any([k != 0 for k in jack["loading"].values()], axis=0)
+        shares = np.any(level != 0, axis=0)
+        mix = np.zeros(n_cols - 1, dtype=bool)
+        mix[0] = any(m is not None for m in jack["mix"].values())
+        multiple = np.zeros(n_cols - 1, dtype=bool)
         if jack["multiple"] is not None:
-            of_att = ~np.isnan(jack["multiple"])
-            out[1:][of_att] = np.abs(jack["multiple"][of_att]) * jack["overall"]
-            cols = 1 + np.flatnonzero(used & ~of_att)
-            gone[1:][of_att] = gone[0]
-        if len(cols):
-            root = precomp["control_design"]["root"]
-            total = sum(cell_weights.values())
-            contrast = root.changed_totals(psi[:, cols]) - np.sum(psi[:, cols], axis=0)
+            multiple = ~np.isnan(jack["multiple"])
+            out[1:][multiple] = np.abs(jack["multiple"][multiple]) * jack["overall"]
+            gone[1:][multiple] = gone[0]
+        at = np.flatnonzero((controls | shares | mix) & ~multiple)
+        if not len(at):
+            return out, gone
+        cols = 1 + at
+        contrast = root.changed_totals(psi[:, cols]) - np.sum(psi[:, cols], axis=0)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             for g, extra in jack["control_excess"].items():
-                share = sum(w for gt, w in cell_weights.items() if gt[0] == g) / total
-                with np.errstate(invalid="ignore", over="ignore"):
-                    contrast -= share * np.outer(extra, jack["loading"][g][cols - 1])
+                # Not where the loading is 0: without controls ``extra`` is NaN.
+                load = jack["loading"][g][at]
+                on = np.flatnonzero(load)
+                contrast[:, on] -= share[g] * np.outer(extra, load[on])
+            changed = np.column_stack([jack["changed_mass"][g] for g in cohorts])
+            changed_share = changed / np.sum(changed, axis=1, keepdims=True)
+            if shares.any():
+                mass = np.array([jack["mass"][g] for g in cohorts])
+                full = mass / np.sum(mass)
+                on = np.flatnonzero(shares[at])
+                dev = level[:, at[on]]
+                mean = full @ dev
+                linear = (changed - mass) @ (dev - mean) / np.sum(mass)
+                contrast[:, on] += changed_share @ dev - mean - linear
+            if mix[0] and not multiple[0]:
+                for k, g in enumerate(cohorts):
+                    m = jack["mix"][g]
+                    if m is None:
+                        continue
+                    now = changed_share[:, k] if len(cohorts) > 1 else 1.0
+                    # A cohort that is gone has no mix and no share.
+                    exact = np.where(m["weight"] == 0, 0.0, now * m["moved"] / m["weight"])
+                    contrast[:, 0] += exact - share[g] * m["moved"] / m["full_weight"]
             out[cols] = _column_norms(root.contrast_rows(contrast))
-            weight = {gt for gt, w in cell_weights.items() if w > 0}
-            if any(n_c for gt, (_, n_c) in jack["lost"].items() if gt in weight):
-                gone[cols] = True
+        weight = {gt for gt, w in cell_weights.items() if w > 0}
+        if any(n_c for gt, (_, n_c) in jack["lost"].items() if gt in weight):
+            gone[cols[controls[at]]] = True
+        if jack["shares_lost"]:
+            gone[cols[shares[at]]] = True
+        if jack["mix_lost"]:
+            gone[1] = True
+        # Never the linear one in place of a value that is out of range.
+        gone[cols] |= ~np.isfinite(out[cols])
         return out, gone
 
     def _aggregate_influence(
@@ -6904,6 +7017,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             return out
 
         replaced = self._jackknife_targets(precomp, cell_weights, psi)
+        if replaced is not None:
+            gone = replaced[1]
+            withhold["att"] = withhold["att"] or bool(gone[0])
+            withhold["acrt_glob"] = withhold["acrt_glob"] or bool(gone[1])
+            withhold["att_d"] = withhold["att_d"] | gone[2 : 2 + n_grid]
+            withhold["acrt_d"] = withhold["acrt_d"] | gone[2 + n_grid :]
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             draws = all_weights @ psi
             if replaced is not None:
