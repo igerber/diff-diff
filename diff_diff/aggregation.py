@@ -16,7 +16,7 @@ Three pieces live here:
 """
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Mapping, Optional, Set, Tuple
+from typing import Any, ClassVar, Dict, Iterable, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -651,7 +651,11 @@ PLAIN_MULTIPLIER_SCHEME = "plain"
 
 
 def balanced_cohorts(
-    effects: Mapping[Tuple[Any, Any], float], balance_e: int, *, truncate: bool = False
+    effects: Mapping[Tuple[Any, Any], float],
+    balance_e: int,
+    *,
+    truncate: bool = False,
+    surveyed: Iterable[Any] = (),
 ) -> Set[Any]:
     """Cohorts that an event study balanced at ``balance_e`` keeps.
 
@@ -662,8 +666,10 @@ def balanced_cohorts(
     effect: Callaway and Sant'Anna (2021, Eq. 3.5) ask only that ``g + e' <= T``.
 
     ``truncate`` compares ``int(t - g)``, as ``EfficientDiD`` groups its horizons.
+    ``surveyed`` names periods that were surveyed even if ``effects`` has no cell in
+    them: a delete-one sample can lose all rows of a period.
     """
-    periods = {t for _, t in effects}
+    periods = {t for _, t in effects}.union(surveyed)
     estimated = {gt for gt, effect in effects.items() if np.isfinite(effect)}
     last = max((t for _, t in estimated), default=None)
 

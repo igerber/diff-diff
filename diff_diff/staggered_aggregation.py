@@ -1043,7 +1043,9 @@ class CallawaySantAnnaAggregationMixin:
         # Balance the panel if requested
         if balance_e is not None:
             groups_at_e = balanced_cohorts(
-                {gt: data["effect"] for gt, data in group_time_effects.items()}, balance_e
+                {gt: data["effect"] for gt, data in group_time_effects.items()},
+                balance_e,
+                surveyed=time_periods,
             )
 
             # Filter effects to only include balanced groups

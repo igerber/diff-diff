@@ -116,6 +116,26 @@ def test_a_cohort_without_a_year_that_others_have_drops_out():
     assert balanced.loc[0, "att"] == pytest.approx(result.group_time_effects[(6, 6)]["effect"])
 
 
+def test_jackknife_sample_that_loses_the_anchor_year():
+    # Only state 11 (never treated) has wave 4, so cohort 3 has no estimate there and
+    # is left out. The sample without state 11 has no wave 4 and must leave it out too.
+    data = _panel()
+    data["cohort"] = data["cohort"].replace(4, 3)
+    data = data[(data["time"] != 4) | (data["state"] == 11)]
+    options = {"cluster": "state", "vcov_type": "jackknife", "base_period": "universal"}
+    result = _fit(CallawaySantAnna, data, **options)
+    balanced, _ = _event_study(result, balance_e=1)
+    only_six = _fit(CallawaySantAnna, data[data["cohort"] != 3], **options)
+    only_six, _ = _event_study(only_six)
+    for horizon in (0, 1):
+        assert balanced.loc[horizon, "att"] == pytest.approx(only_six.loc[horizon, "att"])
+    # One sample fewer per state of cohort 3, which does not move cohort 6.
+    states = data["state"].nunique()
+    other = data.loc[data["cohort"] != 3, "state"].nunique()
+    ratio = np.sqrt((states - 1) / states * other / (other - 1))
+    assert balanced.loc[0, "se"] == pytest.approx(only_six.loc[0, "se"] * ratio)
+
+
 NAN = float("nan")
 
 
@@ -136,6 +156,11 @@ NAN = float("nan")
 )
 def test_the_rule(effects, balance_e, kept):
     assert balanced_cohorts(effects, balance_e) == kept
+
+
+def test_a_surveyed_period_without_any_cell():
+    effects = {(4, 4): 1.0, (4, 6): 1.0, (6, 6): 1.0, (6, 7): 1.0}
+    assert balanced_cohorts(effects, 1, surveyed=[4, 5, 6, 7]) == {6}
 
 
 def test_fractional_periods_share_an_integer_horizon():
