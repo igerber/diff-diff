@@ -22,8 +22,8 @@ Contents:
   is what keeps ``aggregate()`` off an ``_estimator_ref``.
 
 Two bookkeeping details: ``_aggregate_by_group`` records a per-row
-``df_used`` key (the ``self._survey_df`` value at that row's
-``safe_inference`` call) so the post-fit group relay can publish exact
+``df_used`` key (the df of that row's ``safe_inference`` call), as the
+event study does, so the post-fit group relay can publish exact
 per-row df provenance;
 ``_aggregate_event_study`` counts DISTINCT cohorts in ``n_groups`` (identity
 on integer panels) and warns once when fractional horizons are truncation-
@@ -33,9 +33,10 @@ bucketed (see the truncation Note in the Methodology Registry,
 
 import dataclasses
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import numpy as np
+import pandas as pd
 
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff.aggregation import balanced_cohorts
@@ -229,11 +230,150 @@ class LoneEstimates:
         )
 
 
+def sampling_blocks(
+    n_units: int,
+    cluster_indices: Optional[np.ndarray],
+    design: Optional["ResolvedSurveyDesign"],
+) -> np.ndarray:
+    """Per unit, a code for what is sampled as a whole: its PSU, its cluster or the unit.
+
+    Replicate weights do not name the PSUs, but the units of a PSU (or of a group of PSUs
+    that is always dropped together) have the same factor in every replicate. Units that
+    no replicate moves add no variance and stay on their own.
+
+    Under frequency weights without a PSU, a unit stands for ``design.psu_copies`` blocks.
+    """
+    units = np.arange(n_units)
+    if design is None:
+        return units if cluster_indices is None else np.asarray(cluster_indices)
+    if design.uses_replicate_variance:
+        from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus
+
+        if design.replicate_method == "Fay":  # as BRR: with rho near 1 all factors are near 1
+            from diff_diff.survey import _replicate_scale_of_weights
+
+            assert design.replicate_weights is not None
+            full = design.weights[:, None] if design.combined_weights else 1.0
+            replicates = design.replicate_weights / _replicate_scale_of_weights(design)
+            moves = (replicates - full) / (1.0 - design.fay_rho)
+            design = dataclasses.replace(design, replicate_weights=full + moves)
+        rows = np.flatnonzero(design.weights > 0)
+        codes = _replicate_group_psus(design, rows, units, design.weights, n_units)
+        codes = np.where(codes >= 0, codes, n_units + units)
+        return np.unique(codes, return_inverse=True)[1]
+    if design.psu is None:
+        return units
+    strata = np.zeros(n_units) if design.strata is None else design.strata
+    layout = pd.DataFrame({"stratum": strata, "psu": design.psu})
+    return layout.groupby(["stratum", "psu"], sort=False).ngroup().to_numpy()
+
+
+def jackknife_strata(
+    design: Optional["ResolvedSurveyDesign"],
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """JKn: the stratum of each unit, that of the replicates that change its weight the most,
+    and their scale relative to ``(n_h - 1) / n_h``. Units that no replicate moves are alone."""
+    if design is None or design.replicate_method != "JKn":
+        return None
+    from diff_diff.survey import _replicate_scale_of_weights
+
+    assert design.replicate_weights is not None and design.replicate_strata is not None
+    full = design.weights[:, None] if design.combined_weights else np.ones((len(design.weights), 1))
+    replicates = design.replicate_weights / _replicate_scale_of_weights(design)
+    change = np.abs(replicates / np.where(full > 0, full, 1.0) - 1.0) * (full > 0)
+    column, moved = change.argmax(axis=1), change.max(axis=1) > 1e-3
+    strata = np.unique(design.replicate_strata, return_inverse=True)[1]
+    scale = np.ones(len(strata))
+    if design.replicate_rscales is not None:
+        n_h = np.bincount(strata)[strata]
+        scale = np.asarray(design.replicate_rscales) * n_h / np.maximum(n_h - 1, 1)
+    alone = len(strata) + np.arange(len(moved))
+    return np.where(moved, strata[column], alone), scale[column]
+
+
+@dataclasses.dataclass(frozen=True)
+class EstimatedWeights:
+    """The cells whose efficient weights are estimated, and the t reference they need.
+
+    A cell with one moment has weight 1 and keeps the inference of the design. See
+    REGISTRY.md, EfficientDiD, Note "standard errors with estimated weights".
+    """
+
+    #: Cells (g, t) with two or more moments
+    cells: Set[Tuple[Any, Any]]
+    #: Cohort of each unit (0 = comparison group) and its block (:func:`sampling_blocks`)
+    cohorts: np.ndarray
+    blocks: np.ndarray
+    #: The unit-level survey design, if any
+    design: Optional["ResolvedSurveyDesign"] = None
+    #: :func:`jackknife_strata`
+    jackknife: Optional[Tuple[np.ndarray, np.ndarray]] = None
+
+    @property
+    def copies(self) -> Optional[np.ndarray]:
+        """Blocks that each unit stands for (frequency weights without a PSU), or None."""
+        return None if self.design is None else self.design.psu_copies
+
+    def df(
+        self, psi: np.ndarray, cells: Iterable[Tuple[Any, Any]], design_df: Optional[float]
+    ) -> Optional[float]:
+        """Welch-Satterthwaite degrees of freedom of an estimate that averages ``cells``.
+
+        ``(sum_a v_a)**2 / sum_a (v_a**2 / (J_a - 1))``: cohort *a* has ``J_a`` blocks and
+        the share ``v_a`` of the variance of ``psi`` (the influence values) in the design.
+        At most the same over the strata (without strata: the number of blocks less one),
+        because a block can contain several cohorts, and the df of the design.
+        """
+        if design_df == 0 or self.cells.isdisjoint(cells):
+            return design_df
+        design = self.design
+        strata = None if design is None else design.strata
+        if self.jackknife is not None:
+            strata = self.jackknife[0]
+        cohort, block, stratum = (
+            np.unique(x, return_inverse=True)[1]
+            for x in (self.cohorts, self.blocks, self.cohorts * 0 if strata is None else strata)
+        )
+        totals, used = np.zeros((2, block.max() + 1, cohort.max() + 1))
+        np.add.at(totals, (block, cohort), psi)
+        np.add.at(used, (block, cohort), psi != 0)
+        first = np.unique(block, return_index=True)[1]
+        stratum = stratum[first]
+        # A unit with several copies is that many blocks, each with an equal part of its total
+        copies = np.ones(len(first)) if self.copies is None else self.copies[first]
+        totals /= np.maximum(copies, 1.0)[:, None]
+        size = np.bincount(stratum, copies)[stratum]
+        scale = size / np.maximum(size - 1.0, 1.0)
+        if design is not None and design.fpc is not None:
+            scale *= np.where(size > 1, 1.0 - size / design.fpc[first], 1.0)
+        if self.jackknife is not None:
+            scale *= self.jackknife[1][first]
+        if design is not None and (design.lonely_psu != "adjust" or self.jackknife is not None):
+            scale[size == 1] = 0.0
+        sums = pd.DataFrame(totals * copies[:, None]).groupby(stratum).transform("sum").to_numpy()
+        grand = copies @ totals / copies.sum()
+        totals -= np.where((size > 1)[:, None], sums / np.maximum(size, 1.0)[:, None], grand)
+        parts = (copies * scale * totals.sum(axis=1))[:, None] * totals
+        used[scale <= 0] = 0
+
+        def satterthwaite(variances: np.ndarray, counts: np.ndarray) -> float:
+            shares = np.maximum(variances, 0.0) / np.maximum(variances, 0.0).sum()
+            return 1.0 / float(np.sum(shares**2 / np.maximum(counts - 1, 1)))
+
+        if not (np.isfinite(parts).all() and parts.sum() > 0):
+            return design_df  # no standard error either
+        by_cohort = satterthwaite(parts.sum(axis=0), copies @ (used > 0))
+        by_stratum = satterthwaite(
+            np.bincount(stratum, parts.sum(axis=1)), np.bincount(stratum, copies * used.any(axis=1))
+        )
+        return min(by_cohort, by_stratum, np.inf if design_df is None else design_df)
+
+
 class _EfficientAggregationMixin:
     """EIF-based aggregation methods shared by the fit (overall) and post-fit paths.
 
     Not intended for standalone use.  A host class must expose exactly the
-    five attributes declared below — this is the ``_EDiDKitAggregator``
+    attributes declared below — this is the ``_EDiDKitAggregator``
     contract (``efficient_did_results.py``): the post-fit path constructs a
     fresh throwaway host per ``aggregate()`` call, so the ONE mutation these
     methods perform (``_note_replicate_n_valid`` lowers ``self._survey_df``
@@ -260,6 +400,14 @@ class _EfficientAggregationMixin:
     _survey_df: Optional[float]
     _unit_resolved_survey: Optional["ResolvedSurveyDesign"]
     _unit_level_weights: Optional[np.ndarray]
+    #: None under PT-Post and for results saved before the weights counted as estimated
+    _estimated_weights: Optional[EstimatedWeights] = None
+
+    def _reference_df(self, psi: np.ndarray, cells: Iterable[Tuple[Any, Any]]) -> Optional[float]:
+        """The df of the t reference for an estimate with influence values ``psi`` (None: normal)."""
+        if self._estimated_weights is None:
+            return self._survey_df
+        return self._estimated_weights.df(psi, cells, self._survey_df)
 
     # -- Survey SE helpers ----------------------------------------------------
 
@@ -389,8 +537,8 @@ class _EfficientAggregationMixin:
         unit_cohorts: np.ndarray,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
-    ) -> Tuple[float, float]:
-        """Compute overall ATT with WIF-adjusted SE.
+    ) -> Tuple[float, float, Optional[float]]:
+        """Compute overall ATT with WIF-adjusted SE, and the df of its t reference.
 
         Parameters
         ----------
@@ -412,13 +560,13 @@ class _EfficientAggregationMixin:
             if t >= g - self.anticipation and np.isfinite(group_time_effects[(g, t)]["effect"])
         ]
         if not keepers:
-            return np.nan, np.nan
+            return np.nan, np.nan, self._survey_df
 
         # Cohort-size weights
         pg = np.array([cohort_fractions.get(g, 0.0) for (g, _) in keepers])
         total_pg = pg.sum()
         if total_pg == 0:
-            return np.nan, np.nan
+            return np.nan, np.nan, self._survey_df
         w = pg / total_pg
 
         effects = np.array([group_time_effects[gt]["effect"] for gt in keepers])
@@ -464,10 +612,10 @@ class _EfficientAggregationMixin:
                 variance = compute_survey_if_variance(psi_total, self._unit_resolved_survey)
             se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
         else:
-            agg_eif_total = agg_eif + wif
-            se = self._eif_se(agg_eif_total, n_units, cluster_indices, n_clusters)
+            psi_total = agg_eif + wif
+            se = self._eif_se(psi_total, n_units, cluster_indices, n_clusters)
 
-        return overall_att, se
+        return overall_att, se, self._reference_df(psi_total, keepers)
 
     def _aggregate_event_study(
         self,
@@ -617,12 +765,11 @@ class _EfficientAggregationMixin:
                     variance = compute_survey_if_variance(psi_total, self._unit_resolved_survey)
                 agg_se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
             else:
-                agg_eif = agg_eif + wif_e
-                agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
+                psi_total = agg_eif + wif_e
+                agg_se = self._eif_se(psi_total, n_units, cluster_indices, n_clusters)
 
-            t_stat, p_val, ci = safe_inference(
-                agg_eff, agg_se, alpha=self.alpha, df=self._survey_df
-            )
+            df_used = self._reference_df(psi_total, gt_pairs)
+            t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)
             result[e] = {
                 "effect": agg_eff,
                 "se": agg_se,
@@ -636,6 +783,7 @@ class _EfficientAggregationMixin:
                 # over-count. Weights above remain per-cell (cell-mass within
                 # the bucket — see the REGISTRY truncation Note).
                 "n_groups": len({gt[0] for gt in gt_pairs}),
+                "df_used": df_used,
             }
 
         return result
@@ -674,13 +822,10 @@ class _EfficientAggregationMixin:
 
         Notes
         -----
-        Each row dict records ``df_used`` — the ``self._survey_df`` value at
-        that row's ``safe_inference`` call (M-023: exact per-row df
-        provenance for the post-fit group relay).  In every constructible
-        fit all rows share one value (replicate tightening completes during
-        the per-cell estimation loop), but capture-at-use is exact by
-        construction and robust to any future path that could diverge.
-        The key is additive to the public row-dict schema.
+        Each row dict records ``df_used`` — the df of that row's
+        ``safe_inference`` call (M-023: exact per-row df provenance for the
+        post-fit group relay).  With estimated weights it differs between the
+        rows (:class:`EstimatedWeights`).
         """
         result: Dict[Any, Dict[str, Any]] = {}
         for g in treatment_groups:
@@ -705,7 +850,8 @@ class _EfficientAggregationMixin:
                 agg_eif += w[k] * eif_by_gt[gt]
             agg_se = self._eif_se(agg_eif, n_units, cluster_indices, n_clusters)
 
-            df_used = self._survey_df
+            uw = self._unit_level_weights
+            df_used = self._reference_df(agg_eif if uw is None else uw * agg_eif, g_gts)
             t_stat, p_val, ci = safe_inference(agg_eff, agg_se, alpha=self.alpha, df=df_used)
             result[g] = {
                 "effect": agg_eff,

@@ -833,6 +833,8 @@ class TestFusedConditionalPath:
             unit_weights=None,
             never_treated_val=np.inf,
             tile_bytes=None,
+            blocks=None,
+            copies=None,
         ):
             out = {}
             for spec in cell_specs:
@@ -850,10 +852,9 @@ class TestFusedConditionalPath:
                     m_hat_cache=m_hat_cache,
                     r_hat_cache=r_hat_cache,
                 )
-                if len(pairs) == 1:
-                    scores = gen_out[:, 0]
-                else:
-                    omega = compute_omega_star_conditional(
+
+                def omega_without(left_out):
+                    return compute_omega_star_conditional(
                         target_g=g,
                         target_t=t,
                         valid_pairs=pairs,
@@ -867,17 +868,27 @@ class TestFusedConditionalPath:
                         s_hat_cache=s_hat_cache,
                         bandwidth=bandwidth,
                         unit_weights=unit_weights,
+                        blocks=left_out,
+                        copies=copies,
                     )
-                    w = _ridge_solve_weights(omega, omega_ridge)
-                    scores = np.sum(w * gen_out, axis=1)
-                att = (
-                    float(np.average(scores, weights=unit_weights))
-                    if unit_weights is not None
-                    else float(np.mean(scores))
-                )
+
+                def unit_scores(left_out):
+                    if len(pairs) == 1:
+                        return gen_out[:, 0]
+                    # The ridge keeps its full-sample size
+                    mean_variance = np.trace(omega_without(None), axis1=1, axis2=2) / len(pairs)
+                    w = _ridge_solve_weights(
+                        omega_without(left_out), omega_ridge, ridge=omega_ridge * mean_variance
+                    )
+                    return np.sum(w * gen_out, axis=1)
+
+                att = float(np.average(unit_scores(None), weights=unit_weights))
+                # The influence values use weights estimated without the unit.
+                scores = unit_scores(blocks)
                 # Eq 3.10 centring: (G_g / pi_g) ATT, not the scalar ATT.
                 scale = np.where(cohort_masks[g], 1.0 / cohort_fractions[g], 0.0)
-                out[(g, t)] = (att, scores - scale * att)
+                own_mean = float(np.average(scores, weights=unit_weights))
+                out[(g, t)] = (att, scores - scale * own_mean)
             return out
 
         df = self._cov_df()
@@ -966,8 +977,9 @@ class TestFusedConditionalPath:
             EfficientDiD().fit(df, "y", "unit", "time", "first_treat", **fit_kwargs)
         single_tile_calls = calls["n"]
         # one build per group-with-keys (2 cohorts + never-treated), far
-        # fewer than the number of H >= 2 cells
-        assert single_tile_calls == 3, single_tile_calls
+        # fewer than the number of H >= 2 cells, and a second one without
+        # each unit's own row for the standard errors
+        assert single_tile_calls == 2 * 3, single_tile_calls
 
         calls["n"] = 0
         monkeypatch.setattr(cov_mod, "_TARGET_OMEGA_TILE_BYTES", 1)
@@ -1872,120 +1884,89 @@ class TestSmallCohortWarning:
         assert len(cohort_warnings) == 0
 
 
-class TestManyMomentsWarning:
-    """PT-All can fit noise in the same units used to estimate its variance."""
+class TestFewUnitsWarning:
+    """PT-All estimates weights; with fewer than 10 units in a group its SEs can be too small."""
 
-    @pytest.mark.parametrize(
-        "treated, controls, periods, start, draws",
-        [
-            (20, 200, 30, 21, 0),
-            (50, 200, 30, 21, 0),
-            (20, 30, 30, 21, 199),
-            (20, 200, 10, 6, 0),  # exactly four units per moment
-            (200, 20, 10, 6, 0),  # small control group
-        ],
-    )
-    def test_warns_once_and_keeps_inference(self, treated, controls, periods, start, draws):
-        df = _make_simple_panel(
-            n_units=treated + controls, n_periods=periods, n_treated=treated, treat_period=start
-        )
+    @staticmethod
+    def _messages(df, options=None, **fit):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            result = EfficientDiD(n_bootstrap=draws, seed=5).fit(df, **_KW)
-            group = result.aggregate("group")
-        messages = [w for w in caught if "PT-All" in str(w.message)]
+            result = EfficientDiD(**(options or {})).fit(df, **_KW, **fit)
+        return result, [w for w in caught if "PT-All estimates" in str(w.message)]
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize(
+        "treated, controls, draws, named",
+        [
+            (9, 60, 0, "9 units in cohort 6"),
+            (9, 60, 99, "9 units in cohort 6"),
+            (60, 9, 0, "9 units in the control group"),
+            (10, 60, 0, None),  # many moments, enough units
+            (60, 10, 0, None),
+        ],
+    )
+    def test_warns_once_about_the_smallest_group(self, treated, controls, draws, named, covariates):
+        df = _make_simple_panel(
+            n_units=treated + controls, n_periods=8, n_treated=treated, treat_period=6
+        )
+        df["x"] = np.random.default_rng(42).normal(size=treated + controls)[df.unit]
+        result, messages = self._messages(
+            df, {"n_bootstrap": draws, "seed": 5}, covariates=covariates
+        )
+        assert np.isfinite(result.att) and 0 < result.se < np.inf
+        if named is None:
+            assert not messages
+            return
         assert len(messages) == 1
         assert messages[0].category is UserWarning and messages[0].filename == __file__
         text = str(messages[0].message)
-        moments = len(result.efficient_weights[start, start])
-        assert moments == start - 1 and f"{moments} moments" in text
-        assert f"{min(treated, controls)} units" in text
-        assert (f"cohort {start}" if treated < controls else "control group") in text
-        assert "standard errors may be too small" in text and "multiplier bootstrap" in text
-        assert 'pt_assumption="post"' in text
-        assert np.isfinite(result.att) and 0 < result.se < np.inf
-        assert group.se[0] == pytest.approx(result.se)
+        assert named in text and "too small" in text and 'pt_assumption="post"' in text
 
     @pytest.mark.parametrize(
         "treated, start, options",
         [
-            (100, 21, {}),
-            (20, 21, {"pt_assumption": "post"}),
-            (20, 6, {"anticipation": 1}),  # four remaining baselines
+            (4, 6, {"pt_assumption": "post"}),
             (4, 2, {}),  # one moment has a fixed weight of one
             (1, 6, {}),  # inference already withheld
         ],
     )
-    def test_no_many_moments_warning(self, treated, start, options):
+    def test_no_warning_without_estimated_weights(self, treated, start, options):
         df = _make_simple_panel(
-            n_units=treated + 200, n_periods=30, n_treated=treated, treat_period=start
+            n_units=treated + 60, n_periods=8, n_treated=treated, treat_period=start
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            EfficientDiD(**options).fit(df, **_KW)
-        assert not any("moments" in str(w.message) and "PT-All" in str(w.message) for w in caught)
+        assert not self._messages(df, options)[1]
 
-    def test_counts_baselines_and_positive_weight_units_within_cohort(self):
-        df = _panel_with_cohorts([4, 6, 0], n_per_group=24)
-        # Seven moments in the stack, but at most five distinct changes per group.
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            EfficientDiD().fit(df, **_KW)
-        assert not any("PT-All" in str(w.message) for w in caught)
-
-        df["w"] = np.where((df.first_treat == 6) & (df.unit >= 44), 0, 1)
-        design = SurveyDesign(weights="w", weight_type="fweight")
-        with pytest.warns(UserWarning, match=r"5 moments.*20 units.*cohort 6"):
-            result = EfficientDiD().fit(df, **_KW, survey_design=design)
-        assert len(result.efficient_weights[4, 4]) == 7
-
-    @pytest.mark.parametrize(
-        "future, controls, warned",
-        [(19, 100, None), (16, 100, "cohort 6"), (100, 19, None), (100, 16, "control group")],
-    )
-    def test_future_cohort_contributes_only_baseline_changes(self, future, controls, warned):
-        # Cohort 6 supplies periods 2-5 but has no post-treatment change of its own.
-        # For controls, one of the five baselines is always the target period itself.
-        df = _make_simple_panel(
-            n_units=100 + future + controls, n_periods=5, n_treated=100, treat_period=3
-        )
-        df.loc[df.unit.between(100, 99 + future), "first_treat"] = 6
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            result = EfficientDiD().fit(df, **_KW)
+    def test_comparison_cohort_is_named(self):
+        # Cohort 9 adopts after the panel ends: only a comparison, with four baselines.
+        df = _make_simple_panel(n_units=110, n_periods=5, n_treated=40, treat_period=3)
+        df.loc[df.unit.between(40, 44), "first_treat"] = 9
+        result, messages = self._messages(df)
+        assert len(messages) == 1 and "5 units in cohort 9" in str(messages[0].message)
         assert np.isfinite(result.se)
-        messages = [str(w.message) for w in caught if "PT-All uses" in str(w.message)]
-        if warned is None:
-            assert not messages
-        else:
-            assert len(messages) == 1 and warned in messages[0]
-            assert "4 moments with only 16 units" in messages[0]
 
-    @pytest.mark.parametrize("offset, kept", [(1e11, 2), (1.3e11, 1), (1.45e11, 0)])
-    def test_rounding_withholds_overall_but_can_leave_post_cells(self, offset, kept):
-        # Moving the outcome level raises the rounding cutoff past the overall
-        # SE (~0.095), then each post-treatment SE (~0.121 and ~0.136).
-        df = _make_simple_panel(n_units=220, n_periods=7, n_treated=20, treat_period=6)
+    def test_counts_clusters_and_effective_weights(self):
+        df = _make_simple_panel(n_units=120, n_periods=6, n_treated=40, treat_period=4)
+        df["c"] = df.unit // 5
+        _, messages = self._messages(df, {"cluster": "c"})
+        assert len(messages) == 1 and "8 clusters in cohort 4" in str(messages[0].message)
+        df["w"] = np.where(df.unit < 3, 200.0, 1.0)
+        _, messages = self._messages(df, survey_design=SurveyDesign(weights="w"))
+        expected = (3 * 200 + 37) ** 2 / (3 * 200**2 + 37)
+        text = str(messages[0].message)
+        assert len(messages) == 1 and "40 units, so unequal in size or weight" in text
+        assert f"count as {expected:.1f}, in cohort 4" in text
+        df["w"] = np.where(df.unit < 31, 0.0, 1.0)
+        _, messages = self._messages(df, survey_design=SurveyDesign(weights="w"))
+        assert "only 9 units in cohort 4" in str(messages[0].message)
+
+    @pytest.mark.parametrize("offset, kept", [(1e11, True), (1e13, False)])
+    def test_silent_once_rounding_withholds_every_effect(self, offset, kept):
+        df = _make_simple_panel(n_units=69, n_periods=7, n_treated=9, treat_period=6)
         df["y"] += offset
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            result = EfficientDiD().fit(df, **_KW)
-            events = result.aggregate("event_study")
-        assert np.isnan(result.se)
-        assert_nan_inference(vars(result))
+        result, messages = self._messages(df)
         post = [row for (g, t), row in result.group_time_effects.items() if t >= g]
-        assert sum(np.isfinite(row["se"]) for row in post) == kept
-        assert np.isfinite(events.conf_int_lower[events.event_time >= 0]).sum() == kept
-        assert sum("PT-All uses" in str(w.message) for w in caught) == int(kept > 0)
-
-    def test_covariate_path_uses_a_different_covariance(self):
-        df = _make_simple_panel(n_units=60, n_periods=7, n_treated=20, treat_period=6)
-        df["x"] = np.random.default_rng(42).normal(size=60)[df.unit]
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            result = EfficientDiD().fit(df, **_KW, covariates=["x"])
-        assert result.estimation_path == "dr"
-        assert not any("PT-All" in str(w.message) for w in caught)
+        assert any(np.isfinite(row["se"]) for row in post) == kept
+        assert len(messages) == int(kept)
 
 
 class TestEdgeCases:

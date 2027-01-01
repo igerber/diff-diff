@@ -23,8 +23,8 @@ estimators vs analytical-sandwich estimators" for the structural rationale.
 """
 
 import warnings
-from collections import Counter
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from functools import partial
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -38,10 +38,13 @@ from diff_diff.aggregation import (
     replay_multiplier_scheme,
 )
 from diff_diff.efficient_did_aggregation import (
+    EstimatedWeights,
     _cluster_aggregate,
     _compute_se_from_eif,
     _EfficientAggregationMixin,
     _label,
+    jackknife_strata,
+    sampling_blocks,
 )
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
@@ -67,6 +70,7 @@ from diff_diff.efficient_did_covariates import (
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
 from diff_diff.efficient_did_weights import (
+    LeaveOutScores,
     OutcomeChanges,
     _omega_star_nocov_gram,
     compute_efficient_weights,
@@ -93,50 +97,57 @@ from diff_diff.utils import (
 __all__ = ["EfficientDiD", "EfficientDiDResults", "EDiDBootstrapResults"]
 
 
-def _warn_many_moments(
-    pairs: List[Tuple[float, float]],
-    post_cells: List[Tuple[float, float]],
+#: Fewest independent units in a group of a PT-All fit for which ``fit()`` does not warn.
+#: From the coverage simulations in REGISTRY.md.
+_FEW_UNITS = 10
+
+
+def _warn_few_units(
+    groups: Iterable[float],
     cohort_masks: Dict[float, np.ndarray],
+    blocks: np.ndarray,
     unit_weights: Optional[np.ndarray],
     lone_units_checked: bool,
+    copies: Optional[np.ndarray] = None,
 ) -> None:
-    """Compare each within-group covariance in Eq. 3.12 with its sample size."""
-    # Each finite cohort supplies its baseline changes. Only a cohort with
-    # a post-treatment cell also supplies its own long change.
-    moments = Counter(g for g, _ in pairs if np.isfinite(g))
-    moments.update({g for g, _ in post_cells})
-    # Take the largest number of distinct control changes across post cells.
-    # A future cohort can supply t itself as a baseline, making Y_t - Y_t zero.
-    baselines = {t for _, t in pairs}
-    moments[np.inf] = max(len(baselines) - (t in baselines) for _, t in post_cells)
-    sizes = {}
-    for g, count in moments.items():
-        if count < 2:
-            continue
+    """Name the group with the fewest units behind the estimated weights, if it is small.
+
+    The size is the effective number ``(sum_b W_b)**2 / sum_b W_b**2`` over the units or,
+    where the design has them, clusters or PSUs, with total weights ``W_b``. Frequency
+    weights without a PSU count each of a unit's ``copies``.
+    """
+    weights = np.ones(len(blocks)) if unit_weights is None else unit_weights
+    sizes: Dict[float, Tuple[float, int]] = {}
+    for g in groups:
         mask = cohort_masks[g]
-        size = np.count_nonzero(mask if unit_weights is None else unit_weights[mask] > 0)
-        # A group of one unit has a warning of its own and must not hide the others.
-        # With replicate weights, that one only looks at treated cohorts and ignores weights.
-        unnamed = np.isinf(g) or np.count_nonzero(mask) > 1
-        if size > 1 or (size == 1 and unnamed and not lone_units_checked):
-            sizes[g] = size
+        totals = np.bincount(blocks[mask], weights=weights[mask])
+        number = np.ones(len(totals))
+        if copies is not None:  # each unit is a block of its own
+            number[blocks[mask]] = copies[mask]
+        totals, number = totals[totals > 0], number[totals > 0]
+        # A group of one has a warning of its own. With replicate weights, that one
+        # only looks at treated cohorts and ignores weights.
+        named = lone_units_checked or (np.isfinite(g) and np.count_nonzero(mask) == 1)
+        if len(totals) > 1 or (len(totals) == 1 and not named):
+            effective = float(totals.sum() ** 2 / np.sum(totals**2 / number))
+            sizes[g] = effective, int(number.sum())
     if not sizes:
         return
-
-    # Report the group with the fewest units per moment. The cutoff is a
-    # heuristic based on the coverage simulations in REGISTRY.md.
-    g = min(sizes, key=lambda group: sizes[group] / moments[group])
-    if sizes[g] <= 4 * moments[g]:
+    g = min(sizes, key=lambda group: sizes[group][0])
+    effective, count = sizes[g]
+    if effective < _FEW_UNITS - 1e-9:
+        kind = "unit" if len(np.unique(blocks)) == len(blocks) else "cluster"
+        size = f"only {count} {kind}" + ("s" if count != 1 else "")
+        if effective < count - 0.05:
+            size += f", so unequal in size or weight that they count as {effective:.1f},"
         group_name = "the control group" if np.isinf(g) else f"cohort {_label(g)}"
-        units = "1 unit" if sizes[g] == 1 else f"{sizes[g]} units"
-        if sizes[g] == 1:
-            advice = "One unit does not show how its group varies, whatever the assumption."
-        else:
-            advice = 'Consider pt_assumption="post" to use one baseline per cohort.'
+        advice = 'pt_assumption="post" estimates no weights.'
+        if count == 1 and np.isinf(g):
+            advice = "With one they are too small whatever the assumption."
         warnings.warn(
-            f"EfficientDiD PT-All uses {moments[g]} moments with only {units} "
-            f"in {group_name}. The efficient weights can fit sample noise, so standard "
-            f"errors may be too small even with the multiplier bootstrap. {advice}",
+            f"EfficientDiD PT-All estimates the weights of its moments with {size} in "
+            f"{group_name}. Standard errors can be too small with fewer than {_FEW_UNITS}, "
+            f"also with the bootstrap. {advice}",
             UserWarning,
             stacklevel=stacklevel_outside_package(),
         )
@@ -188,6 +199,8 @@ def _build_edid_aggregation_kit(
     unit_level_weights: Optional[np.ndarray],
     resolved_survey_unit: Optional["ResolvedSurveyDesign"],
     df_survey: Optional[float],
+    df_overall: Optional[float],
+    estimated_weights: Optional[EstimatedWeights],
     alpha: float,
     anticipation: int,
     bootstrap_results: Optional[EDiDBootstrapResults] = None,
@@ -251,6 +264,10 @@ def _build_edid_aggregation_kit(
             "unit_level_weights": unit_level_weights,
             "resolved_survey_unit": resolved_survey_unit,
             "df_survey": df_survey,
+            # The df behind the overall ATT, and what the other levels need for theirs.
+            # Absent from results saved before the weights counted as estimated.
+            "df_overall": df_overall,
+            "estimated_weights": estimated_weights,
             # The bootstrap's aggregate draws include the cohort-share term. Absent from
             # results saved by earlier releases, whose stored overall inference left it out.
             "bootstrap_share_term": True,
@@ -674,12 +691,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             inference, with a warning. Under ``pt_assumption="all"`` a comparison cohort
             of one cluster or unit does this to every estimate.
 
-            Without covariates, PT-All warns when a group has multiple moments and
-            at most four positive-weight units per moment. This check applies if the
-            overall ATT or any post-treatment cell has a finite standard error.
-            Standard errors can be too small even with the multiplier bootstrap.
-            Fits with covariates have the same problem but do not warn.
-            ``pt_assumption="post"`` uses one baseline per cohort.
+            Under PT-All the standard errors account for the estimated weights, and the
+            analytical inference uses t distributions (``results.df_inference``). Groups
+            that count as fewer than ten units, clusters or PSUs give a warning: standard
+            errors can still be too small. ``pt_assumption="post"`` estimates no weights.
 
             Aggregations are a post-fit step: ``results.aggregate('event_study'
             | 'group' | 'simple' | 'total', balance_e=...)``.  On bootstrapped
@@ -1039,7 +1054,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         eif_by_gt: Dict[Tuple[Any, Any], np.ndarray] = {}
         stored_weights: Dict[Tuple[Any, Any], np.ndarray] = {}
         stored_cond: Dict[Tuple[Any, Any], float] = {}
-        post_pairs: List[Tuple[float, float]] = []
+        compared: Set[float] = {np.inf}
         # Ridge path: ill-conditioned cells consolidate into ONE fit-level
         # warning (legacy omega_ridge=0 keeps the per-cell pinv warnings).
         _ill_conditioned_cells: List[Tuple[Any, Any, float]] = []
@@ -1049,7 +1064,36 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # in group_time_effects until finalization.
         _cond_cell_specs: List[Dict[str, Any]] = []
 
-        def _finalize_cell(g: Any, att_gt: float, eif_vals: np.ndarray) -> Dict[str, Any]:
+        # PT-All estimates the weights of its moments from the same units, so the influence
+        # values use weights estimated without the unit (or its cluster or PSU). One moment
+        # has weight 1: PT-Post, and PT-All cells with a single moment, need none of this.
+        estimated_weights: Optional[EstimatedWeights] = None
+        leave_out: Optional[LeaveOutScores] = None
+        if self.pt_assumption == "all":
+            estimated_weights = EstimatedWeights(
+                cells=set(),
+                cohorts=unit_cohorts,
+                blocks=sampling_blocks(n_units, unit_cluster_indices, self._unit_resolved_survey),
+                design=self._unit_resolved_survey,
+                jackknife=jackknife_strata(self._unit_resolved_survey),
+            )
+            if not use_covariates:
+                leave_out = LeaveOutScores(
+                    outcome_wide,
+                    cohort_masks,
+                    cohort_fractions,
+                    estimated_weights.blocks,
+                    unit_level_weights,
+                    estimated_weights.copies,
+                    (
+                        "pweight"
+                        if self._unit_resolved_survey is None
+                        else self._unit_resolved_survey.weight_type
+                    ),
+                )
+        self._estimated_weights = estimated_weights
+
+        def _finalize_cell(g: Any, t: Any, att_gt: float, eif_vals: np.ndarray) -> Dict[str, Any]:
             """Per-cell SE + inference record, shared by the inline and
             deferred (pass-2) paths.
 
@@ -1060,7 +1104,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 se_gt = self._compute_survey_eif_se(eif_vals)
             else:
                 se_gt = _compute_se_from_eif(eif_vals, n_units, unit_cluster_indices, n_clusters)
-            t_stat, p_val, ci = safe_inference(att_gt, se_gt, alpha=self.alpha, df=self._survey_df)
+            psi = eif_vals if unit_level_weights is None else unit_level_weights * eif_vals
+            df_used = self._reference_df(psi, [(g, t)])
+            t_stat, p_val, ci = safe_inference(att_gt, se_gt, alpha=self.alpha, df=df_used)
             return {
                 "effect": att_gt,
                 "se": se_gt,
@@ -1069,6 +1115,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 "conf_int": ci,
                 "n_treated": n_treated_per_g[g],
                 "n_control": n_control_count,
+                "df_used": df_used,
             }
 
         changes = OutcomeChanges(
@@ -1189,9 +1236,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         "conf_int": ci,
                         "n_treated": n_treated_per_g[g],
                         "n_control": n_control_count,
+                        "df_used": None,
                     }
                     eif_by_gt[(g, t)] = np.zeros(n_units)
                     continue
+
+                compared.update(gp for gp, _ in pairs)
 
                 if use_covariates:
                     assert covariate_matrix is not None
@@ -1302,7 +1352,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     y_hat = np.mean(gen_out, axis=0)  # shape (H,)
 
                     # Conditional Omega*(X) with per-unit propensities (Eq 3.12)
-                    omega_cond = compute_omega_star_conditional(
+                    _omega_cond = partial(
+                        compute_omega_star_conditional,
                         target_g=g,
                         target_t=t,
                         valid_pairs=pairs,
@@ -1319,8 +1370,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
 
                     # Per-unit weights: (n_units, H)
-                    per_unit_w = compute_per_unit_weights(
-                        omega_cond,
+                    _unit_weights = partial(
+                        compute_per_unit_weights,
                         omega_ridge=self.omega_ridge,
                         zero_floor=(
                             omega_zero_floor(
@@ -1330,6 +1381,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                             else 0.0
                         ),
                     )
+                    per_unit_w = _unit_weights(_omega_cond())
 
                     # ATT = (survey-)weighted mean of per-unit DR scores
                     if per_unit_w.shape[1] > 0:
@@ -1341,21 +1393,31 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     else:
                         att_gt = np.nan
 
+                    center = att_gt
+                    if estimated_weights is not None and len(pairs) > 1:
+                        estimated_weights.cells.add((g, t))
+                        per_unit_w = _unit_weights(
+                            _omega_cond(
+                                blocks=estimated_weights.blocks, copies=estimated_weights.copies
+                            )
+                        )
+                        center = float(
+                            np.average(
+                                np.sum(per_unit_w * gen_out, axis=1), weights=unit_level_weights
+                            )
+                        )
+
                     # EIF with per-unit weights (Remark 4.2: plug-in valid),
                     # centred on (G_g / pi_g) ATT as in Eq 3.10.
                     eif_vals = compute_eif_cov(
                         per_unit_w,
                         gen_out,
-                        att_gt,
+                        center,
                         n_units,
                         treated_scale_vector(cohort_masks[g], cohort_fractions[g]),
                     )
                     eif_by_gt[(g, t)] = eif_vals
                 else:
-                    # PT-All has the same filtered pairs in every post-treatment
-                    # cell. A placebo can be missing its own baseline.
-                    if not post_pairs and t >= g - self.anticipation:
-                        post_pairs = pairs
                     # No-covariates path (closed-form). Ridge path uses the
                     # Gram/GEMM twin of the O(H^2) _sample_cov loop
                     # (reassociation-level agreement); omega_ridge=0 keeps
@@ -1376,14 +1438,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         unit_weights=omega_unit_weights,
                     )
 
-                    weights, _, cond_num = compute_efficient_weights(
-                        omega,
-                        omega_ridge=self.omega_ridge,
-                        zero_floor=(
+                    zero_floor = 0.0
+                    if len(pairs) > 1:
+                        zero_floor = float(
                             omega_zero_floor(changes, g, t, pairs, period_to_col, effective_p1_col)
-                            if len(pairs) > 1
-                            else 0.0
-                        ),
+                        )
+                    weights, _, cond_num = compute_efficient_weights(
+                        omega, omega_ridge=self.omega_ridge, zero_floor=zero_floor
                     )
                     stored_weights[(g, t)] = weights
                     if omega.size > 0:
@@ -1405,23 +1466,39 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
                     att_gt = float(weights @ y_hat) if len(weights) > 0 else np.nan
 
-                    eif_vals = compute_eif_nocov(
-                        target_g=g,
-                        target_t=t,
-                        weights=weights,
-                        valid_pairs=pairs,
-                        outcome_wide=outcome_wide,
-                        cohort_masks=cohort_masks,
-                        never_treated_mask=never_treated_mask,
-                        period_to_col=period_to_col,
-                        period_1_col=effective_p1_col,
-                        cohort_fractions=cohort_fractions,
-                        n_units=n_units,
-                        unit_weights=unit_level_weights,
-                    )
+                    without_unit = None
+                    if leave_out is not None and estimated_weights is not None and len(pairs) > 1:
+                        without_unit = leave_out.eif(
+                            g,
+                            period_to_col[t],
+                            effective_p1_col,
+                            [(gp, period_to_col[tpre]) for gp, tpre in pairs],
+                            omega,
+                            self.omega_ridge,
+                            zero_floor,
+                        )
+                    if without_unit is not None:
+                        assert estimated_weights is not None
+                        estimated_weights.cells.add((g, t))
+                        eif_vals = without_unit
+                    else:
+                        eif_vals = compute_eif_nocov(
+                            target_g=g,
+                            target_t=t,
+                            weights=weights,
+                            valid_pairs=pairs,
+                            outcome_wide=outcome_wide,
+                            cohort_masks=cohort_masks,
+                            never_treated_mask=never_treated_mask,
+                            period_to_col=period_to_col,
+                            period_1_col=effective_p1_col,
+                            cohort_fractions=cohort_fractions,
+                            n_units=n_units,
+                            unit_weights=unit_level_weights,
+                        )
                     eif_by_gt[(g, t)] = eif_vals
 
-                group_time_effects[(g, t)] = _finalize_cell(g, att_gt, eif_vals)
+                group_time_effects[(g, t)] = _finalize_cell(g, t, att_gt, eif_vals)
 
         # ----- Pass 2: fused tiled conditional path (ridge, covariates) -----
         if _cond_cell_specs:
@@ -1445,13 +1522,19 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 bandwidth=bandwidth,
                 omega_ridge=self.omega_ridge,
                 unit_weights=unit_level_weights,
+                blocks=None if estimated_weights is None else estimated_weights.blocks,
+                copies=None if estimated_weights is None else estimated_weights.copies,
             )
+            if estimated_weights is not None:
+                estimated_weights.cells.update(
+                    (spec["g"], spec["t"]) for spec in _cond_cell_specs if len(spec["pairs"]) > 1
+                )
             for spec in _cond_cell_specs:
                 g = spec["g"]
                 t = spec["t"]
                 att_gt, eif_vals = cell_estimates[(g, t)]
                 eif_by_gt[(g, t)] = eif_vals
-                group_time_effects[(g, t)] = _finalize_cell(g, att_gt, eif_vals)
+                group_time_effects[(g, t)] = _finalize_cell(g, t, att_gt, eif_vals)
 
         # Fit-level consolidation of ill-conditioned Omega* cells (ridge path).
         # Legacy (omega_ridge=0) warns per cell inside compute_efficient_weights.
@@ -1487,7 +1570,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
 
         # ----- Aggregation -----
-        overall_att, overall_se = self._aggregate_overall(
+        overall_att, overall_se, overall_df = self._aggregate_overall(
             group_time_effects,
             eif_by_gt,
             n_units,
@@ -1497,7 +1580,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             n_clusters=n_clusters,
         )
         overall_t, overall_p, overall_ci = safe_inference(
-            overall_att, overall_se, alpha=self.alpha, df=self._survey_df
+            overall_att, overall_se, alpha=self.alpha, df=overall_df
         )
         # M-023 kit snapshot: the post-overall ``_survey_df`` is the kit's
         # named seed for every post-fit aggregate() recompute. Since 4.0 no
@@ -1551,6 +1634,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     eff = float(group_time_effects[gt]["effect"])
                     se = float(group_time_effects[gt]["se"])
                     group_time_effects[gt]["t_stat"] = safe_inference(eff, se, alpha=self.alpha)[0]
+                    group_time_effects[gt]["df_used"] = None  # percentiles
 
         # ----- Build results -----
         # Raw (pre-normalization) unit weights for the metadata recompute:
@@ -1593,6 +1677,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             event_study_effects=None,
             event_study_df=None,
             group_effects=None,
+            df_inference=(
+                overall_df
+                if bootstrap_results is None
+                and estimated_weights is not None
+                and estimated_weights.cells
+                and overall_df
+                and np.isfinite(overall_p)
+                else None
+            ),
             efficient_weights=stored_weights if stored_weights else None,
             omega_condition_numbers=stored_cond if stored_cond else None,
             control_group=self.control_group,
@@ -1652,6 +1745,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             unit_level_weights=self._unit_level_weights,
             resolved_survey_unit=self._unit_resolved_survey,
             df_survey=_survey_df_post_overall,
+            df_overall=overall_df,
+            estimated_weights=estimated_weights,
             alpha=self.alpha,
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,
@@ -1670,22 +1765,28 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         if self._unit_level_weights is not None:
             in_fit[self._unit_level_weights <= 0] = False
         self.results_._withhold_rounding(outcome_scale([outcome_wide[in_fit]]))
-        if self.pt_assumption == "all" and post_pairs:
-            # A withheld overall SE can leave individual post-treatment SEs intact.
+        if estimated_weights is not None:
+            from diff_diff.survey import SAMPLED, variance_status
+
+            # A withheld overall SE can leave individual SEs intact.
             overall_kept = np.isfinite(self.results_.se)
-            post_cells = [
-                (g, t)
-                for g, t in estimated
-                if t >= g - self.anticipation
-                and (overall_kept or np.isfinite(group_time_effects[g, t]["se"]))
-            ]
-            if post_cells:
-                _warn_many_moments(
-                    post_pairs,
-                    post_cells,
+            reported = {
+                g
+                for g, t in estimated_weights.cells.intersection(estimated)
+                if overall_kept or np.isfinite(group_time_effects[g, t]["se"])
+            }
+            if reported:
+                counted, design = unit_level_weights, self._unit_resolved_survey
+                if design is not None and not design.uses_replicate_variance:
+                    # Only the PSUs that the variance uses, as for lone units
+                    counted = np.where(variance_status(design) == SAMPLED, design.weights, 0.0)
+                _warn_few_units(
+                    sorted(reported | compared),
                     cohort_masks,
-                    unit_level_weights,
+                    estimated_weights.blocks,
+                    counted,
                     lone_units_checked=self.results_._lone_estimates() is not None,
+                    copies=estimated_weights.copies,
                 )
         for g in treatment_groups:
             if np.sum(cohort_masks[g]) < 2 and g not in named:

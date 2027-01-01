@@ -19,7 +19,7 @@ All functions are pure (no state), operating on pre-pivoted numpy arrays.
 """
 
 import warnings
-from itertools import combinations_with_replacement
+from itertools import combinations_with_replacement, product
 from math import comb
 from typing import Dict, List, Literal, Optional, Tuple, Union, overload
 
@@ -934,11 +934,20 @@ def _silverman_bandwidth(X: np.ndarray, unit_weights: Optional[np.ndarray] = Non
     return max(h, 1e-10)
 
 
+def _own_blocks(
+    blocks: np.ndarray, copies: Optional[np.ndarray], rows: slice, group: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``left_out`` of :func:`_kernel_weights_matrix`: a unit's block, or one of its copies."""
+    kept = np.zeros(len(blocks)) if copies is None else 1.0 - 1.0 / np.maximum(copies, 1.0)
+    return blocks[rows], blocks[group], kept[group]
+
+
 def _kernel_weights_matrix(
     X_all: np.ndarray,
     X_group: np.ndarray,
     bandwidth: float,
     group_weights: Optional[np.ndarray] = None,
+    left_out: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> np.ndarray:
     """Gaussian kernel weight matrix.
 
@@ -954,6 +963,9 @@ def _kernel_weights_matrix(
         Survey weights for the group units.  When provided, kernel
         weights are multiplied by survey weights before row-normalization,
         making the Nadaraya-Watson estimator survey-weighted.
+    left_out : tuple of ndarrays, shapes (n_all,), (n_group,) and (n_group,), optional
+        From :func:`_own_blocks`. Group units of the row's own block keep only the share of
+        their weight in the third array (0 unless a unit stands for several copies).
     """
     # Squared distances: (n_all, n_group)
     dist_sq = cdist(X_all, X_group, metric="sqeuclidean")
@@ -962,6 +974,9 @@ def _kernel_weights_matrix(
     # Survey-weight: each group unit j contributes ∝ w_j * K_h(X_i, X_j)
     if group_weights is not None:
         raw = raw * group_weights[np.newaxis, :]
+    if left_out is not None:
+        own = np.nonzero(left_out[0][:, np.newaxis] == left_out[1][np.newaxis, :])
+        raw[own] *= left_out[2][own[1]]
     # Normalize each row
     row_sums = raw.sum(axis=1, keepdims=True)
     # A group without kernel weight near a unit gives zeros. Its tiny weights as they are
@@ -1017,6 +1032,8 @@ def compute_omega_star_conditional(
     bandwidth: Optional[float] = None,
     unit_weights: Optional[np.ndarray] = None,
     never_treated_val: float = np.inf,
+    blocks: Optional[np.ndarray] = None,
+    copies: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     r"""Kernel-smoothed conditional Omega\*(X_i) for each unit (Eq 3.12).
 
@@ -1050,6 +1067,10 @@ def compute_omega_star_conditional(
         Survey weights at the unit level.  When provided, kernel-smoothed
         covariances use survey-weighted Nadaraya-Watson regression.
     never_treated_val : float
+    blocks : ndarray of int, shape (n_units,), optional
+        Leaves the unit's own block out of its covariances (``_kernel_weights_matrix``).
+    copies : ndarray, shape (n_units,), optional
+        Blocks that each unit stands for (frequency weights); one of them is left out.
 
     Returns
     -------
@@ -1070,7 +1091,6 @@ def compute_omega_star_conditional(
     g_mask = cohort_masks[target_g]
 
     Y_inf = outcome_wide[never_treated_mask]
-    X_inf = covariate_matrix[never_treated_mask]
 
     # Per-unit inverse propensities from sieve estimation (Eq 3.12)
     s_g = s_hat_cache.get(target_g, np.full(n_units, 1.0 / max(cohort_fractions[target_g], 1e-10)))
@@ -1094,11 +1114,16 @@ def compute_omega_star_conditional(
 
     # Pre-compute kernel weight matrices per group
     Y_g = outcome_wide[g_mask]
-    X_g = covariate_matrix[g_mask]
     Yg_t_minus_1 = Y_g[:, t_col] - Y_g[:, y1_col]
 
-    W_g = _kernel_weights_matrix(covariate_matrix, X_g, bandwidth, group_weights=w_g)
-    W_inf = _kernel_weights_matrix(covariate_matrix, X_inf, bandwidth, group_weights=w_inf)
+    def _kernel(mask: np.ndarray, w: Optional[np.ndarray]) -> np.ndarray:
+        left_out = None if blocks is None else _own_blocks(blocks, copies, slice(None), mask)
+        return _kernel_weights_matrix(
+            covariate_matrix, covariate_matrix[mask], bandwidth, w, left_out=left_out
+        )
+
+    W_g = _kernel(g_mask, w_g)
+    W_inf = _kernel(never_treated_mask, w_inf)
 
     inf_t_minus_tpre = {}
     for _, tpre in valid_pairs:
@@ -1152,13 +1177,10 @@ def compute_omega_star_conditional(
                         gp_j, np.full(n_units, 1.0 / max(cohort_fractions.get(gp_j, 1e-10), 1e-10))
                     )
                     if gp_j not in W_gp_cache:
-                        X_gp = covariate_matrix[cohort_masks[gp_j]]
                         w_gp_j = (
                             unit_weights[cohort_masks[gp_j]] if unit_weights is not None else None
                         )
-                        W_gp_cache[gp_j] = _kernel_weights_matrix(
-                            covariate_matrix, X_gp, bandwidth, group_weights=w_gp_j
-                        )
+                        W_gp_cache[gp_j] = _kernel(cohort_masks[gp_j], w_gp_j)
                         gp_outcomes_cache[gp_j] = outcome_wide[cohort_masks[gp_j]]
                     W_gp = W_gp_cache[gp_j]
                     Y_gp = gp_outcomes_cache[gp_j]
@@ -1484,6 +1506,8 @@ def compute_conditional_cells_tiled(
     unit_weights: Optional[np.ndarray] = None,
     never_treated_val: float = np.inf,
     tile_bytes: Optional[int] = None,
+    blocks: Optional[np.ndarray] = None,
+    copies: Optional[np.ndarray] = None,
 ) -> Dict[Tuple[float, float], Tuple[float, np.ndarray]]:
     """Fused conditional-path estimation for all (g, t) cells, unit-tiled.
 
@@ -1528,6 +1552,11 @@ def compute_conditional_cells_tiled(
     tile_bytes : int, optional
         Memory budget for per-tile state; ``None`` resolves the module
         constant ``_TARGET_OMEGA_TILE_BYTES`` at call time.
+    blocks : ndarray of int, shape (n_units,), optional
+        With it, a second pass computes the influence values of the cells with two or more
+        moments from weights whose kernel averages leave out the unit's own block (the unit,
+        its cluster or its PSU), or one of its ``copies``. The ATT always uses the
+        full-sample weights.
     (remaining parameters as in ``compute_omega_star_conditional``)
 
     Returns
@@ -1606,12 +1635,21 @@ def compute_conditional_cells_tiled(
     scores: Dict[Tuple[float, float], np.ndarray] = {
         (spec["g"], spec["t"]): np.empty(n_units) for spec in cell_specs
     }
+    # Second pass: the cells with two or more moments, each unit's block left out.
+    scores_out: Dict[Tuple[float, float], np.ndarray] = {}
+    # Its ridge keeps the full-sample size, as without covariates.
+    ridges: Dict[Tuple[float, float], np.ndarray] = {}
+    passes: List[Tuple[Optional[np.ndarray], List[Dict], Dict]] = [(None, cell_specs, scores)]
+    if blocks is not None and cell_asm:
+        scores_out.update({gt: np.empty(n_units) for gt in cell_asm})
+        ridges.update({gt: np.empty(n_units) for gt in cell_asm})
+        passes.append((blocks, [s for s in cell_specs if len(s["pairs"]) > 1], scores_out))
 
     changes = OutcomeChanges(
         outcome_wide, {gkey: _mask_for(gkey) for gkey in registry}, unit_weights
     )
 
-    for lo in range(0, n_units, tile_units):
+    for (left_out, specs, target), lo in product(passes, range(0, n_units, tile_units)):
         hi = min(lo + tile_units, n_units)
 
         # One kcov table per group for this tile, shared across ALL cells.
@@ -1625,6 +1663,11 @@ def compute_conditional_cells_tiled(
                     x_grp[gkey],
                     bandwidth,
                     group_weights=w_grp[gkey],
+                    left_out=(
+                        None
+                        if left_out is None
+                        else _own_blocks(left_out, copies, slice(lo, hi), _mask_for(gkey))
+                    ),
                 ),
                 y_grp[gkey],
                 registry[gkey],
@@ -1639,7 +1682,7 @@ def compute_conditional_cells_tiled(
         outcome_tile = outcome_wide[lo:hi]
         s_tile = {k: v[lo:hi] for k, v in s_all.items()}
 
-        for spec in cell_specs:
+        for spec in specs:
             g = spec["g"]
             t = spec["t"]
             pairs = spec["pairs"]
@@ -1662,7 +1705,7 @@ def compute_conditional_cells_tiled(
             )
 
             if H == 1:
-                scores[(g, t)][lo:hi] = gen_out_tile[:, 0]
+                target[(g, t)][lo:hi] = gen_out_tile[:, 0]
                 continue
 
             omega_tile = _assemble_omega_tile(
@@ -1671,8 +1714,11 @@ def compute_conditional_cells_tiled(
             zero_floor = omega_zero_floor(
                 changes, g, t, pairs, period_to_col, y1_col, s_tile, never_treated_val
             )
-            w_units = _ridge_solve_weights(omega_tile, omega_ridge, zero_floor)
-            scores[(g, t)][lo:hi] = np.sum(w_units * gen_out_tile, axis=1)
+            if left_out is None and ridges:
+                ridges[(g, t)][lo:hi] = _ridge_size(omega_tile, omega_ridge)
+            ridge = None if left_out is None else ridges[(g, t)][lo:hi]
+            w_units = _ridge_solve_weights(omega_tile, omega_ridge, zero_floor, ridge)
+            target[(g, t)][lo:hi] = np.sum(w_units * gen_out_tile, axis=1)
 
     out: Dict[Tuple[float, float], Tuple[float, np.ndarray]] = {}
     for spec in cell_specs:
@@ -1685,6 +1731,9 @@ def compute_conditional_cells_tiled(
         # Eq 3.10 centring, as in compute_eif_cov.
         scale = treated_scale_vector(cohort_masks[spec["g"]], cohort_fractions.get(spec["g"], 0.0))
         out[gt] = (att_gt, s - scale * att_gt)
+        if gt in scores_out:
+            s = scores_out[gt]  # centred on their own mean, so that the EIF averages to zero
+            out[gt] = (att_gt, s - scale * float(np.average(s, weights=unit_weights)))
     return out
 
 
@@ -1693,10 +1742,17 @@ def compute_conditional_cells_tiled(
 # ---------------------------------------------------------------------------
 
 
+def _ridge_size(omega_stack: np.ndarray, omega_ridge: float) -> np.ndarray:
+    """``omega_ridge`` times the mean variance of each matrix."""
+    trace = np.trace(omega_stack, axis1=1, axis2=2)
+    return np.asarray(omega_ridge * np.maximum(trace / omega_stack.shape[1], 0.0))
+
+
 def _ridge_solve_weights(
     omega_stack: np.ndarray,
     omega_ridge: float,
     zero_floor: Union[float, np.ndarray] = 0.0,
+    ridge: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Batched ridge-regularized efficient weights for a stack of Omega*.
 
@@ -1715,6 +1771,8 @@ def _ridge_solve_weights(
         Relative ridge scale ``lam > 0``.
     zero_floor : float or ndarray, shape (n,)
         See :func:`~diff_diff.efficient_did_weights.omega_zero_floor`.
+    ridge : ndarray, shape (n,), optional
+        Added to the diagonals instead of ``omega_ridge`` times the mean variance.
 
     Returns
     -------
@@ -1735,8 +1793,7 @@ def _ridge_solve_weights(
     # in-kernel; the numpy chain builds its own om_ridged). Value-identical
     # on both backends.
     om = omega_stack if rest.size == n else omega_stack[rest]
-    trace = np.trace(om, axis1=1, axis2=2)
-    ridge = omega_ridge * np.maximum(trace / H, 0.0)
+    ridge = _ridge_size(om, omega_ridge) if ridge is None else ridge[rest]
     if (
         HAS_RUST_BACKEND
         and _rust_batched_ridge_chol_solve is not None

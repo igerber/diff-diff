@@ -2749,8 +2749,10 @@ def test_edid_names_a_one_unit_cohort_once():
     with pytest.warns(UserWarning, match="only 1 unit") as caught:
         replicate = edid(df, dict(survey_design=design))
     assert np.isfinite(replicate.se)  # replicate weights are not checked
-    # The one-unit cohort does not hide that the other groups have few units per moment
-    assert len([w for w in caught if "PT-All uses" in str(w.message)]) == 1
+    # The one-unit cohort does not hide that the next group counts as four clusters
+    (few,) = [w for w in caught if "PT-All estimates" in str(w.message)]
+    assert "only 4 clusters, so unequal in size" in str(few.message)
+    assert "in cohort 4." in str(few.message)
 
 
 def test_edid_replicate_weights_that_leave_one_control_warn():
@@ -2761,10 +2763,10 @@ def test_edid_replicate_weights_that_leave_one_control_warn():
         df[f"r{i}"] = df["w"] * np.where(df.unit % 4 == i, 0.5, 7 / 6)
     names = [f"r{i}" for i in range(4)]
     design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
-    with pytest.warns(UserWarning, match="only 1 unit in the control group") as caught:
+    with pytest.warns(UserWarning, match="only 1 cluster in the control group") as caught:
         result = edid(df, dict(survey_design=design))
     assert np.isfinite(result.se)
-    (warning,) = [w for w in caught if "PT-All uses" in str(w.message)]
+    (warning,) = [w for w in caught if "PT-All estimates" in str(w.message)]
     assert "whatever the assumption" in str(warning.message)
 
 

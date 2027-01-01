@@ -35,12 +35,12 @@ def callaway(data):
 
 def test_overall_estimate_covers_truth(results):
     assert results.att == pytest.approx(1.9797, abs=5e-4)
-    assert results.se == pytest.approx(0.0362, abs=2e-4)
+    assert results.se == pytest.approx(0.0376, abs=2e-4)
     assert results.conf_int[0] <= TRUE_ATT <= results.conf_int[1]
     assert_quotes_in_rendered(
         NB,
         [
-            "Estimate: 1.980  (SE 0.0362)",
+            "Estimate: 1.980  (SE 0.0376)",
             "The estimate is 1.98 with a 95% interval of [1.91, 2.05]",
         ],
     )
@@ -50,8 +50,8 @@ def test_pt_post_reproduces_callaway_santanna(results, callaway, data):
     post = EfficientDiD(pt_assumption="post").fit(data, **FIT)
     assert post.att == pytest.approx(callaway.att, abs=1e-10)
     assert post.se == pytest.approx(callaway.se, rel=1e-6)
-    assert results.se / post.se == pytest.approx(0.69, abs=0.005)
-    assert_quotes_in_rendered(NB, ["PT-All SE as a share of the PT-Post SE: 69%"])
+    assert results.se / post.se == pytest.approx(0.71, abs=0.005)
+    assert_quotes_in_rendered(NB, ["PT-All SE as a share of the PT-Post SE: 71%"])
 
 
 def test_gain_across_panels():
@@ -64,17 +64,17 @@ def test_gain_across_panels():
             EfficientDiD(pt_assumption="all").fit(panel, **FIT).se
             / CallawaySantAnna().fit(panel, **FIT).se
         )
-    assert np.mean(ratios) == pytest.approx(0.683, abs=1e-3)
-    assert min(ratios) == pytest.approx(0.631, abs=1e-3)
-    assert max(ratios) == pytest.approx(0.744, abs=1e-3)
-    assert_quotes_in_rendered(NB, ["between 0.63 and 0.74 in every panel and 0.68 on average"])
+    assert np.mean(ratios) == pytest.approx(0.725, abs=1e-3)
+    assert min(ratios) == pytest.approx(0.665, abs=1e-3)
+    assert max(ratios) == pytest.approx(0.788, abs=1e-3)
+    assert_quotes_in_rendered(NB, ["between 0.67 and 0.79 in every panel and 0.73 on average"])
 
 
 def test_hausman_pretest(data):
     hausman = EfficientDiD.hausman_pretest(data, **FIT)
-    assert hausman.p_value == pytest.approx(0.388, abs=1e-3)
+    assert hausman.p_value == pytest.approx(0.410, abs=1e-3)
     assert hausman.df == 7
-    assert_quotes_in_rendered(NB, ["p-value:   0.388", "(p = 0.388)"])
+    assert_quotes_in_rendered(NB, ["p-value:   0.410", "(p = 0.410)"])
 
 
 def test_event_study(results):
@@ -95,14 +95,14 @@ def test_bootstrap_agrees_with_analytical(data):
     # The two backends draw different multiplier weights: compare with the analytical
     # standard error rather than pinning the draws.
     for se in ses:
-        assert se == pytest.approx(0.0362, rel=0.03)
-    assert_quotes_in_rendered(NB, ["0.0362 to 0.0369"], surface="markdown")
+        assert se == pytest.approx(0.0376, rel=0.03)
+    assert_quotes_in_rendered(NB, ["0.0377 to 0.0383"], surface="markdown")
     assert_quotes_in_rendered(
         NB,
         [
-            "Bootstrap, rademacher    1.980   0.0363",
-            "Bootstrap, mammen        1.980   0.0369",
-            "Bootstrap, webb          1.980   0.0362",
+            "Bootstrap, rademacher    1.980   0.0377",
+            "Bootstrap, mammen        1.980   0.0383",
+            "Bootstrap, webb          1.980   0.0377",
         ],
         surface="output",
     )
@@ -127,8 +127,8 @@ def test_anticipation(data):
 
 def test_comparison_with_imputation(results, callaway, data):
     imputation = ImputationDiD().fit(data, **FIT)
-    assert abs(results.se / imputation.se - 1) < 0.02
-    assert results.se / callaway.se == pytest.approx(0.69, abs=0.01)
+    assert abs(results.se / imputation.se - 1) < 0.03
+    assert results.se / callaway.se == pytest.approx(0.71, abs=0.01)
 
 
 def test_notebook_builds_the_same_data():
