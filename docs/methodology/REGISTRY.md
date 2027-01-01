@@ -221,6 +221,10 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
       still counts, silently. With weights that differ by a factor of 1e6 or more, this already
       happens below about 1e-5. For leads, with weights that differ by 1e8, a covariate that is the
       lead but for about 1e-6 makes the count take the lead for absorbed, and it withholds nothing.
+      With equal weights a tiny policy plus a time trend of 1e8 times its size is also missed for a lead of `ImputationDiD`, which
+      then keeps its standard error silently. Two covariates that are the same but for a policy of about
+      5e-7 to 1e-6 of their size can do the opposite: the lead regression drops one of them, the count does not,
+      and the lead has no standard error, with the usual warning.
     - `LPDiD` resolves the survey design on the sample of each horizon (its Note on survey
       designs), and the count follows that. In a panel with gaps a census stratum can be incomplete
       there, and then its PSUs count, or a sampled stratum can keep one PSU, which
