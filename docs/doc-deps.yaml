@@ -43,6 +43,9 @@ groups:
     # more importantly, the whole staggered methodology would otherwise live
     # in a module with no path to REGISTRY.md.
     - diff_diff/_staggered_triple_diff_engine.py
+  sun_abraham:
+    - diff_diff/sun_abraham.py
+    - diff_diff/_sun_abraham_shares.py
   trop:
     - diff_diff/trop.py
     - diff_diff/trop_global.py
@@ -506,6 +509,9 @@ sources:
         section: "ChaisemartinDHaultfoeuille"
         type: methodology
         note: "Single source of truth for dCDH methodology, equations, deviations from R, and edge cases"
+      - path: docs/methodology/REPORTING.md
+        type: methodology
+        note: "How the reports state a withheld standard error (inference_notes)"
       - path: docs/api/chaisemartin_dhaultfoeuille.rst
         type: api_reference
       - path: README.md

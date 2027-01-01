@@ -461,8 +461,8 @@ estimated pre-periods exist).
   effect, so pass `compute_honest_did(results, l_vec=...)` for R parity.
   When `trends_linear=True`, bounds apply to the second-differenced
   estimand (parallel trends in first differences). Gaps in the horizon
-  grid from `trends_nonparam` support-trimming are handled by filtering
-  to the largest consecutive block with a warning.
+  grid from missing standard errors or `trends_nonparam` support-trimming
+  are handled by filtering to the largest consecutive block with a warning.
 
 ```python
 from diff_diff import compute_honest_did

@@ -276,7 +276,9 @@ ROWS = [
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         ),
         cr1_k=(21,),
-        tail_df=(280.0,) * 23,
+        # 15 cells, 7 event times, the overall ATT, and again the 5 event times that
+        # average several cohorts, once the variance of the cohort shares is added
+        tail_df=(280.0,) * 28,
         status="legitimate",
         reason=(
             "CR1 k = K_reference (D2 fixed: 15 cells + 6, no intercept col; "
@@ -625,7 +627,8 @@ ROWS = [
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         ),
         cr1_k=(21,),
-        tail_df=(59.0,) * 23,
+        # as in the residual twin
+        tail_df=(59.0,) * 28,
         status="legitimate",
         reason=(
             "t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - "
@@ -2126,7 +2129,8 @@ def test_sun_abraham_normal_moves_cells_and_aggregates_together(monkeypatch):
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         )
     _, tail_df = cap.snapshot()
-    assert len(tail_df) == 23, tail_df
+    # the same calls as in the sun_abraham_hc1 row
+    assert len(tail_df) == 28, tail_df
     assert all(v is None for v in tail_df), (
         "every safe_inference call — cells included — must be normal-theory "
         f"under 'normal'; captured {tail_df}"
