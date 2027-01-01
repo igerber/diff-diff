@@ -14,6 +14,7 @@ import diff_diff as dd
 from diff_diff._covariate_support import (
     ComparisonSupport,
     may_lack_directions,
+    share_outside_range,
     treatment_is_combination,
     uncovered_after_effects,
     uncovered_covariates,
@@ -1048,3 +1049,100 @@ class TestChangesInChanges:
         res, texts = self._run(df, method, n_bootstrap=30)
         assert texts == [] and np.isfinite(res.att)
         assert 10 <= res.n_bootstrap_valid < 30
+
+
+def _overlap_panel(comparison_x, treated_x=(-1.0, -0.25, 0.25, 1.0), n_per=40):
+    """Untreated trends move with x squared, which a logit linear in x cannot show."""
+    rows = []
+    unit = 0
+    for g, values in ((2, treated_x), (0, comparison_x)):
+        for x in values:
+            for k in range(n_per):
+                change = 4 * x * x + (0.5 if k % 2 else -0.5) + (g > 0)
+                rows += [(unit, 1, g, x, 0.0), (unit, 2, g, x, change)]
+                unit += 1
+    return pd.DataFrame(rows, columns=["unit", "time", "g", "x", "y"])
+
+
+class TestPoorOverlap:
+    """Treated units outside the range of the comparison units (REGISTRY, CallawaySantAnna)."""
+
+    MARK = "poor overlap in"
+
+    def _fit(self, df, method="ipw", design=None, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = dd.CallawaySantAnna(estimation_method=method, **kwargs).fit(
+                df, "y", "unit", "time", "g", covariates=["x"], survey_design=design
+            )
+        return res, [str(w.message) for w in caught if self.MARK in str(w.message)]
+
+    def test_share(self):
+        treated = np.array([[0.0, 5.0], [2.0, 0.0], [0.5, 0.5], [1.0, 1.0]])
+        comparison = np.array([[0.0, 0.0], [1.0, 1.0], [9.0, 9.0]])
+        assert share_outside_range(treated, comparison) == 0.0
+        # The third comparison unit has no weight: one covariate outside is enough.
+        w_c = np.array([1.0, 2.0, 0.0])
+        assert share_outside_range(treated, comparison, None, w_c) == 0.5
+        w_t = np.array([3.0, 0.0, 1.0, 0.0])
+        assert share_outside_range(treated, comparison, w_t, w_c) == 0.75
+        assert share_outside_range(treated[:0], comparison) == 0.0
+        assert share_outside_range(treated * np.nan, comparison) == 0.0
+
+    def test_share_ignores_rounding(self):
+        assert share_outside_range(np.array([[0.1 + 0.2]]), np.array([[0.0], [0.3]])) == 0.0
+
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_named_whether_units_left_or_never_were_there(self, method, panel):
+        full = _overlap_panel((-1.0, -0.25, 0.25, 1.0))
+        far = (full.g == 0) & (full.x.abs() == 1)
+        results = []
+        for df in (full, full[~far], full.assign(x=full.x.where(~far))):
+            if not panel:
+                df = df.assign(unit=np.arange(len(df)))
+            results.append(self._fit(df, method, panel=panel))
+        (complete, none), (absent, m_absent), (blank, m_blank) = results
+        assert none == []
+        assert complete.att == pytest.approx(1.0)
+        for res, messages in ((absent, m_absent), (blank, m_blank)):
+            assert res.att == pytest.approx(2.875)  # the true effect is 1
+            assert len(messages) == 1
+            assert "1 ATT(g,t) cell(s): (2, 2) (50%)" in messages[0]
+            assert "may be wrong" in messages[0]
+
+    def test_below_half_and_reg_are_silent(self):
+        fewer = _overlap_panel((-0.25, 0.25), treated_x=(-0.25, 0.25, 1.0))
+        assert self._fit(fewer)[1] == []
+        half = _overlap_panel((-0.25, 0.25))
+        assert self._fit(half, "reg")[1] == []
+        assert len(self._fit(half)[1]) == 1
+
+    def test_survey_weights_decide_the_share(self):
+        df = _overlap_panel((-0.25, 0.25), treated_x=(-0.25, 0.25, 1.0))
+        design = dd.SurveyDesign(weights="w")
+        assert self._fit(df.assign(w=1.0), design=design)[1] == []
+        heavy = df.assign(w=np.where(df.x == 1.0, 4.0, 1.0))
+        (message,) = self._fit(heavy, design=design)[1]
+        assert "(2, 2) (67%)" in message
+        assert "by their survey weight" in message
+
+    def test_repeated_cross_sections_compare_within_a_period(self):
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame({"unit": np.arange(400)})
+        df["time"] = 1 + df.unit % 2
+        df["g"] = np.where(df.unit % 4 < 2, 2, 0)
+        df["x"] = rng.integers(0, 2, 400) + 2.0 * (df.time == 2)
+        df["y"] = rng.normal(size=400)
+        # Both groups move from {0, 1} to {2, 3}: they overlap in each period.
+        assert self._fit(df, panel=False)[1] == []
+        df.loc[(df.g == 2) & (df.time == 2), "x"] += 5.0
+        (message,) = self._fit(df, panel=False)[1]
+        assert "(2, 2) (100%)" in message
+        assert "within each of the two periods" in message
+
+    def test_jackknife_reports_it_once(self):
+        df = _overlap_panel((-0.25, 0.25), n_per=10)
+        df["c"] = df.unit % 5
+        messages = self._fit(df, vcov_type="jackknife", cluster="c")[1]
+        assert len(messages) == 1
