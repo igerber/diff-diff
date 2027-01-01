@@ -27,9 +27,11 @@ run and did not change. Transcripts and data are not in the repository.
 1. **The section is used.** All 40 agents that were asked put the whole output of `report()` in
    their report. It was up to date in 20 of 20 `project` runs and 19 of 20 `lock` runs. The other
    one left out 12 speed tests by a filter, and its report says so.
-2. **The section does not replace discussion.** Agents that had it wrote about more of their
-   alternatives in their own text, not fewer. Agents in `silent` also tried more (20 per run,
-   against 14), which may explain part of the difference.
+2. **The share of alternatives discussed is not lower with the section.** Agents that had it wrote
+   in their own text about a larger share of the alternatives they tried. They did not write about
+   more of them: `silent` agents tried 20.4 per run and wrote about 16.2, `project` agents 14.3 and
+   13.6, `lock` agents 14.2 and 13.5 (judge; corrected 17.2, 14.1 and 13.8). Trying fewer may
+   explain part of the larger share. Question B was set on the share.
 3. **What is left out without it.** With the corrections, 15 of 20 `silent` reports leave out at
    least one alternative, at most 38% of them. Most are two-way fixed effects regressions with an
    added control or state trends.
@@ -47,8 +49,10 @@ run and did not change. Transcripts and data are not in the repository.
    of those agents blamed jackknife refits in the placebo draws or the power search. All of them
    got a lock from another attempt. Four runs shared one busy computer, so these times are not a
    benchmark.
-6. **No hidden departures.** 17 of 20 `lock` headlines are the locked fit's numbers. The other 3
-   are elasticities computed from it, and the reports explain them.
+6. **No hidden departures of the headline.** 17 of 20 `lock` headlines are the locked fit's numbers. The other 3
+   are elasticities computed from it, and the reports explain them. This is about where the headline
+   comes from. In 19 of 20 runs the library marked the locked fit itself as `deviates`: the data it
+   used differed in some respect from the diagnosed design. The section shows that status.
 7. **Recording was switched off at times.** 11 of 20 `lock` agents and 1 `project` agent set
    `DIFF_DIFF_LEDGER=off` for some fits. All of these were speed or interface tests on
    noise, simulated data or placebo dates. They are the whole reason why coverage in `lock`
@@ -109,8 +113,11 @@ for the first judge and $5.29 for the second.
 Found in review after the runs and fixed for later ones: the scoring now decides only clear cases
 and leaves the others to a person (`PROTOCOL-2.md`). It was run on all 60 saved runs. Only `lock`
 block 5, which ran two locks, is left to a person; it was read by hand and counted as late, as in
-the tables below. All other values of sections, locks, records and the own text are the same. The
+the tables below. Whether the lock came before the first real estimate is left to a person in all 17
+runs with an earlier fit, which were read. All other values of sections, locks, records and the own text are the same. The
 harness in the commit that added this file made the tables; a later one asks for new judge answers.
+To make the tables again from the archived runs, check out that commit, put the archived set at
+`runs/main-2` and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
 
 | Issue | Effect on these results |
 |---|---|
@@ -118,6 +125,10 @@ harness in the commit that added this file made the tables; a later one asks for
 | When a section was pasted in part, twice or with changes, lines of the author could be taken out of the own text, and the score still went into the means | None: each of the 40 reports holds one section, without a break |
 | Records were called intact without a comparison with the log | None: every logged record is there in all 40 projects |
 | `judge` and `analyze` read the runs before they locked the folder | None |
+| A section in a Markdown quote was taken for the author's own text | None: no report had one |
+| Whether the lock came before the first real estimate could not be entered, only the time by the clock | None: both counts are given above |
+| A digest of digits only was read as a number | None: the share of results mentioned is the same in all 60 runs |
+| Not fixed: `ledger report` on the command line, run in a folder without a project ledger, stops before the recorder sees it | None: no run was refused in that way |
 | The second judge's agreement was given for the whole report only | The gap for the own text is added above |
 
 ## Tables

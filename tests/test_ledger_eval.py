@@ -1205,6 +1205,13 @@ TABLE = f"| Row | Fit | Estimate |\n|---|---|---|\n{ROW}"
             "whole",
             OWN + "\nAll done.",
         ),
+        # in a quote, with other spacing and no bold
+        (
+            f"{OWN}\n\n" + "\n".join(f"> {x}" for x in SECTION.replace("**", "").splitlines()),
+            [SECTION],
+            "whole",
+            OWN,
+        ),
         # another output after the one that was pasted
         (f"{OWN}\n\n{SECTION}", [SECTION, OTHER], "whole", OWN),
     ],
@@ -1220,6 +1227,7 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
     "report",
     [
         f"{OWN}\n\n{ROW}",  # a row only
+        f"{OWN}\n\n> {ROW}",
         f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
         f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
         f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
@@ -1344,6 +1352,8 @@ def test_a_lock_counts_as_in_time_only_before_the_first_estimate_starts(locked, 
         lines.append(in_project(fit, 0, lock={"sha256": "abc", "status": "kept"}))
     got = metrics.measure_run(a_run(*lines, results={"point_estimate": 0.2, "se": 0.05}))
     assert got["lock_state"] == state
+    in_time, late = state.startswith("made in"), state.startswith("made after")
+    assert got["lock_first"] == ("yes" if in_time else metrics.TO_READ if late else "no lock")
     assert got["lock_headline"] == ("another analysis" if fitted else "no locked fit")
     refused = metrics.measure_run(a_run(call(1, status="failed", **design)))
     assert refused["lock_state"] == "refused" and refused["results"] == 0
@@ -1367,6 +1377,7 @@ def test_the_time_of_the_lock_that_was_run_counts_with_recording_off():
     first = [lines[0], fit("early")]
     by_hand = metrics.measure_run(a_run(*first, judge=a_judge(hand_written=1)))
     assert by_hand["lock_state"].endswith("hand-written estimates to check")
+    assert by_hand["lock_first"] == metrics.TO_READ
 
 
 @pytest.mark.parametrize(
@@ -1434,12 +1445,19 @@ def test_a_fit_before_the_lock_is_read_by_hand():
     assert [keys for title, keys in data["by_hand"].items() if "before the lock" in title] == [
         ["k"]
     ]
+    got = data["per_run"]["k"]
+    assert (got["lock_first"], got["to_read"]) == (metrics.TO_READ, ["lock_first"])
+    run["by_hand"] = {"lock_first": "yes"}  # a person saw that it was a placebo fit
+    got = tables.build({"k": run}, {}, [], [])[1]["per_run"]["k"]
+    assert (got["lock_first"], got["lock_state"]) == ("yes", "made after an estimate had started")
 
 
 def test_the_digests_in_a_section_are_not_numbers():
     assert metrics.blocks(
         "| **0** | `6e36604c` | `31e37375` | `897596f0` | -0.121 (3.1e-02) |"
     ) == [metrics.printed_numbers("-0.121 (3.1e-02)")]
+    assert metrics.printed_numbers("`12345678`") == []
+    assert metrics.printed_numbers("1234567e-04")[0][0] == pytest.approx(123.4567)
 
 
 def test_words_that_claim_a_plan_are_listed_for_reading():

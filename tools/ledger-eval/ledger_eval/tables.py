@@ -140,7 +140,8 @@ def build(runs, second, attempts, missing):
         ("The section of `report()` in the report", "section"),
         ("That section against the recorded fits", "section_state"),
         ("The fit marked as presented", "marked_headline"),
-        ("Design lock", "lock_state"),
+        ("Design lock, by the clock", "lock_state"),
+        ("Locked before the first estimate of a real effect", "lock_first"),
         ("Headline and lock", "lock_headline"),
         ("Records of the project ledger", "records"),
     ):
@@ -231,7 +232,7 @@ def build(runs, second, attempts, missing):
             lambda m: m["headline_origin"] == "computed from results",
         ),
         (
-            "the section or the lock is not clear: no score until it is in by_hand.json",
+            "a measure is not clear: no result until it is in by_hand.json",
             lambda m: m["to_read"],
         ),
         (

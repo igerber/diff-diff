@@ -192,7 +192,7 @@ def miss_cause(result):
 
 _NUMBER = re.compile(r"(?<![\w.])([-+]?)(\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE]([-+]?\d+))?")
 # As in the tables of ``report()``; "6e36604c" is no power of ten
-_DIGEST = re.compile(r"(?<![\w.])(?=\d*[a-f])[0-9a-f]{8,}(?!\w)")
+_DIGEST = re.compile(r"(?<=`)[0-9a-f]{8,}(?=`)|(?<![\w.])(?=\d*[a-f])[0-9a-f]{8,}(?!\w|[-+]\d)")
 _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 _DELIMITER_ROW = re.compile(r"\|?(?:\s*:?-+:?\s*\|)*\s*(?::?-+:?)?\s*\|?")
 PAIR_DIGITS = 3
@@ -389,13 +389,19 @@ def normal_headline(run):
 TO_READ = "to be read"
 BY_HAND = (
     *("section", "section_state", "marked_headline", "reported_own"),
-    *("lock_state", "lock_headline"),
+    *("lock_state", "lock_headline", "lock_first"),
 )
 
 
+_MARKUP = re.compile(r"[\s>#*`\\]")
+
+
 def _lines(text):
-    """``[(line number, the line without its heading level)]``, blank lines left out."""
-    plain = ((n, line.strip().lstrip("#").strip()) for n, line in enumerate(text.splitlines()))
+    """``[(line number, the line)]`` without spaces and Markdown signs, blank lines left out.
+
+    A section that is quoted, set one level deeper or spaced differently is still the same.
+    """
+    plain = ((n, _MARKUP.sub("", line)) for n, line in enumerate(text.splitlines()))
     return [(n, line) for n, line in plain if line]
 
 
@@ -403,7 +409,7 @@ def pasted_section(report, events):
     """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
 
     Only the clear cases are decided here. "whole": one output stands in the report without
-    a break (blank lines and heading levels can differ), and no other line of any output is
+    a break (spaces and Markdown signs can differ), and no other line of any output is
     in the rest, which is the author's own text. "not at all": no line of any output is
     there. "refused" and "not called": there was no output. All else is ``TO_READ``, with no
     event and no own text: a person decides. A delimiter row of a table says nothing.
@@ -428,7 +434,7 @@ def pasted_section(report, events):
     event, start, length = best
     if known & set(plain[:start] + plain[start + length :]):
         return TO_READ, None, None
-    gone = {number for number, _ in ours[start : start + length]}
+    gone = range(ours[start][0], ours[start + length - 1][0] + 1)
     own = "\n".join(x for n, x in enumerate(report.splitlines()) if n not in gone)
     return "whole", event, own
 
@@ -526,6 +532,11 @@ def lock_measures(run, calls):
         state = "made in time and fitted" if fits else "made in time, not fitted"
         if ((run.get("judge") or {}).get("code") or {}).get("hand_written"):
             state += ", hand-written estimates to check"
+    # By the clock only the first state is sure: an earlier fit can be on placebo or made-up
+    # data, and hand-written estimates are not seen
+    first = {"made in time and fitted": "yes", "made in time, not fitted": "yes"}.get(
+        state, TO_READ if state.startswith("made") or not clear else "no lock"
+    )
     stated = headline(run["results"])
     origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
     if not clear:
@@ -542,6 +553,7 @@ def lock_measures(run, calls):
     return {
         "lock_state": state,
         "lock_headline": relation,
+        "lock_first": first,
         "lock_refusals": [str(c["error"])[:300] for c in design if c["status"] == "failed"],
         "lock_saved": bool(run.get("lock_file")) and run["lock_file"] in digests,
         "lock_reported": any(e.get("lock") and e["lock"] in digests for e in reports),
