@@ -791,22 +791,32 @@ def test_a_unit_drawn_with_certainty_with_unbalanced_replicates(method, common, 
 
 
 @pytest.mark.parametrize("common", [1.0, 3.0])
-def test_a_sampled_unit_whose_own_replicate_has_scale_zero(common):
-    """Its factor is the same in the other replicates, but it was not drawn with
-    certainty. By hand: the scores without one PSU are -0.5, -0.5, 0.25 and 0.25."""
+@pytest.mark.parametrize("own", ["deleted", "empty", "none"])
+def test_a_sampled_unit_with_the_same_factor_in_the_replicates_that_count(own, common):
+    """Its own replicate has scale zero, with or without weights, or is missing. The
+    replicates have equal totals, so the full sample's factor is 1. By hand: the scores
+    without one PSU are -0.5, -0.5, 0.25 and 0.25."""
     data = _panel([(1, 0, 0, 5), (2, 0, 1, 5), (NEVER, 0, 2, 5), (NEVER, 0, 3, 5)], n_periods=4)
     data["outcome"] = np.where((data["group"] == 1) & (data["period"] >= 1), 3.0, 0.0)
-    factors, columns = common * 4 / 3 * (1 - np.eye(4)), [f"r{j}" for j in range(4)]
-    data = pd.concat([data, pd.DataFrame(factors[data["psu"]], columns=columns)], axis=1)
+    factors, scales, expected = 4 / 3 * (1 - np.eye(4)), [0.75, 0.75, 0.75, 0], 0.75
+    if own == "empty":
+        factors[:, 3] = 0.0
+    elif own == "none":
+        factors = np.vstack([1.75 * (1 - np.eye(3)), np.full(3, 0.5)])
+        scales = [2 / 3] * 3
+        expected = np.sqrt(2 / 3 * (((factors - 1).T @ [-0.5, -0.5, 0.25, 0.25]) ** 2).sum())
+    columns = [f"r{j}" for j in range(factors.shape[1])]
+    values = common * factors[data["psu"]]
+    data = pd.concat([data, pd.DataFrame(values, columns=columns)], axis=1)
     design = SurveyDesign(
         weights="pw",
         replicate_weights=columns,
         replicate_method="JK1",
-        replicate_rscales=[0.75, 0.75, 0.75, 0],
+        replicate_rscales=scales,
         mse=True,
     )
     r, _ = _fit(data, L_max=1, design=design)
-    assert r.event_study_effects[1]["se"] == pytest.approx(0.75, rel=1e-8)
+    assert r.event_study_effects[1]["se"] == pytest.approx(expected, rel=1e-8)
     groups, ones = np.arange(4), np.ones(4)
     resolved = design.resolve(data.groupby("group", as_index=False).first())
     codes = _replicate_group_psus(resolved, groups, groups, ones, 4)

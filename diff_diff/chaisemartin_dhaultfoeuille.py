@@ -5381,8 +5381,7 @@ def _replicate_group_psus(
     replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
     columns = _variance_replicate_columns(resolved)
     assert columns is not None
-    weighted = np.asarray((replicates > 0).any(axis=0))
-    columns = columns[weighted[columns]]
+    columns = columns[np.asarray((replicates > 0).any(axis=0))[columns]]
     if not len(columns) or not len(rows):
         return codes
     rep_scale = _replicate_scale_of_weights(resolved)
@@ -5399,7 +5398,7 @@ def _replicate_group_psus(
         return np.bincount(cell, weights=in_replicate) / of_group
 
     if resolved.mse:
-        center = np.full(len(present), _full_sample_factor(factor, np.flatnonzero(weighted)))
+        center = np.full(len(present), _full_sample_factor(resolved, factor))
     else:
         center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
     moved = np.zeros(len(present), dtype=bool)
@@ -7437,20 +7436,27 @@ def _linked(factors: np.ndarray) -> np.ndarray:
     return label
 
 
-def _full_sample_factor(factor: Any, replicates: np.ndarray) -> float:
+def _full_sample_factor(resolved: Any, factor: Any) -> float:
     """The factor that stands for the full sample under ``mse=True``, where ``factor(r)``
-    gives those of all units in replicate ``r``.
+    gives those of all units in replicate ``r``, on the scale of the full weights.
 
-    It is 1, unless a unit has the same factor in every replicate, as one drawn with
-    certainty has: then it is that unit's, which is not 1 when the replicates' totals do
-    not balance. ``replicates`` include those with scale zero, since a sampled unit can be
-    left out in one of them only."""
+    It is 1 when all replicates have the same total weight: their scale is then known.
+    Otherwise it is the factor of a unit that has the same one in every replicate, as one
+    drawn with certainty has, or 1 without such a unit. Replicates with scale zero count
+    here, since a sampled unit can be left out in one of them only."""
+    weights = np.asarray(resolved.weights, dtype=np.float64)
+    of_row = (weights > 0) * (1.0 if resolved.combined_weights else weights)
+    all_weights = np.asarray(resolved.replicate_weights, dtype=np.float64)
+    replicates = np.flatnonzero((all_weights > 0).any(axis=0))
+    totals = np.array([of_row @ all_weights[:, r] for r in replicates])
+    if np.ptp(totals) <= 1e-9 * totals.max():
+        return 1.0
     low, high = np.inf, 0.0
     for r in replicates:
         value = factor(r)
         low, high = np.minimum(low, value), np.maximum(high, value)
     constant = np.atleast_1d(low)[np.atleast_1d(high - low <= _SAME_FACTOR * high)]
-    if len(replicates) < 2 or not len(constant):
+    if not len(constant):
         return 1.0
     return float(constant[np.argmin(np.abs(constant - 1.0))])
 
@@ -7541,7 +7547,7 @@ def _replicate_units(
         for k in range(len(columns)):
             center += deviations[:, k] / len(columns)
     elif len(columns):
-        center[:] = _full_sample_factor(cell_factor, np.flatnonzero((all_weights > 0).any(axis=0)))
+        center[:] = _full_sample_factor(resolved, cell_factor)
     deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
