@@ -597,7 +597,7 @@ what is reconciled.
     likely have caught it."
   - `>= 0.25 and < 1.0` &rarr; `moderately_powered` &mdash; "the test
     is informative but not definitive; see the sensitivity analysis
-    below for bounded-violation guarantees."
+    below for intervals that allow for violations."
   - `>= 1.0` &rarr; `underpowered` &mdash; "the test has limited
     power &mdash; a non-rejection does not prove the assumption. See
     the HonestDiD sensitivity analysis below for a more reliable

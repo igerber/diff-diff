@@ -24,6 +24,8 @@ Three restriction types are supported:
 3. **Smoothness relative to the pre-period (ΔSDRM)**, ``method="combined"``: Post-treatment
    second differences of the violations are bounded by M̄ times the largest pre-treatment one.
    A linear difference in trends is allowed for, and M̄ does not depend on the outcome's units.
+   This needs coefficients that are all measured from one reference period
+   (``base_period="universal"`` for :class:`~diff_diff.CallawaySantAnna`).
    At least two pre-treatment periods besides the reference are needed.
 
 **The robust interval.** It allows for the sampling error in the pre-treatment coefficients as well
@@ -31,7 +33,9 @@ as in the post-treatment ones. For smoothness it is the optimal fixed-length int
 (``ci_method`` ``"FLCI"``). For the two relative restrictions it is the conditional least-favorable hybrid
 interval (``"C-LF"``), the default of the R package: it is usually wider than the identified set plus the
 usual margin when the pre-treatment coefficients are noisy, and need not be symmetric around the
-estimate.
+estimate. Its coverage rests on the joint covariance of all event-study coefficients. Results that
+carry only standard errors, such as those of :class:`~diff_diff.ChaisemartinDHaultfoeuille`, are
+treated as uncorrelated, and the interval can then cover less often than its level says.
 
 **Before the study has run.** :meth:`~diff_diff.HonestDiD.power_by_M` plans the
 sensitivity analysis for a design that has no outcome yet. Give it a

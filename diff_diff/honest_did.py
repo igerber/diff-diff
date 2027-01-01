@@ -3911,9 +3911,11 @@ class HonestDiD(BaseEstimator):
         Notes
         -----
         Under random assignment these are powers when parallel trends hold in
-        the placebo draws; under ``method="smoothness"`` a linear difference
-        in trends between treated and never-treated units does not change
-        them. With declared treated units the placebo dates keep the declared
+        the placebo draws; under ``method="smoothness"`` and
+        ``method="combined"`` a linear difference in trends between treated
+        and never-treated units does not change them, if all coefficients are
+        measured from one reference period (``base_period="universal"`` for
+        ``CallawaySantAnna``). With declared treated units the placebo dates keep the declared
         set's own historical trend difference from its controls (even when
         both size checks pass), and under ``method="relative_magnitude"`` that
         difference enters the bound. Effects that differ
@@ -4157,8 +4159,8 @@ class HonestDiD(BaseEstimator):
         """
         Find the breakdown value directly using binary search.
 
-        The breakdown value is the smallest M where the robust confidence
-        interval loses the significance or sign it has at M = 0. It then
+        The breakdown value is the first M found by the search where the robust
+        confidence interval loses the significance or sign it has at M = 0. It then
         includes zero. For ``method="smoothness"`` M is
         in the outcome's units, so rescaling the outcome rescales it.
 

@@ -2674,7 +2674,7 @@ def _render_summary(schema: Dict[str, Any]) -> str:
         sens_tail_major = " pending the sensitivity analysis below" if sens_ran else ""
         sens_tail_alongside = " alongside the sensitivity analysis below" if sens_ran else ""
         sens_tail_see_bounded = (
-            " See the sensitivity analysis below for bounded-violation guarantees."
+            " See the sensitivity analysis below for intervals that allow for violations."
             if sens_ran
             else ""
         )

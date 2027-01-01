@@ -5574,7 +5574,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             " Interpret the headline alongside the sensitivity analysis below." if sens_ran else ""
         )
         sens_tail_bounded = (
-            " See the sensitivity analysis below for bounded-violation guarantees."
+            " See the sensitivity analysis below for intervals that allow for violations."
             if sens_ran
             else ""
         )
