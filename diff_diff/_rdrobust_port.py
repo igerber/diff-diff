@@ -571,15 +571,17 @@ def _constant_takeup_stop(
     kernel weight in the pilot window, whose half-width is ``width``.
     """
     near = {"left": t_l[pilot_l], "right": t_r[pilot_r]}
-    flat = {side: t for side, t in near.items() if t.shape[0] > 0 and bool(np.all(t == t[0]))}
+    if not all(t.shape[0] for t in near.values()):
+        return  # an empty side has its own error
+    flat = {side: t for side, t in near.items() if bool(np.all(t == t[0]))}
     if not flat:
         return
     if len(flat) == 2 and flat["left"][0] == flat["right"][0]:
         raise ValueError(
             "Fuzzy RD: take-up does not vary near the cutoff (all "
             f"{pilot_l.sum() + pilot_r.sum()} observations within {width:.4g} of it have "
-            f"take-up {flat['left'][0]:g}). There is no jump in take-up to divide by, so no "
-            "bandwidth can be selected and there is no fuzzy effect to estimate at this cutoff."
+            f"take-up {flat['left'][0]:g}). They show no jump in take-up to divide by, so no "
+            "bandwidth can be selected and the fuzzy effect cannot be estimated from them."
         )
     where = " and ".join(
         f"{t.shape[0]} on the {side} have take-up {t[0]:g}" for side, t in flat.items()

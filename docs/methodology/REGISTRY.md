@@ -7071,7 +7071,8 @@ per-side and comb chains.
   window: exactly for a level of 0, up to rounding for other levels. The port
   then refuses the selection with a `ValueError` (documented deviation; R
   divides, which gives opaque errors or a bandwidth that rounding decides).
-  With the same level on both sides there is no jump and no fuzzy effect. If
+  With the same level on both sides the window shows no jump to divide by,
+  although the population can have one. If
   only one side is flat, or the two levels differ, the jump can exist, and
   `sharpbw=True` selects without take-up. A side that is flat over its whole
   range switches to that by itself (`perf_comp`). When selection succeeds, the

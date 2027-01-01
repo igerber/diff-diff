@@ -504,7 +504,7 @@ class TestFuzzyFlatTakeupInPilotWindow:
     @pytest.mark.parametrize("bwselect", ["mserd", "cercomb2"])
     def test_same_takeup_on_both_sides(self, seed, level, bwselect):
         rd = RegressionDiscontinuity(bwselect=bwselect)
-        with pytest.raises(ValueError, match="does not vary near the cutoff.*no fuzzy effect"):
+        with pytest.raises(ValueError, match="does not vary near the cutoff.*show no jump"):
             rd.fit(self._df(seed, level, level), "y", "x", takeup="t")
 
     def test_covariates_and_units_of_the_running_variable(self):
