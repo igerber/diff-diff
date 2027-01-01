@@ -45,7 +45,6 @@ groups:
     - diff_diff/_staggered_triple_diff_engine.py
   sun_abraham:
     - diff_diff/sun_abraham.py
-    - diff_diff/_sun_abraham_shares.py
   trop:
     - diff_diff/trop.py
     - diff_diff/trop_global.py
@@ -336,6 +335,21 @@ sources:
         type: user_guide
 
   # ── SunAbraham ──────────────────────────────────────────────────────
+
+  # Used by SunAbraham and WooldridgeDiD
+  diff_diff/_cohort_shares.py:
+    drift_risk: medium
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "SunAbraham"
+        type: methodology
+      - path: docs/methodology/REGISTRY.md
+        section: "WooldridgeDiD"
+        type: methodology
+      - path: docs/api/staggered.rst
+        type: api_reference
+      - path: docs/api/wooldridge_etwfe.rst
+        type: api_reference
 
   diff_diff/sun_abraham.py:
     drift_risk: medium

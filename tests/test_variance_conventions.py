@@ -260,7 +260,9 @@ ROWS = [
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         ),
         cr1_k=(15,),
-        tail_df=(286.0,) * 10,
+        # 6 treated and 3 other cells and the overall ATT, which is inferred again once the
+        # variance of the cohort shares is added
+        tail_df=(286.0,) * 11,
         status="legitimate",
         reason=(
             "CR1 k = K_reference (D2 fixed: 9 cells + T = 15, no intercept "
@@ -614,7 +616,8 @@ ROWS = [
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         ),
         cr1_k=(15,),
-        tail_df=(59.0,) * 10,
+        # as in the residual twin
+        tail_df=(59.0,) * 11,
         status="legitimate",
         reason=(
             "t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - "

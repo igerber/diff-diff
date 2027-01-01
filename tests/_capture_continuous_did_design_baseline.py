@@ -2,10 +2,13 @@
 
 Designs with strata, a finite-population correction, PSUs or replicate weights take
 the standard errors of the overall ATT, the event study, ``ATT(d)`` and the discrete
-``ACRT`` from a jackknife (issue #1015). Their estimates stay as they were, and so
-does the inference of the spline ``ACRT``, which uses no control mean, and every
-result of a fit without a design or with weights only. Run on the UNMODIFIED tree,
-once per backend; each run writes its own section of
+``ACRT`` from a jackknife (issue #1015), and the spline ``ACRT`` too where doses or
+cohorts are averaged (issue #1446). Their estimates stay as they were, and so does
+every result of a fit without a design or with weights only. The stored inference of
+the spline ``ACRT`` is the one with the jackknife switched off.
+
+Do not run this again: ``old_kit`` can only come from a tree before issue #1015's
+change. It was run on that tree, once per backend; each run wrote its own section of
 ``tests/data/continuous_did_design_baseline.json``::
 
     DIFF_DIFF_BACKEND=python python -m tests._capture_continuous_did_design_baseline
@@ -59,7 +62,8 @@ DESIGNS = {
     "jk1": _JK1,
     "brr": _BRR,
 }
-#: Every result of these stays; of the others only the estimates and the spline slopes.
+#: Every result of these stays; of the others only the estimates, and the spline slopes
+#: without the jackknife.
 FULL = ("none", "weights", "aweights", "fweights")
 
 

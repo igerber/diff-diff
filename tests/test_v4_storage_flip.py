@@ -518,10 +518,7 @@ def test_wooldridge_aggregate_simple_writes_canonical_fields():
         + n_g[3] * (gt[(3, 3)]["att"] + gt[(3, 4)]["att"])
     ) / (n_g[2] * 3 + n_g[3] * 2)
     with warnings.catch_warnings():
-        warnings.simplefilter("error", FutureWarning)
-        # cohort_share inference fails closed with a documented UserWarning
-        # (paper W2025 Section 7.5); only FutureWarning is under test here.
-        warnings.simplefilter("ignore", UserWarning)
+        warnings.simplefilter("error")
         res.aggregate("simple", weights="cohort_share")
     # On a balanced panel cell and cohort-share weights coincide, so the value
     # need not CHANGE - the point is that the canonical-field WRITE path ran

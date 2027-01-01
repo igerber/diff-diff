@@ -31,7 +31,7 @@ rings=[0, 100].
 | `did_fixed_effects_hc1_cluster_unit` | 7 | 294 | **legitimate** | K_reference (D1 fixed): 66 visible minus the 59 cluster-nested unit dummies -> identical SE to did_absorb (documented deviation from a literal explicit-dummy R comparison, which counts all 66) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `did_plain_hc1_cluster_unit` | 4 | 356 | **legitimate** | no absorbed FE: visible k is the whole design; nothing is omitted. Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `twfe_hc1_cluster_unit_time_post` | 3 | 298 | **legitimate** | K_reference (D2 fixed): 2 visible + rank(post given unit) = 1; matches fixest cluster arm at rel 0 (committed golden) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
-| `wooldridge_hc1_within` | 15 | 286, 286, 286, 286, 286, 286, 286, 286, 286, 286 | **legitimate** | CR1 k = K_reference (D2 fixed: 9 cells + T = 15, no intercept col -> +1 term; jwdid arms at ratio 1.0); tail df converged in 3.9 (M-127): the default-hc1 arms use t(residual df = n - k_kept - absorbed rank) via the df_convention knob (was silent normal theory); G-1 under 'cluster', z under 'normal' Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
+| `wooldridge_hc1_within` | 15 | 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286 | **legitimate** | CR1 k = K_reference (D2 fixed: 9 cells + T = 15, no intercept col -> +1 term; jwdid arms at ratio 1.0); tail df converged in 3.9 (M-127): the default-hc1 arms use t(residual df = n - k_kept - absorbed rank) via the df_convention knob (was silent normal theory); G-1 under 'cluster', z under 'normal' Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `sun_abraham_hc1` | 21 | 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280 | **legitimate** | CR1 k = K_reference (D2 fixed: 15 cells + 6, no intercept col; fixest sunab parity ~5e-15); D4 fixed in 3.9 (M-127): cells AND aggregates share the saturated fit's residual df under the df_convention knob (aggregates previously dropped to normal theory inside the same fit) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `stacked_did_hc1` | 6 | 309, 309, 309 | **legitimate** | L1: k_total is clubSandwich CR1S by construction (stacked_did.py pins vcovCR(type='CR1S') at atol=1e-10); tail df converged in 3.9 (M-127): t(pooled residual df n_eff - k_kept) via the df_convention knob (was silent normal theory; stacked rows make the residual df large, so z -> t is a convention alignment) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `lpdid_pre2_post2` | 4, 4, 5, 5, 5, 6 | 59, 59, 59, 59, 59, 59 | **legitimate** | L2: G-1 tail df (Stata/fixest convention) — since 3.9 the df_convention='cluster' DEFAULT on LPDiD (bit-identical; adopted at 3.9, the library-wide default since the 4.0 flip) |
@@ -49,7 +49,7 @@ rings=[0, 100].
 | `spillover_cluster_unit` | — | 358, 358 | **legitimate** | L3: Wave D Gardner-GMM two-stage sandwich with its own CR1 multiplier G/(G-1)*(n-1)/(n-p_2) (two_stage meat, never the shared CR1). Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `did_absorb_hc1_cluster_unit_default_df` | 7 | 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `twfe_hc1_cluster_unit_default_df` | 3 | 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
-| `wooldridge_hc1_within_default_df` | 15 | 59, 59, 59, 59, 59, 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
+| `wooldridge_hc1_within_default_df` | 15 | 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `sun_abraham_hc1_default_df` | 21 | 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `stacked_did_hc1_default_df` | 6 | 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `twfe_es_within_hc1_cluster_unit_default_df` | 11 | 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
@@ -182,6 +182,10 @@ output).
 - **WooldridgeDiD with covariates** adds the sampling error of the covariate means to
   the scores in all of these families except classical; the factors above apply to the
   scores (REGISTRY "WooldridgeDiD", note on the covariate means).
+- **WooldridgeDiD averages over cells** (overall ATT, `aggregate()`) add the sampling error of
+  the cell and cohort sizes in all of these families, with a factor of its own: `G/(G-1)` where
+  clusters hold whole units, else `N/(N-1)` by unit. `cohort_shares="fixed"` leaves it out (REGISTRY
+  "WooldridgeDiD", note on the cohort shares).
 
   **Effective-leverage guard:** HC2, HC3, and unweighted one-way HC2-BM return warning + all-NaN covariance/DOF when any positive-weight observation has `h_ii >= 1 - 1e-8` (all rows are effective without weights); identified point estimates remain. Zero-weight rows contribute nothing and cannot trigger the guard, preserving frequency-expansion parity even with zero counts. Weighted/clustered HC2-BM retains CR2, including the all-ones-pweight boundary; its output can differ from unweighted HC2-BM at leverage one. No over-one HC1 fallback is used in the leverage-family branch.
 
@@ -267,7 +271,7 @@ column lookup.
 | TripleDifference (staggered mode) | yes (`cluster=` raises; bootstrap required) | per-unit IF; no cluster fields | accepted explicit no-op | b |
 | LWDiD | yes | HC1 on the collapsed unit cross-section (n_obs = n_units); `cluster_name=None` | accepted explicit no-op | b |
 | HeterogeneousAdoptionDiD | yes | HC1/CCT on unit-level first differences; `cluster_name=None` | accepted explicit no-op | b |
-| ContinuousDiD | no | per-unit IF (with strata, FPC, PSUs or replicate weights a delete-one-PSU jackknife for the overall ATT and event study); no cluster fields | - | d |
+| ContinuousDiD | no | per-unit IF (with strata, FPC, PSUs or replicate weights a delete-one-PSU jackknife for the overall ATT, the event study and the averages in the dose targets); no cluster fields | - | d |
 | DurationDiD | no | unit-history bootstrap; no cluster fields | - | d |
 | SyntheticDiD, SyntheticControl, TROP, ChangesInChanges | no | native variance methods | - | d |
 | DifferenceInDifferences | yes (`unit` optional) | HC1 (2x2 stays HC-robust by spec) | plain HC (= default) | n/a |
