@@ -310,6 +310,8 @@ QUOTES = [
     ("needs **21%** and **15%**, less than the winner of the search (23% and 17%)", STEADY),
     ("little left to gain: 15% against 16%", STEADY),
     ("false effects stay at 5% to 6%", STEADY),
+    ("Lift needed, 5 states | 24% | 26% |", r"held-back weeks +25% +24% (.*\n)+5 +random .*\n +from the steadier half +26% +26% "),
+    ("Lift needed, 10 states | 17% | 16% |", r"held-back weeks +17% +17% (.*\n)+10 +random .*\n +from the steadier half +17% +16% "),
     ("about as many claims in both halves", r"typical state: 2,751 claims(.*\n)+.*typical state: 2,466 claims"),
     ("Half of the random lists of 10 are below 25%, and ours was at 30%", r"10 from all open states +: median 25%"),
     ("can detect **18%**", r"CA NY MA NE VA WV UT GA DE AL\n(.*\n)+.*0\.166 in logs, a lift of 18%"),
@@ -326,20 +328,26 @@ def test_prose_matches_the_committed_output(quote, output):
     assert re.search(output, notebook_output_text(NB))
 
 
-def test_figure_from_the_study():
+def test_figures_from_the_study():
     if not STUDY.exists():
         pytest.skip("benchmarks/ is not available in this environment")
-    cells = json.loads(STUDY.read_text())["cells"]
-    worst = max(
-        cells[f"iowa_category_104w_K{size}_must_{'twfe' if size == 20 else 'twfe_bm'}"][
-            "steadiest"
-        ]["false_effects"]
-        for size in SIZES
+    study = json.loads(STUDY.read_text())
+    text = flat(notebook_markdown(NB))
+
+    def found(panel, size, method, key):
+        kind = "twfe" if size == 20 else "twfe_bm"
+        return 100 * study["cells"][f"{panel}_104w_K{size}_must_{kind}"][method][key]
+
+    worst = max(found("iowa_category", size, "steadiest", "false_effects") for size in SIZES)
+    assert f"false effects up to **{worst:.0f}%** of the time in one product category" in text
+    search, half = (
+        [f"{found('iowa_sales', size, method, 'gain'):.0f}%" for size in (5, 10)]
+        for method in ("holdout_10000", "steady_half")
     )
-    assert f"{100 * worst:.0f}" == "14"
-    assert "effects up to **14%** of the time in one product category" in flat(
-        notebook_markdown(NB)
-    )
+    assert f"by {search[0]} with 5 counties and by {search[1]} with 10" in text
+    assert f"the steadier half by {half[0]} and {half[1]}" in text
+    assert f"different, the {search[1]} was 7%" in text
+    assert study["decision"]["52w_K10_steady"]["steady_half"] == {"steady": True, "as_good": True}
 
 
 # --------------------------------------------------------------------------- #

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Does searching for good test markets pay, and can its promised numbers be trusted?
 
-Research code for the planned market search; nothing here is part of the
-package. No campaign happened in the real panels, so every effect found is
+Research code; nothing here is part of the package. No campaign happened in the real panels, so every effect found is
 false, and a known effect can be added: a constant effect shifts the estimate
 and its interval by exactly that effect.
 

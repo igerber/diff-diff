@@ -1478,7 +1478,7 @@ class TestChoiceOfUnitsEvidence:
 
 
 class TestChoosingUnitsEvidence:
-    """`Note (choosing declared units - no market search)` of REGISTRY and the API page."""
+    """`Note (choosing declared units)` of REGISTRY and the API page."""
 
     PANELS = ("state_claims", "iowa_sales", "iowa_category")
     LABELS = {
@@ -1524,20 +1524,31 @@ class TestChoosingUnitsEvidence:
         decision = study["decision"]
         for weeks in (52, 104, 208):
             ten = decision[f"{weeks}w_K10_M10000"]
-            assert ten == {"build": ["search", "corrected"], "promise": "corrected"}
+            held = weeks == 104
+            assert ten["build"] == ["search"] + ["holdout"] * held + ["corrected"]
+            assert ten["promise"] == ("holdout" if held else "corrected")
             assert decision[f"{weeks}w_K20_M10000"] == {"build": [], "promise": None}
             both = {"steady": True, "as_good": True}
             assert decision[f"{weeks}w_K10_steady"] == {"steadiest": both, "steady_half": both}
             twenty = decision[f"{weeks}w_K20_steady"]
             assert not any(verdict["steady"] for verdict in twenty.values())
             five = decision[f"{weeks}w_K5_steady"]
-            assert five["steadiest"]["steady"] is False
+            assert five["steadiest"] == {"steady": weeks == 208, "as_good": True}
             assert five["steady_half"] == {"steady": weeks != 52, "as_good": False}
-        assert decision["52w_K5_M10000"]["build"] == ["search", "corrected"]
-        assert decision["104w_K5_M10000"]["build"] == ["search", "holdout", "corrected"]
-        assert decision["104w_K5_M10000"]["promise"] == "holdout"
-        assert decision["208w_K5_M10000"]["build"] == []
-        # The search's own promise is never found often enough on both panels.
+        assert decision["52w_K5_M10000"] == {
+            "build": ["search", "corrected"],
+            "promise": "corrected",
+        }
+        for weeks in (104, 208):
+            five = decision[f"{weeks}w_K5_M10000"]
+            assert five == {"build": ["search", "holdout", "corrected"], "promise": "holdout"}
+        text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
+        missed = study["cells"]["iowa_sales_208w_K10_must_twfe_bm"]["holdout_10000"]
+        assert f"{100 * missed['false_effects']:.1f}% false effects in Iowa" in text
+        steadiest = [self.cell(study, "iowa_category", k)["steadiest"] for k in (5, 10, 20)]
+        rates = [f"{100 * found['false_effects']:.0f}%" for found in steadiest]
+        assert f"had {rates[0]}, {rates[1]} and {rates[2]} false effects" in text
+        # The search's own promise is never found often enough on both panels, the corrected one is.
         for weeks in (52, 104, 208):
             for size in (5, 10):
                 assert (
@@ -1549,6 +1560,9 @@ class TestChoosingUnitsEvidence:
                     )
                     < 0.75
                 )
+                for panel in self.PANELS[:2]:
+                    cell = study["cells"][f"{panel}_{weeks}w_K{size}_must_twfe_bm"]
+                    assert cell["corrected_10000"]["power"] >= 0.75
 
     def test_held_back_weeks_do_not_decide_which_markets_are_largest(self):
         study = _import_study("market_search_comparison")
@@ -1568,9 +1582,24 @@ class TestChoosingUnitsEvidence:
             for size in (5, 10, 20)
         ]
         assert f"only {min(found):.0f}% to {max(found):.0f}% of the time instead of 80%" in page
+        words = " ".join(page.split())
+        for method, sentence in (
+            (
+                "holdout_10000",
+                "by {}% (claims) and {}% (all Iowa sales) with 5 markets, and by {}% and {}% with 10",
+            ),
+            ("steady_half", "It cut it by {}% and {}% with 5 markets, and by {}% and {}% with 10"),
+        ):
+            cuts = [
+                f"{100 * self.cell(study, panel, size)[method]['gain']:.0f}"
+                for size in (5, 10)
+                for panel in self.PANELS[:2]
+            ]
+            assert sentence.format(*cuts) in words
         for size in (5, 10, 20):
             for method, label in (
                 ("random", "at random"),
+                ("holdout_10000", "by a search, judged on held-back weeks"),
                 ("steady_half", "at random from the steadier half"),
                 ("steadiest", "only the steadiest"),
             ):

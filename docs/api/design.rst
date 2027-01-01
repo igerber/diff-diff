@@ -445,13 +445,20 @@ the Methodology Registry under ``DesignDiagnosis``.
 Choosing the markets
 --------------------
 
-The library does not search for the best list of treated units. A replay on the claims and
-spirits data of the overview, with the two largest markets always in and two years of history, says why.
-The best of 10,000 random lists reports a minimum detectable effect that is then found
-only 66% to 78% of the time instead of 80%, because the winner of a search is partly the luckiest
-list. Judging the winner on weeks the search did not use repairs that, but its advantage
-over random lists was not dependable. Markets that vary little give a smaller minimum detectable
-effect in tests of 5 or 10 markets without any search. They have a risk of their own, though. How
+The library takes the list of treated units as given. We compared ways to choose it in a replay on the
+claims and spirits data of the overview, with the two largest markets always in and two years of history:
+
+- **The best of 10,000 random lists** reports a minimum detectable effect that is then found
+  only 62% to 74% of the time instead of 80%, because the winner of a search is partly the luckiest
+  list. Do not use that number.
+- **The same search, judged on weeks it did not use,** keeps its promise about 80% of the time. Compared with random
+  lists it cut the minimum detectable effect by 17% (claims) and 27% (all Iowa sales) with 5 markets, and by
+  17% and 15% with 10.
+- **A random draw from the steadier half,** the markets that varied least, needs no search. It cut it by
+  16% and 18% with 5 markets, and by 15% and 19% with 10.
+
+With 20 markets neither gained much on both. The Iowa figures moved by several points when one of the 50
+counties changed, so they do not rank the last two. Steady markets also have a risk of their own. How
 often a 5% test finds an effect that is not there:
 
 .. list-table::
@@ -466,8 +473,13 @@ often a 5% test finds an effect that is not there:
    * - 5
      - at random
      - 6%
+     - 2%
+     - 4%
+   * - 5
+     - by a search, judged on held-back weeks
+     - 7%
      - 3%
-     - 3%
+     - 9%
    * - 5
      - at random from the steadier half
      - 6%
@@ -477,40 +489,50 @@ often a 5% test finds an effect that is not there:
      - only the steadiest
      - 5%
      - 8%
-     - 6%
+     - 4%
    * - 10
      - at random
      - 5%
      - 4%
-     - 5%
+     - 4%
+   * - 10
+     - by a search, judged on held-back weeks
+     - 2%
+     - 7%
+     - 7%
    * - 10
      - at random from the steadier half
      - 6%
-     - 6%
+     - 5%
      - 7%
    * - 10
      - only the steadiest
      - 6%
-     - 4%
-     - 11%
+     - 5%
+     - 12%
    * - 20
      - at random
      - 5%
-     - 6%
      - 5%
+     - 4%
+   * - 20
+     - by a search, judged on held-back weeks
+     - 2%
+     - 5%
+     - 6%
    * - 20
      - at random from the steadier half
      - 6%
-     - 10%
-     - 11%
+     - 8%
+     - 12%
    * - 20
      - only the steadiest
      - 7%
-     - 6%
-     - 14%
+     - 4%
+     - 17%
 
-So the plain advice is: decide first how many markets, fill the open places at random, and
-draw from the steadier half only when the test has to stay small. :doc:`/tutorials/40_choosing_markets`
+So decide first how many markets, and fill the open places at random. If the test has to stay small, settle
+on one of the two other ways before seeing results. :doc:`/tutorials/40_choosing_markets`
 works through this on real data, and the `Methodology Registry
 <../methodology/REGISTRY.html#choosing-declared-units>`__ has the full results.
 
