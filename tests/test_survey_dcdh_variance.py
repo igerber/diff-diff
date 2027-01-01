@@ -688,12 +688,21 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     always[["group", "psu"]] += 10
     always["pw"] = 2.0**-last
     data = pd.concat([data, always], ignore_index=True)
-    deviation = np.zeros((12, 12))
-    deviation[:6, :6] = np.eye(6)
-    deviation[6:10, 6] = 1.0
-    deviation[6:10, 7:11] = np.eye(4) / 256
-    deviation[10:, 11] = 2.0**last
-    scales = np.r_[np.full(11, 0.9), 2.0**power]
+    # Balanced 24-column deviation (mean total weight equals full weight):
+    # cols 0..10 (+d) and 11..21 (-d) with scale 0.45 each give 0.9 * d @ d.T;
+    # col 22 (-0.2 on PSUs 0..9, scale 0.9) cancels col 23's +2.0 excess weight
+    # while lying in the null space of centered contrast scores; col 23 moves
+    # only the always-treated PSUs 10..11 with scale 2**power.
+    d = np.zeros((10, 11))
+    d[:6, :6] = np.eye(6)
+    d[6:10, 6] = 1.0
+    d[6:10, 7:11] = np.eye(4) / 256
+    deviation = np.zeros((12, 24))
+    deviation[:10, :11] = d
+    deviation[:10, 11:22] = -d
+    deviation[:10, 22] = -0.2
+    deviation[10:, 23] = 2.0**last
+    scales = np.r_[np.full(22, 0.45), 0.9, 2.0**power]
     with_factors, design = _replicates(
         data,
         1 + deviation,
@@ -703,7 +712,7 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     )
     r, messages = _fit(with_factors, L_max=1, design=design)
     assert not any("No standard error" in m for m in messages)
-    form = 0.9 * deviation[:10, :11] @ deviation[:10, :11].T
+    form = 0.9 * d @ d.T
     se, df = _reference(data[data["psu"] < 10], [1], form=form)
     row = r.event_study_effects[1]
     half = stats.t.ppf(0.975, df) * se
@@ -740,9 +749,9 @@ def test_differences_below_the_tolerance_count_as_rounding():
 
 @pytest.mark.parametrize("scale", [1e-150, 1e-80, 1.0, 1e80, 1e150])
 def test_common_scale_of_the_replicate_factors(scale):
-    """Eight PSUs of one group, four per arm: 6 degrees of freedom, whatever
-    the unit of the replicate factors, although the traces take their fourth
-    power."""
+    """Eight PSUs of one group, four per arm: 6 degrees of freedom and the same
+    SE whatever the common scale of the replicate factors, although the traces
+    take their fourth power."""
     data = _panel(_groups(3, [1] * 4, 0) + _groups(NEVER, [1] * 4, 4))
     jackknife = np.where(np.eye(8) > 0, 0, 8 / 7)
     plain, _ = _fit(data, L_max=1, design=SurveyDesign(weights="pw", psu="psu"))
@@ -750,7 +759,7 @@ def test_common_scale_of_the_replicate_factors(scale):
     r, messages = _fit(scaled, L_max=1, design=design)
     assert not any("No standard error" in m for m in messages)
     assert r.event_study_df == pytest.approx({1: 6, -1: 6}, rel=1e-9)
-    assert r.se / scale == pytest.approx(plain.se, rel=1e-10)
+    assert r.se == pytest.approx(plain.se, rel=1e-10)
 
 
 def test_traces_of_a_replicate_form():

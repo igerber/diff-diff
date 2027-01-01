@@ -623,7 +623,13 @@ combined_weights=False:  theta_r = sum_i  w_{r,i}         * psi_i
 When `combined_weights=True`, the replicate columns w_{r,i} already
 incorporate the full-sample weight, so the ratio w_{r,i} / w_i extracts the
 perturbation factor. When `combined_weights=False`, the replicate columns are
-the perturbation factors directly. This rescaling is numerically exact for
+the perturbation factors directly. Before forming these ratios,
+`compute_replicate_if_variance()` divides the replicate weights by their
+average total weight relative to the full-sample weights over the replicates
+that enter the variance (1 for JK1, JKn, and balanced BRR on the full-weight
+scale). This makes the IF-based replicate variance invariant to a common
+rescaling of either the full weights or the replicate weights, matching
+refit-based estimators and R's `survey`. This rescaling is numerically exact for
 smooth functionals (to first order) and avoids the cost of R re-fits. The
 implementation is in `compute_replicate_if_variance()` in `diff_diff/survey.py`.
 For ContinuousDiD this holds for the treated dose regression only: its overall ATT, event

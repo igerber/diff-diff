@@ -5232,6 +5232,8 @@ def _replicate_group_psus(
     groups without such rows and for those that no replicate moves: like a PSU drawn
     with certainty, they add no sampling variance by design.
     """
+    from diff_diff.survey import _replicate_scale_of_weights
+
     codes = np.full(n_groups, -1, dtype=np.int64)
     replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
     columns = _variance_replicate_columns(resolved)
@@ -5239,13 +5241,17 @@ def _replicate_group_psus(
     columns = columns[np.asarray((replicates > 0).any(axis=0))[columns]]
     if not len(columns) or not len(rows):
         return codes
+    rep_scale = _replicate_scale_of_weights(resolved)
     present, cell = np.unique(group[rows], return_inverse=True)
     # Columns with scale zero are not in the variance and cannot tell PSUs apart
     unit, _, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
     of_group = np.bincount(cell, weights=weights[rows])
 
     def factor(r: int) -> np.ndarray:
-        in_replicate = replicates[rows, r] * (1.0 if resolved.combined_weights else weights[rows])
+        col = replicates[rows, r]
+        if rep_scale != 1.0:
+            col = col / rep_scale
+        in_replicate = col * (1.0 if resolved.combined_weights else weights[rows])
         return np.bincount(cell, weights=in_replicate) / of_group
 
     center = np.ones(len(present))
@@ -6870,12 +6876,13 @@ def _replicate_units(
     weights; cells that agree move together, like one PSU. If A agrees with B and B with C, all three form a
     unit even if A and C do not agree, so the units do not depend on the order
     of the cells. A unit has the midpoint of its smallest and largest factor."""
-    from diff_diff.survey import _replicate_term_factors
+    from diff_diff.survey import _replicate_scale_of_weights, _replicate_term_factors
 
     active = _variance_replicate_columns(resolved)
     assert active is not None
     n_rep = resolved.n_replicates
     all_weights = np.asarray(resolved.replicate_weights, dtype=np.float64)
+    rep_scale = _replicate_scale_of_weights(resolved)
     compared = np.arange(n_rep) if compare is None else compare
     w_cell = np.bincount(cell, weights=weights)
     n_cells = len(w_cell)
@@ -6883,6 +6890,8 @@ def _replicate_units(
     def cell_factor(r: int) -> np.ndarray:
         """Computed anew when needed: all replicates together are large."""
         factor = all_weights[rows, r]
+        if rep_scale != 1.0:
+            factor = factor / rep_scale
         if not resolved.combined_weights:
             factor = factor * weights
         return np.bincount(cell, weights=factor) / w_cell

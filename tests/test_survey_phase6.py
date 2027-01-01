@@ -2171,14 +2171,16 @@ def _rep_resolved_jkn(rep, method="JKn", *, rep_strata=None, rscales=None, mse=F
 def _identity_rep(theta, dropped=()):
     """psi and replicate weights whose IF-route replicate estimates are ``theta``.
 
-    Column r weights only unit r, so ``theta_r = psi_r``; a dropped column is all
-    zero, which the IF route turns into a NaN replicate estimate.
+    Column r weights only unit r with total weight matching ``sum(weights) == R``
+    so ``theta_r = theta[r]`` without rescaling; a dropped column is all zero,
+    which the IF route turns into a NaN replicate estimate.
     """
     theta = np.asarray(theta, dtype=float)
-    rep = np.eye(len(theta))
+    R = len(theta)
+    rep = np.eye(R) * float(R)
     for r in dropped:
         rep[:, r] = 0.0
-    return theta.copy(), rep
+    return theta / float(R), rep
 
 
 def _pre_fix_if_variance(psi, resolved):
@@ -2361,11 +2363,14 @@ class TestJKnZeroScaleCentering:
     def test_unchanged_outside_single_column_jkn(self, method, strata, rscales, mse):
         import warnings
 
-        from diff_diff.survey import compute_replicate_if_variance
+        from diff_diff.survey import _contributing_replicates, compute_replicate_if_variance
 
         rng = np.random.default_rng(5)
         psi = rng.normal(size=12)
         rep = rng.uniform(0.5, 1.5, size=(12, 4))
+        probe = _rep_resolved_jkn(rep, method, rep_strata=strata, rscales=rscales, mse=mse)
+        active = _contributing_replicates(probe)
+        rep = rep * (12.0 / rep[:, active].sum(axis=0).mean())
         resolved = _rep_resolved_jkn(rep, method, rep_strata=strata, rscales=rscales, mse=mse)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -2378,7 +2383,9 @@ class TestJKnZeroScaleCentering:
         psi, rep = _identity_rep([1.0, 4.0, 10.0])
         resolved = _rep_resolved_jkn(rep, rep_strata=[0, 1, 2])
         valid = np.ones(3, dtype=bool)
-        assert _replicate_center(psi, resolved, valid, 0.0) == pytest.approx(5.0)
+        assert _replicate_center(np.array([1.0, 4.0, 10.0]), resolved, valid, 0.0) == pytest.approx(
+            5.0
+        )
         v, _ = compute_replicate_if_variance(psi, resolved)
         assert v == 0.0
 
@@ -2547,16 +2554,16 @@ class TestJKnZeroScaleCentering:
         )
 
         theta = np.array(theta)
-        # Column r weights units 2r and 2r+1, whose outcomes both equal theta_r.
+        # Column r weights units 2r and 2r+1 (total 6 == sum(weights)), outcomes theta_r.
         y = np.repeat(theta, 2)
         rep = np.zeros((6, 3))
         for r in range(3):
-            rep[2 * r : 2 * r + 2, r] = 1.0
+            rep[2 * r : 2 * r + 2, r] = 3.0
         resolved = _rep_resolved_jkn(rep, rep_strata=[0, 0, 1], rscales=rscales)
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # no overflow RuntimeWarning either
             if route == "if":
-                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+                v, n_valid = compute_replicate_if_variance(y / 6.0, resolved)
             elif route == "vcov":
                 X = np.ones((6, 1))
                 m, n_valid = compute_replicate_vcov(X, y, np.array([0.0]), resolved)
@@ -2650,14 +2657,14 @@ class TestJKnZeroScaleCentering:
         y = np.repeat(theta, 2)  # column r weights units 2r, 2r+1 (outcome theta_r)
         rep = np.zeros((2 * R, R))
         for r in range(R):
-            rep[2 * r : 2 * r + 2, r] = 1.0
+            rep[2 * r : 2 * r + 2, r] = float(R)
         resolved = _rep_resolved_jkn(rep, method=method, rep_strata=strata, rscales=rscales)
         if scale is not None:
             resolved = dataclasses.replace(resolved, replicate_scale=scale)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             if route == "if":
-                v, n_valid = compute_replicate_if_variance(y / 2.0, resolved)
+                v, n_valid = compute_replicate_if_variance(y / (2.0 * R), resolved)
             elif route == "vcov":
                 m, n_valid = compute_replicate_vcov(
                     np.ones((2 * R, 1)), y, np.array([0.0]), resolved
@@ -2670,3 +2677,426 @@ class TestJKnZeroScaleCentering:
                 v = float(m[0, 0])
         assert n_valid == R
         assert v == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+
+class TestReplicateIFWeightScaleInvariance:
+    """Replicate weights on another scale than the full weights leave IF SEs unchanged (#1454)."""
+
+    @pytest.mark.parametrize("method", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+    @pytest.mark.parametrize("combined", [True, False])
+    @pytest.mark.parametrize("mse", [False, True])
+    def test_direct_if_variance_invariant_to_weight_scale(self, method, combined, mse):
+        import warnings
+
+        from diff_diff.survey import ResolvedSurveyDesign, compute_replicate_if_variance
+
+        rng = np.random.default_rng(1454)
+        n = 18
+        R = 6
+        rep_strata = np.array([0, 0, 1, 1, 2, 2]) if method == "JKn" else None
+        fay_rho = 0.3 if method == "Fay" else 0.0
+        w = rng.uniform(0.5, 2.0, size=n)
+        eif = rng.normal(size=n)
+        psi = w * eif / w.sum()
+        # Balanced JK1-like perturbation factors (average total matches full weights).
+        psu = np.repeat(np.arange(R), n // R)
+        factors = np.where(psu[:, None] == np.arange(R)[None, :], 0.0, R / (R - 1.0))
+
+        def make_resolved(rep_scale, full_scale):
+            fw = w * full_scale
+            rw = (factors * fw[:, None] if combined else factors) * rep_scale
+            return ResolvedSurveyDesign(
+                weights=fw,
+                weight_type="pweight",
+                strata=None,
+                psu=None,
+                fpc=None,
+                n_strata=0,
+                n_psu=0,
+                lonely_psu="remove",
+                replicate_weights=rw,
+                replicate_method=method,
+                fay_rho=fay_rho,
+                n_replicates=R,
+                replicate_strata=rep_strata,
+                combined_weights=combined,
+                mse=mse,
+            )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            base, n_base = compute_replicate_if_variance(psi, make_resolved(1.0, 1.0))
+            assert np.isfinite(base) and base > 0 and n_base == R
+            for c in (1e-120, 0.01, 0.5, 1.05, 2.0, 1e120):
+                v_rep, n_rep = compute_replicate_if_variance(psi, make_resolved(c, 1.0))
+                assert n_rep == R
+                assert v_rep == pytest.approx(base, rel=1e-11)
+                v_full, n_full = compute_replicate_if_variance(psi, make_resolved(1.0, c))
+                assert n_full == R
+                assert v_full == pytest.approx(base, rel=1e-11)
+
+    def test_unbalanced_psu_scale_is_exactly_one(self):
+        from diff_diff.survey import ResolvedSurveyDesign, _replicate_scale_of_weights
+
+        rng = np.random.default_rng(7)
+        # Unbalanced PSU sizes: 2, 5, 1, 7, 3, 4.
+        psu = np.repeat(np.arange(6), [2, 5, 1, 7, 3, 4])
+        n = len(psu)
+        w = rng.uniform(0.5, 3.0, size=n)
+        # JK1
+        rep_jk1 = w[:, None] * np.where(psu[:, None] == np.arange(6)[None, :], 0.0, 6.0 / 5.0)
+        res_jk1 = ResolvedSurveyDesign(
+            weights=w,
+            weight_type="pweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+            replicate_weights=rep_jk1,
+            replicate_method="JK1",
+            fay_rho=0.0,
+            n_replicates=6,
+            combined_weights=True,
+        )
+        assert _replicate_scale_of_weights(res_jk1) == 1.0
+
+        # JKn with two 2-PSU strata + one 1-PSU stratum.
+        psu_jkn = np.repeat(np.arange(5), [2, 6, 3, 5, 4])
+        w_jkn = rng.uniform(0.5, 3.0, size=len(psu_jkn))
+        rep_jkn = np.empty((len(psu_jkn), 5))
+        for r, (lo, hi, nh) in enumerate([(0, 2, 2), (0, 2, 2), (2, 4, 2), (2, 4, 2), (4, 5, 1)]):
+            col = w_jkn.copy()
+            if nh > 1:
+                in_stratum = (psu_jkn >= lo) & (psu_jkn < hi)
+                col[in_stratum] *= np.where(psu_jkn[in_stratum] == r, 0.0, nh / (nh - 1.0))
+            rep_jkn[:, r] = col
+        res_jkn = ResolvedSurveyDesign(
+            weights=w_jkn,
+            weight_type="pweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+            replicate_weights=rep_jkn,
+            replicate_method="JKn",
+            fay_rho=0.0,
+            n_replicates=5,
+            replicate_strata=np.array([0, 0, 1, 1, 2]),
+            combined_weights=True,
+        )
+        assert _replicate_scale_of_weights(res_jkn) == 1.0
+
+        # Balanced BRR (2 strata of 2 PSUs each, 4 orthogonal half-samples).
+        had = np.array([[1, -1, 1, -1], [1, 1, -1, -1]], dtype=float)
+        psu_signs = np.vstack([had[0], -had[0], had[1], -had[1]])
+        brr_psu = np.repeat(np.arange(4), [2, 5, 3, 6])
+        w_brr = rng.uniform(0.5, 3.0, size=len(brr_psu))
+        rep_brr = w_brr[:, None] * (1.0 + psu_signs[brr_psu])
+        res_brr = ResolvedSurveyDesign(
+            weights=w_brr,
+            weight_type="pweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+            replicate_weights=rep_brr,
+            replicate_method="BRR",
+            fay_rho=0.0,
+            n_replicates=4,
+            combined_weights=True,
+        )
+        assert _replicate_scale_of_weights(res_brr) == 1.0
+
+    def test_non_contributing_extreme_column_ignored(self):
+        from diff_diff.survey import (
+            ResolvedSurveyDesign,
+            _replicate_scale_of_weights,
+            compute_replicate_if_variance,
+        )
+
+        n = 6
+        w = np.ones(n)
+        psi = np.array([1.0, -2.0, 0.5, 1.5, -0.5, -0.5])
+        base_rep = np.where(np.eye(n) > 0, 0.0, n / (n - 1.0))
+        extra = np.full((n, 1), 2.0**60)
+        extra[0] = 1.0
+        zero_col = np.zeros((n, 1))
+        rep = np.hstack([base_rep, extra, zero_col])
+
+        base_res = ResolvedSurveyDesign(
+            weights=w,
+            weight_type="pweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+            replicate_weights=base_rep,
+            replicate_method="JK1",
+            fay_rho=0.0,
+            n_replicates=n,
+            combined_weights=True,
+            replicate_scale=(n - 1.0) / n,
+            replicate_rscales=np.ones(n),
+        )
+        ext_res = ResolvedSurveyDesign(
+            weights=w,
+            weight_type="pweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+            replicate_weights=rep,
+            replicate_method="JK1",
+            fay_rho=0.0,
+            n_replicates=n + 2,
+            combined_weights=True,
+            replicate_scale=(n - 1.0) / n,
+            replicate_rscales=np.concatenate([np.ones(n), [0.0, 1.0]]),
+        )
+        assert _replicate_scale_of_weights(ext_res) == 1.0
+        v_base, _ = compute_replicate_if_variance(psi, base_res)
+        v_ext, _ = compute_replicate_if_variance(psi, ext_res)
+        assert v_ext == pytest.approx(v_base, rel=1e-13)
+
+    @pytest.mark.parametrize("method", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+    def test_replicate_scale_warning_behavior(self, method):
+        import warnings
+
+        from diff_diff.survey import ResolvedSurveyDesign, compute_replicate_if_variance
+
+        n = 6
+        R = 4
+        w = np.ones(n)
+        psi = np.array([1.0, -1.0, 0.5, -0.5, 0.25, -0.25])
+        rep_strata = np.array([0, 0, 1, 1]) if method == "JKn" else None
+        fay_rho = 0.3 if method == "Fay" else 0.0
+        psu = np.array([0, 0, 1, 2, 2, 3])
+        base_rep = np.where(psu[:, None] == np.arange(R)[None, :], 0.0, R / (R - 1.0))
+
+        for c, scale_arg, expect_warn in [
+            (2.0, None, False),
+            (1.0, 1.0, False),
+            (1.05, 1.0, False),
+            (2.0, 1.0, method in ("JK1", "JKn")),
+            (0.01, 1.0, method in ("JK1", "JKn")),
+        ]:
+            resolved = ResolvedSurveyDesign(
+                weights=w,
+                weight_type="pweight",
+                strata=None,
+                psu=None,
+                fpc=None,
+                n_strata=0,
+                n_psu=0,
+                lonely_psu="remove",
+                replicate_weights=base_rep * c,
+                replicate_method=method,
+                fay_rho=fay_rho,
+                n_replicates=R,
+                replicate_strata=rep_strata,
+                combined_weights=True,
+                replicate_scale=scale_arg,
+            )
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                v, _ = compute_replicate_if_variance(psi, resolved)
+            assert np.isfinite(v)
+            divided = any("divided by that factor" in str(m.message) for m in caught)
+            assert divided is expect_warn
+
+    @pytest.mark.parametrize("mse", [True, False])
+    @pytest.mark.parametrize(
+        "estimator",
+        [
+            "CallawaySantAnna",
+            "EfficientDiD",
+            "DMLDiD",
+            "TripleDifference",
+            "ChaisemartinDHaultfoeuille",
+        ],
+    )
+    def test_estimators_invariant_to_replicate_scale(self, estimator, mse):
+        import warnings
+
+        import diff_diff as dd
+
+        rng = np.random.default_rng(3)
+        P, m = 14, 6
+        n = P * m
+        psu = np.repeat(np.arange(P), m)
+        g = np.array([3] * 7 + [0] * 7)[psu]
+        y = np.cumsum(rng.normal(0, 0.5, (P, 4))[psu] + rng.normal(0, 0.5, (n, 4)), 1)
+        df = pd.DataFrame(
+            dict(
+                unit=np.repeat(np.arange(n), 4),
+                t=np.tile([1, 2, 3, 4], n),
+                y=y.ravel(),
+                g=np.repeat(g, 4),
+                w=1.0,
+            )
+        )
+        df["d"] = ((df["g"] > 0) & (df["t"] >= df["g"])).astype(int)
+        df["x1"] = rng.normal(size=len(df))
+        rep_cols = [f"r{j}" for j in range(P)]
+
+        if estimator == "TripleDifference":
+            work = df[df["t"].isin([2, 3])].copy()
+            work["post"] = (work["t"] == 3).astype(int)
+            work["group"] = (work["g"] > 0).astype(int)
+            work["partition"] = (work["unit"] % 2).astype(int)
+        else:
+            work = df
+
+        def fit_for(c):
+            x = work.copy()
+            u = x["unit"].to_numpy()
+            for j in range(P):
+                x[f"r{j}"] = np.where(psu[u] == j, 0.0, P / (P - 1.0)) * c
+            sd = SurveyDesign(
+                weights="w",
+                replicate_weights=rep_cols,
+                replicate_method="JK1",
+                mse=mse,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                if estimator == "CallawaySantAnna":
+                    return dd.CallawaySantAnna().fit(
+                        x, outcome="y", unit="unit", time="t", first_treat="g", survey_design=sd
+                    )
+                if estimator == "EfficientDiD":
+                    return dd.EfficientDiD().fit(
+                        x, outcome="y", unit="unit", time="t", first_treat="g", survey_design=sd
+                    )
+                if estimator == "DMLDiD":
+                    return dd.DMLDiD(seed=0).fit(
+                        x,
+                        outcome="y",
+                        unit="unit",
+                        time="t",
+                        first_treat="g",
+                        covariates=["x1"],
+                        survey_design=sd,
+                    )
+                if estimator == "TripleDifference":
+                    return dd.TripleDifference().fit(
+                        x,
+                        outcome="y",
+                        group="group",
+                        partition="partition",
+                        post="post",
+                        survey_design=sd,
+                    )
+                return dd.ChaisemartinDHaultfoeuille().fit(
+                    x, outcome="y", unit="unit", time="t", treatment="d", survey_design=sd
+                )
+
+        base = fit_for(1.0)
+        assert np.isfinite(base.se) and base.se > 0
+        for c in (2.0, 0.01):
+            other = fit_for(c)
+            assert other.se == pytest.approx(base.se, rel=1e-11)
+            if estimator == "CallawaySantAnna":
+                for k, v in base.group_time_effects.items():
+                    assert other.group_time_effects[k]["se"] == pytest.approx(v["se"], rel=1e-11)
+
+    def test_dcdh_certainty_group_invariant_under_mse_true(self):
+        import warnings
+
+        import diff_diff as dd
+        from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus, _replicate_units
+
+        rng = np.random.default_rng(7)
+        P, m = 10, 4
+        n = P * m
+        psu = np.repeat(np.arange(P), m)
+        g = np.array([3] * 5 + [0] * 5)[psu]
+        y = np.cumsum(rng.normal(0, 0.5, (P, 5))[psu] + rng.normal(0, 0.5, (n, 5)), 1)
+        df = pd.DataFrame(
+            dict(
+                unit=np.repeat(np.arange(n), 5),
+                t=np.tile([1, 2, 3, 4, 5], n),
+                y=y.ravel(),
+                g=np.repeat(g, 5),
+                w=1.0,
+            )
+        )
+        df["d"] = ((df["g"] > 0) & (df["t"] >= df["g"])).astype(int)
+        u = df["unit"].to_numpy()
+        rep_cols = [f"r{j}" for j in range(1, P)]
+
+        results = {}
+        devs_max = {}
+        for c in (1.0, 2.0, 0.01):
+            x = df.copy()
+            for j in range(1, P):
+                x[f"r{j}"] = (
+                    np.where(psu[u] == 0, 1.0, np.where(psu[u] == j, 0.0, (P - 1) / (P - 2))) * c
+                )
+            sd = SurveyDesign(
+                weights="w", replicate_weights=rep_cols, replicate_method="JK1", mse=True
+            )
+            resolved = sd.resolve(x)
+            rows = np.arange(len(x))
+            gpsu = _replicate_group_psus(resolved, rows, x["unit"].to_numpy(), resolved.weights, n)
+            assert np.all(gpsu[:m] == -1)
+            _, devs, scale = _replicate_units(
+                resolved, rows, x["unit"].to_numpy(), resolved.weights
+            )
+            devs_max[c] = float(np.max(np.abs(devs * scale)))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                results[c] = dd.ChaisemartinDHaultfoeuille().fit(
+                    x, outcome="y", unit="unit", time="t", treatment="d", L_max=2, survey_design=sd
+                )
+        for c in (2.0, 0.01):
+            assert devs_max[c] == pytest.approx(devs_max[1.0], rel=1e-12)
+            assert results[c].se == pytest.approx(results[1.0].se, rel=1e-11)
+            for h, v in results[1.0].event_study_effects.items():
+                assert results[c].event_study_effects[h]["se"] == pytest.approx(v["se"], rel=1e-11)
+
+    def test_aggregate_survey_invariant_to_replicate_scale(self):
+        import warnings
+
+        from diff_diff import aggregate_survey
+
+        rng = np.random.default_rng(1454)
+        P, m = 10, 8
+        n = P * m
+        psu = np.repeat(np.arange(P), m)
+        df = pd.DataFrame(
+            dict(
+                geo=np.arange(n) % 4,
+                t=(np.arange(n) // 4) % 2 + 1,
+                y=rng.normal(size=n),
+                w=1.0,
+            )
+        )
+        rep_cols = [f"r{j}" for j in range(P)]
+
+        ses = {}
+        for c in (1.0, 2.0, 0.01):
+            x = df.copy()
+            for j in range(P):
+                x[f"r{j}"] = np.where(psu == j, 0.0, P / (P - 1.0)) * c
+            sd = SurveyDesign(
+                weights="w", replicate_weights=rep_cols, replicate_method="JK1", mse=True
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                out, _ = aggregate_survey(x, by=["geo", "t"], outcomes="y", survey_design=sd)
+            assert not out["srs_fallback"].any()
+            ses[c] = out["y_se"].to_numpy()
+        assert np.all(np.isfinite(ses[1.0])) and np.all(ses[1.0] > 0)
+        for c in (2.0, 0.01):
+            np.testing.assert_allclose(ses[c], ses[1.0], rtol=1e-11)
