@@ -5371,10 +5371,12 @@ def _replicate_group_psus(
     The replicate variance of group scores depends on their totals over these groups
     only, as the Taylor variance depends on the totals of the PSUs. ``rows`` are the
     observations with a positive weight and ``group`` their groups. The code is -1 for
-    groups without such rows and for those with the same factor in every replicate:
-    like a PSU drawn with certainty, they add no sampling variance by design. The
-    factor need not be 1, since the replicates can be on another scale.
+    groups without such rows and for those that no replicate moves: like a PSU drawn
+    with certainty, they add no sampling variance by design. Their factor need not be 1
+    (``_full_sample_factor``).
     """
+    from diff_diff.survey import _replicate_scale_of_weights
+
     codes = np.full(n_groups, -1, dtype=np.int64)
     replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
     columns = _variance_replicate_columns(resolved)
@@ -5383,20 +5385,23 @@ def _replicate_group_psus(
     columns = columns[weighted[columns]]
     if not len(columns) or not len(rows):
         return codes
+    rep_scale = _replicate_scale_of_weights(resolved)
     present, cell = np.unique(group[rows], return_inverse=True)
     # Columns with scale zero are not in the variance and cannot tell PSUs apart
     unit, _, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
     of_group = np.bincount(cell, weights=weights[rows])
 
     def factor(r: int) -> np.ndarray:
-        in_replicate = replicates[rows, r] * (1.0 if resolved.combined_weights else weights[rows])
+        col = replicates[rows, r]
+        if rep_scale != 1.0:
+            col = col / rep_scale
+        in_replicate = col * (1.0 if resolved.combined_weights else weights[rows])
         return np.bincount(cell, weights=in_replicate) / of_group
 
-    # With ``mse=True`` also those with scale zero, as in ``_replicate_units``: a sampled
-    # PSU can be left out in one of them only.
     if resolved.mse:
-        columns = np.flatnonzero(weighted)
-    center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
+        center = np.full(len(present), _full_sample_factor(factor, np.flatnonzero(weighted)))
+    else:
+        center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
     moved = np.zeros(len(present), dtype=bool)
     for r in columns:
         value = factor(r)
@@ -7432,6 +7437,24 @@ def _linked(factors: np.ndarray) -> np.ndarray:
     return label
 
 
+def _full_sample_factor(factor: Any, replicates: np.ndarray) -> float:
+    """The factor that stands for the full sample under ``mse=True``, where ``factor(r)``
+    gives those of all units in replicate ``r``.
+
+    It is 1, unless a unit has the same factor in every replicate, as one drawn with
+    certainty has: then it is that unit's, which is not 1 when the replicates' totals do
+    not balance. ``replicates`` include those with scale zero, since a sampled unit can be
+    left out in one of them only."""
+    low, high = np.inf, 0.0
+    for r in replicates:
+        value = factor(r)
+        low, high = np.minimum(low, value), np.maximum(high, value)
+    constant = np.atleast_1d(low)[np.atleast_1d(high - low <= _SAME_FACTOR * high)]
+    if len(replicates) < 2 or not len(constant):
+        return 1.0
+    return float(constant[np.argmin(np.abs(constant - 1.0))])
+
+
 def _replicate_units(
     resolved: Any,
     rows: np.ndarray,
@@ -7517,19 +7540,8 @@ def _replicate_units(
         center = np.zeros(len(starts))
         for k in range(len(columns)):
             center += deviations[:, k] / len(columns)
-    elif len(columns) > 1:
-        # A unit drawn with certainty has the same factor in every replicate. It is not 1
-        # when the replicates' totals do not balance; measured from it, that unit has no
-        # variance. Replicates with scale zero count here: a sampled unit can be left out
-        # in one of them only.
-        low, high = np.full(len(starts), np.inf), np.zeros(len(starts))
-        for r in np.flatnonzero((all_weights > 0).any(axis=0)):
-            smallest, largest_factor = ranges(r)
-            middle = smallest + (largest_factor - smallest) / 2
-            low, high = np.minimum(low, middle), np.maximum(high, middle)
-        constant_factor = low[high - low <= _SAME_FACTOR * high]
-        if len(constant_factor):
-            center[:] = constant_factor[np.argmin(np.abs(constant_factor - 1.0))]
+    elif len(columns):
+        center[:] = _full_sample_factor(cell_factor, np.flatnonzero((all_weights > 0).any(axis=0)))
     deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
