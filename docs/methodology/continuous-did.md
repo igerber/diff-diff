@@ -427,7 +427,8 @@ because the loads already include each cell's pooled SD. Peers whose
 own error makes up less than 80% of their residual's variance (such as two units alone at a dose) are
 not drawn from, and a pool with fewer than 20 other observations is unusable. An unusable contributing pool keeps
 the original normal draw. The term assumes homoskedastic errors and the bootstrap assumes
-the peers share the unit's error distribution. With few peers and a rare event (such as 5%
+the peers share the unit's error distribution (under precision weights, of the scaled errors), and
+for targets that combine periods also how its errors move together across them. With few peers and a rare event (such as 5%
 with 25 peers), coverage can stay low, as with normal draws. The term treats
 the unit's role as a not-yet-treated control in earlier cells as independent. A dose a rounding
 distance from a populated level is pooled with it (the
