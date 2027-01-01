@@ -1607,6 +1607,7 @@ WooldridgeDiD(
                                             # with control_group="never_treated".
     df_convention: str = "cluster",         # OLS analytical t/p/CI df (hc1 arms: t): "cluster" (G-1, hc1-clustered only; default), "residual", "normal" (z); survey/BM DOF keep precedence; GLM arms knob-independent (explicit non-default warns); the default changed in 4.0 from "residual"
     unsupported_period_action: str = "drop", # "drop" warns and filters; "error" refuses unsupported periods
+    cohort_shares: str = "estimated",       # SEs of the overall ATT and aggregate() include the sampling error of the cell / cohort sizes; "fixed" treats them as known, as R's etwfe does
 )
 ```
 
@@ -1892,7 +1893,7 @@ the stored bootstrap inference with a NaN df column (the per-level rule).
 A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be told
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
-undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
+undefined survey df, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
 `EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
 `TROP` (not reliably with `method="local"`: its solver error can exceed the limit on noiseless data; a smaller `tol` helps, none is guaranteed), `ChangesInChanges` (quantile effects included),
 `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,

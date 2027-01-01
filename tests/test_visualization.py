@@ -1340,14 +1340,33 @@ class TestPlotEventStudyWooldridge:
             plot_event_study(res, show=False)  # default alpha=0.05
         plt.close()
 
-    def test_cohort_share_draws_no_error_bars(self):
-        """The fail-closed cohort-share inference (NaN intervals) is preserved:
-        no interval is recomputed from the conditional-on-shares SE."""
+    @staticmethod
+    def _without_size_covariance(res):
+        """The results as unpickled from a version that did not count the shares' error."""
+        res.cohort_shares = None
+        res._size_vcov = None
+        return res
+
+    def test_cohort_share_draws_error_bars(self):
         pytest.importorskip("matplotlib")
         import matplotlib.pyplot as plt
 
         res = self._fit()
-        with pytest.warns(UserWarning, match="conditional-on-shares"):
+        res.aggregate("event_study", weights="cohort_share")
+        frame = res.to_dataframe(level="event_study").set_index("event_time")
+        drawn = _plotted_intervals(plot_event_study(res, show=False))
+        plt.close()
+        assert sorted(drawn) == sorted(frame.index)
+        for k, row in frame.iterrows():
+            assert drawn[k] == pytest.approx((row["conf_int_lower"], row["conf_int_upper"]))
+
+    def test_cohort_share_of_older_results_draws_no_error_bars(self):
+        """On older results the cohort-share intervals are NaN: none is recomputed from the SE."""
+        pytest.importorskip("matplotlib")
+        import matplotlib.pyplot as plt
+
+        res = self._without_size_covariance(self._fit())
+        with pytest.warns(UserWarning, match="without the sampling error of the cohort shares"):
             res.aggregate("event_study", weights="cohort_share")
         frame = res.to_dataframe(level="event_study")
         assert np.isfinite(frame["se"]).all()
@@ -1365,8 +1384,8 @@ class TestPlotEventStudyWooldridge:
         pytest.importorskip("matplotlib")
         import matplotlib.pyplot as plt
 
-        res = self._fit()
-        with pytest.warns(UserWarning, match="conditional-on-shares"):
+        res = self._without_size_covariance(self._fit())
+        with pytest.warns(UserWarning, match="without the sampling error of the cohort shares"):
             res.aggregate("event_study", weights="cohort_share")
         frame = res.to_dataframe(level="event_study")
 
@@ -1384,14 +1403,15 @@ class TestPlotEventStudyWooldridge:
     def test_cohort_share_explicit_reference_plotly_draws_no_band(self, use_cband):
         pytest.importorskip("plotly")
 
-        res = self._fit()
-        with pytest.warns(UserWarning, match="conditional-on-shares"):
+        res = self._without_size_covariance(self._fit())
+        with pytest.warns(UserWarning, match="without the sampling error of the cohort shares"):
             res.aggregate("event_study", weights="cohort_share")
         for kwargs in ({}, {"reference_period": 0}):
             fig = plot_event_study(res, backend="plotly", use_cband=use_cband, show=False, **kwargs)
             assert not [t for t in fig.data if getattr(t, "fill", None) == "toself"]
-        # positive control: the same call on defined (cell-weighted) inference bands
-        res.aggregate("event_study")
+        # positive control: the same call on defined inference
+        res = self._fit()
+        res.aggregate("event_study", weights="cohort_share")
         fig = plot_event_study(res, backend="plotly", use_cband=use_cband, show=False)
         assert [t for t in fig.data if getattr(t, "fill", None) == "toself"]
 

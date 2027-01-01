@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-import diff_diff._sun_abraham_shares as shares
+import diff_diff._cohort_shares as shares
 from diff_diff import (
     CallawaySantAnna,
     SunAbraham,

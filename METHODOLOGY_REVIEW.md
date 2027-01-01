@@ -441,7 +441,7 @@ and covariate-adjusted specifications.)
    Fixed by normalizing `np.inf` to `0` immediately after computing `_never_treated`.
    Same fix applied to `staggered.py` (`CallawaySantAnna`).
 
-8. **Variance of the estimated cohort shares (2026-12-31)** (`_sun_abraham_shares.py`):
+8. **Variance of the estimated cohort shares (2026-12-31)** (`_cohort_shares.py`):
    The analytical and survey standard errors of the averages treated the cohort shares as known,
    the second term of Proposition 6 only. With effects 1 and 3 the 95% interval of the overall ATT
    covered in 73% of 300 simulated panels; it is 96% with the first term, as for
@@ -673,7 +673,7 @@ and covariate-adjusted specifications.)
 - **Section 10 unbalanced panels + time-varying covariates (Eq. 10.1-10.6):** `TestW2025Section10UnbalancedPanels`
 
 **Test Coverage:**
-- `tests/test_methodology_wooldridge.py` — 10 test classes (6 paper-equation-numbered Theorem/Proposition/Section walk-throughs + `TestW2025LibraryDeviations` consolidating 5 surviving deviations + `TestWooldridgeParityR` vcov_type R-parity from PR #483 + `TestWooldridgeParityRPoisson` / `TestWooldridgeParityRLogit` surface tests with log-link goldens; numerical R-parity for nonlinear paths deferred per DEFERRED.md row)
+- `tests/test_methodology_wooldridge.py` — 10 test classes (6 paper-equation-numbered Theorem/Proposition/Section walk-throughs + `TestW2025LibraryDeviations` consolidating 5 surviving deviations + `TestWooldridgeParityR` vcov_type R-parity from PR #483 + `TestWooldridgeParityRPoisson` / `TestWooldridgeParityRLogit` surface tests with log-link goldens; numerical R-parity for nonlinear paths deferred, issue #1480)
 - `tests/test_wooldridge.py` — unit-level test suite covering OLS / logit / Poisson + four aggregations + survey support + vcov_type variants + cluster/bootstrap interactions
 - `benchmarks/R/generate_wooldridge_golden.R` — clubSandwich + sandwich + etwfe goldens at `benchmarks/data/wooldridge_golden.json`
 
@@ -683,13 +683,20 @@ and covariate-adjusted specifications.)
   - **Opt-in cohort-share aggregation weighting** via `aggregate(weights="cohort_share")` on `WooldridgeDiDResults` (paper Eq. 7.4 simple-overall + Eq. 7.6 event-time). Default stays `weights="cell"` for `jwdid_estat` back-compat.
   - **Heterogeneous cohort trends** via `WooldridgeDiD(cohort_trends=True)` (paper Eq. 8.1; OLS path only; auto-routes to full-dummy mode regardless of `vcov_type` to keep math closure verified against existing R-parity goldens).
   - Extended R goldens to include `etwfe(family="poisson")` and `etwfe(family="logit")` log-link coefficients (surface tests in Python; numerical response-scale parity deferred to follow-up).
+- **Variance of the cohort shares (2027-01-01, #1117)** (`_cohort_shares.py`): the standard errors of
+  the overall ATT and of `aggregate()` took the sizes of the cells as known, against W2025 Section
+  7. With effects that differ between cohorts the 95% interval covered the population effect in 65%
+  of samples; now 96%. `aggregate(weights="cohort_share")` has p-values and intervals.
+  `cohort_shares="fixed"` gives the earlier numbers. Checked against `SunAbraham` (the same model with
+  `control_group="never_treated"`), against refits with a changed weight for each unit (all three
+  methods) and a jackknife (logit, Poisson) - `tests/test_wooldridge_cohort_shares.py`.
 
-**Deviations from the paper / from R / library extensions:** See REGISTRY.md `## WooldridgeDiD (ETWFE)` → `### Deviations from the paper / from R / library extensions` block for the consolidated list (HC1 finite-sample factor, QMLE sandwich `(n-1)/(n-k)` term, nonlinear-vs-fixest direct QMLE, logit cohort+time additive dummies, anticipation + aggregation, cell-count default with opt-in cohort-share).
+**Deviations from the paper / from R / library extensions:** See REGISTRY.md `## WooldridgeDiD (ETWFE)` → `### Deviations from the paper / from R / library extensions` block for the consolidated list (HC1 finite-sample factor, QMLE sandwich `(n-1)/(n-k)` term, nonlinear-vs-fixest direct QMLE, logit cohort+time additive dummies, anticipation + aggregation, cell-count default with opt-in cohort-share, sampling error of the covariate means and of the cohort shares).
 
 **Outstanding Concerns:**
-- **Stata `jwdid` golden values**: RESOLVED (#729, extended here). `benchmarks/data/etwfe_cs_stata_golden.json` ships four arms -- `csdid`, `jwdid`, `jwdid_never` (the issue #724 reference-period anchor) and `jwdid_alltreated` (the W2025 Section 5.4 anchor) -- plus the G≈20..500 subsample `ladder` block, generated with local StataSE 19 and pinned by `tests/test_etwfe_cs_stata_parity.py`. Point estimates match to ~1e-15. The historical `hc1` SE gap (library SEs uniformly SMALLER by a cluster-count-dependent factor: 1.0280@G=20 down to 1.0010@G=500) was defect D2 of the 3.9 variance program and is CLOSED by the K_reference convergence: every arm and every ladder rung now sits at SE ratio 1.0 (spreads ~1e-15..1e-14; `docs/methodology/variance-conventions.md`). No QMLE (logit/Poisson) golden exists yet -- every arm is linear `jwdid` -- so the QMLE cluster-SE comparison in DEFERRED.md stays open. R `etwfe` side covered in PR-B Stage D.
-- **Response-scale APE / log-link bridge for Poisson + logit R parity** (DEFERRED.md WooldridgeDiD follow-up cluster row, added in PR-B): direct cell-level numerical parity between diff-diff's response-scale ATT and R `etwfe` log-link coefficients requires either `emfx()`-based APE extraction on the R side or link-function inversion with baseline-mean adjustment.
-- **QMLE sandwich Stata-parity `qmle` weight type** (DEFERRED.md WooldridgeDiD follow-up cluster row): diff-diff's `(G/(G-1)) × ((n-1)/(n-k))` is conservative vs Stata's `G/(G-1)` only; awaiting Stata golden values to confirm material difference.
+- **Stata `jwdid` golden values**: RESOLVED (#729, extended here). `benchmarks/data/etwfe_cs_stata_golden.json` ships four arms -- `csdid`, `jwdid`, `jwdid_never` (the issue #724 reference-period anchor) and `jwdid_alltreated` (the W2025 Section 5.4 anchor) -- plus the G≈20..500 subsample `ladder` block, generated with local StataSE 19 and pinned by `tests/test_etwfe_cs_stata_parity.py`. Point estimates match to ~1e-15. The historical `hc1` SE gap (library SEs uniformly SMALLER by a cluster-count-dependent factor: 1.0280@G=20 down to 1.0010@G=500) was defect D2 of the 3.9 variance program and is CLOSED by the K_reference convergence: every arm and every ladder rung now sits at SE ratio 1.0 (spreads ~1e-15..1e-14; `docs/methodology/variance-conventions.md`). No QMLE (logit/Poisson) golden exists yet -- every arm is linear `jwdid` -- so the QMLE cluster-SE comparison (issue #1480) stays open. R `etwfe` side covered in PR-B Stage D.
+- **Response-scale APE / log-link bridge for Poisson + logit R parity** (issue #1480): direct cell-level numerical parity between diff-diff's response-scale ATT and R `etwfe` log-link coefficients requires either `emfx()`-based APE extraction on the R side or link-function inversion with baseline-mean adjustment.
+- **QMLE sandwich Stata-parity `qmle` weight type** (issue #1480): diff-diff's `(G/(G-1)) × ((n-1)/(n-k))` is conservative vs Stata's `G/(G-1)` only; awaiting Stata golden values to confirm material difference.
 - **Repeated cross-sections** (paper p. 2581 → Deb et al. 2024): not in 2025 paper's main body; future PR.
 - **Treatment exit / non-absorbing treatment** (2023 paper Section 7.2 sketch): not in 2025 paper; future PR.
 - **`cohort_trends` polynomial extension** (`"quadratic"`, `"cubic"`): PR-B ships binary `True/False` for linear `dg_i · t`; forward-extensibility deferred.

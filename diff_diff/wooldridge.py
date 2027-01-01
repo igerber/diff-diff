@@ -40,6 +40,7 @@ from scipy.optimize import linprog, nnls
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._cohort_shares import _Conley, _nested, _size_covariance
 from diff_diff._lone_clusters import LoneSide, LoneSides, enough_rows, sampling_levels
 from diff_diff.linalg import (
     _HC_LEVERAGE_THRESHOLD,
@@ -216,7 +217,9 @@ def _warn_left_out(sv: np.ndarray, limit: float, consequence: str) -> None:
         )
 
 
-def _fitted_directions(root: np.ndarray, limit: float = 1e-7) -> Tuple[np.ndarray, np.ndarray]:
+def _fitted_directions(
+    root: np.ndarray, limit: float = 1e-7, warn: bool = True, basis: bool = True
+) -> Tuple[np.ndarray, np.ndarray]:
     """Orthonormal basis ``B`` of the directions of ``root`` in the estimates, and ``P``.
 
     ``root`` holds the columns with a coefficient, times the root of any weights. The estimates
@@ -226,12 +229,61 @@ def _fitted_directions(root: np.ndarray, limit: float = 1e-7) -> Tuple[np.ndarra
     """
     size = np.linalg.norm(root, axis=0)
     size[size == 0] = 1.0
-    Q, R = np.linalg.qr(root / size)
+    root = root / size  # the caller's matrix can go
+    if basis:
+        Q, R = np.linalg.qr(root)
+    else:
+        Q, R = np.zeros((0, root.shape[1])), np.linalg.qr(root, mode="r")
     U, sv, Vt = np.linalg.svd(R)
     used = sv > limit * sv[0]
-    if limit:
+    if limit and warn:
         _warn_left_out(sv, limit, "within that 1% the standard errors may not match the estimates")
     return Q @ U[:, used], Vt[used].T / sv[used] / size[:, None]
+
+
+def _score_influence(
+    X: np.ndarray,
+    gradients: np.ndarray,
+    residuals: np.ndarray,
+    weights: Optional[np.ndarray],
+    cluster_ids: Optional[np.ndarray],
+    resolved: Optional["ResolvedSurveyDesign"],
+    *,
+    info: Optional[np.ndarray] = None,
+    vcov_type: str = "hc1",
+    cluster_k_adjustment: int = 0,
+    fe_scale: float = 1.0,
+    warn: bool = True,
+) -> np.ndarray:
+    """Influence of each row on the cell ATTs through the scores of the regression.
+
+    With the finite-sample factor of ``vcov_type``, so that its meat is the covariance of the
+    ATTs at given covariates. Arguments as in ``_add_mean_influence``; ``warn`` tells of
+    directions that the solver left out.
+    """
+    bread = np.ones(len(X)) if info is None else info
+    if weights is not None:
+        bread = bread * weights
+    basis, inverse = _fitted_directions(
+        X * np.sqrt(bread)[:, None],
+        limit=1e-7 if info is None else 0.0,
+        warn=warn,
+        basis=vcov_type in ("hc2", "hc2_bm"),
+    )
+    residuals = _adjusted_residuals(residuals, basis, vcov_type, cluster_ids)
+    if weights is not None:
+        residuals = residuals * weights
+    scores = X @ (inverse @ (gradients @ inverse).T)
+    scores *= residuals[:, None]
+    # The scores of hc2 and hc2_bm and the meat of a survey design need no factor.
+    factor = 1.0
+    if resolved is None and vcov_type == "hc1":
+        n_clusters = None if cluster_ids is None else effective_cluster_count(cluster_ids, bread)
+        factor = fe_scale * _robust_vcov_factor(
+            int(np.count_nonzero(bread > 0)), X.shape[1], n_clusters, cluster_k_adjustment
+        )
+    scores *= np.sqrt(factor)
+    return scores
 
 
 def _add_mean_influence(
@@ -248,6 +300,7 @@ def _add_mean_influence(
     vcov_type: str = "hc1",
     cluster_k_adjustment: int = 0,
     fe_scale: float = 1.0,
+    keep: Optional[List[np.ndarray]] = None,
 ) -> np.ndarray:
     """Covariance of the cell ATTs when the covariate means of the cells are estimated too.
 
@@ -261,20 +314,26 @@ def _add_mean_influence(
     ``X`` holds the columns with a coefficient, ``gradients`` the derivatives of the ATTs with
     respect to them (cells x columns), ``info`` the information weights of a GLM.
     ``cluster_k_adjustment`` and ``fe_scale`` count absorbed fixed effects in the factor of ``hc1``.
+    ``keep`` receives the influence of each row.
     """
     known = np.isfinite(np.diag(gt_vcov))
     if not known.any():
         return gt_vcov
     gradients = np.where(known[:, None], gradients, 0.0)  # the others stay NaN
-    bread = np.ones(len(X)) if info is None else info
-    if weights is not None:
-        bread = bread * weights
-    root = X * np.sqrt(bread)[:, None]
-    basis, inverse = _fitted_directions(root, limit=1e-7 if info is None else 0.0)
-    residuals = _adjusted_residuals(residuals, basis, vcov_type, cluster_ids)
-    if weights is not None:
-        residuals = residuals * weights
-    scores = (X @ (inverse @ (gradients @ inverse).T)) * residuals[:, None]
+    influence = mean_influence + _score_influence(
+        X,
+        gradients,
+        residuals,
+        weights,
+        cluster_ids,
+        resolved,
+        info=info,
+        vcov_type=vcov_type,
+        cluster_k_adjustment=cluster_k_adjustment,
+        fe_scale=fe_scale,
+    )
+    if keep is not None:
+        keep.append(influence)
 
     def meat(influence: np.ndarray) -> np.ndarray:
         if resolved is not None:
@@ -287,15 +346,7 @@ def _add_mean_influence(
             )
         return influence.T @ influence
 
-    # The finite-sample factor of gt_vcov. The scores of hc2 and hc2_bm and the meat of a survey
-    # design need none.
-    factor = 1.0
-    if resolved is None and vcov_type == "hc1":
-        n_clusters = None if cluster_ids is None else effective_cluster_count(cluster_ids, bread)
-        factor = fe_scale * _robust_vcov_factor(
-            int(np.count_nonzero(bread > 0)), X.shape[1], n_clusters, cluster_k_adjustment
-        )
-    vcov = meat(np.sqrt(factor) * scores + mean_influence)
+    vcov = meat(influence)
     vcov[~known, :] = vcov[:, ~known] = np.nan
     return vcov
 
@@ -2130,6 +2181,15 @@ class WooldridgeDiD(BaseEstimator):
         checks. Later validation (including covariate columns, nonlinear
         outcomes, and some explicit cluster columns) is not preflighted: an
         unsupported-period refusal can precede those input errors.
+    cohort_shares : {"estimated", "fixed"}, default "estimated"
+        Whether the standard errors of averages over cells (the overall ATT and
+        ``aggregate()``) include the sampling error of the cell and cohort sizes
+        that weigh them. ``"estimated"`` includes it (Wooldridge 2025, Section
+        7). ``"fixed"`` takes the weights as known, as R's ``etwfe``
+        does. When effects differ between cohorts, the two give different standard errors, and those with
+        ``"fixed"`` do not describe the uncertainty about the population
+        effect. The estimates, and the standard errors of the cells, do not
+        depend on it.
     """
 
     def __init__(
@@ -2153,6 +2213,7 @@ class WooldridgeDiD(BaseEstimator):
         conley_lag_cutoff: Optional[int] = None,
         df_convention: str = "cluster",
         unsupported_period_action: str = "drop",
+        cohort_shares: str = "estimated",
     ) -> None:
         self._validate_constructor_args(
             method=method,
@@ -2182,6 +2243,9 @@ class WooldridgeDiD(BaseEstimator):
         self.conley_kernel = conley_kernel
         self.conley_lag_cutoff = conley_lag_cutoff
         self.df_convention = df_convention
+        if cohort_shares not in ("estimated", "fixed"):
+            raise ValueError(f"cohort_shares must be 'estimated' or 'fixed', got {cohort_shares!r}")
+        self.cohort_shares = cohort_shares
         self._validate_unsupported_period_action(unsupported_period_action)
         self.unsupported_period_action = unsupported_period_action
         # Track whether the user explicitly opted out of the "hc1" default.
@@ -3289,6 +3353,7 @@ class WooldridgeDiD(BaseEstimator):
         }
 
         results.unsupported_period_action = self.unsupported_period_action
+        results.cohort_shares = self.cohort_shares
         results._survey_cell_weights = (
             survey_design is not None and survey_design.weights is not None
         )
@@ -3394,6 +3459,58 @@ class WooldridgeDiD(BaseEstimator):
 
         sides = {label: side_of(members) for label, members in estimates.items()}
         return {label: side for label, side in sides.items() if side is not None}
+
+    def _count_shares(
+        self,
+        results: WooldridgeDiDResults,
+        sample: pd.DataFrame,
+        unit: str,
+        time: str,
+        cohort: str,
+        weights: Optional[np.ndarray],
+        cell_influence: Callable[[], np.ndarray],
+        *,
+        cluster_ids: Optional[np.ndarray],
+        survey: Optional["ResolvedSurveyDesign"],
+        conley: Optional[_Conley] = None,
+        bm_df: Optional[float] = None,
+    ) -> Optional[np.ndarray]:
+        """Add the sampling error of the cohort shares to the inference of the overall ATT.
+
+        Stores on ``results`` what ``aggregate()`` needs for the same. Returns the cell of each
+        row; None with ``cohort_shares="fixed"`` or without an analytical variance.
+        """
+        vcov = results._gt_vcov
+        if self.cohort_shares == "fixed" or vcov is None:
+            return None
+        cohorts, times = sample[cohort].to_numpy(), sample[time].to_numpy()
+        cell = np.full(len(sample), -1)
+        for k, (g, t) in enumerate(results._gt_keys):
+            cell[(cohorts == g) & (times == t)] = k
+        # Survey fits have no averages by cohort size
+        groups = list(results.groups) if survey is None else []
+        cohort_code = np.full(len(sample), -1)
+        for k, g in enumerate(groups):
+            cohort_code[cohorts == g] = k
+        sizes = _size_covariance(
+            vcov,
+            cell,
+            cohort_code,
+            len(groups),
+            pd.factorize(sample[unit])[0],
+            weights,
+            cell_influence,
+            cluster_ids=cluster_ids,
+            survey=survey,
+            conley=conley,
+            estimator="WooldridgeDiD",
+        )
+        results._size_vcov = sizes.vcov
+        results._size_root = sizes.root
+        results._size_draws = sizes.draws
+        results._size_split_clusters = sizes.split_clusters
+        results._count_overall_shares(bm_df)
+        return cell
 
     def _count_control_units(self, sample: pd.DataFrame, unit: str, cohort: str, time: str) -> int:
         """Count control units consistent with control_group setting."""
@@ -3916,6 +4033,7 @@ class WooldridgeDiD(BaseEstimator):
 
         # A cell that is missing here is refused below
         mean_influence: Optional[np.ndarray] = None
+        row_influence: List[np.ndarray] = []
         no_slopes: List[Tuple] = []
         if gt_vcov is not None and estimated_means and len(gt_effects) == len(gt_keys):
             column_of = np.where(stay, coef_offset + np.cumsum(stay) - 1, -1)
@@ -3957,6 +4075,7 @@ class WooldridgeDiD(BaseEstimator):
                     vcov_type=self.vcov_type,
                     cluster_k_adjustment=_cr1_k_adj_w,
                     fe_scale=_fe_scale_w,
+                    keep=row_influence,
                 )
             assert sizes is not None
             unknown = _cells_without_slopes(
@@ -4265,6 +4384,43 @@ class WooldridgeDiD(BaseEstimator):
             cohort_trends=self.cohort_trends,
         )
 
+        def cell_influence() -> np.ndarray:
+            if row_influence:
+                return row_influence[0]
+            kept = np.flatnonzero(~np.isnan(coefs))
+            return _score_influence(
+                X[:, kept],
+                1.0 * (np.array(orig_indices)[:, None] == kept),
+                resids,
+                survey_weights,
+                cluster_ids,
+                resolved,
+                vcov_type=self.vcov_type,
+                cluster_k_adjustment=_cr1_k_adj_w,
+                warn=False,  # the warnings of the fit have told it
+            )
+
+        conley_fit = None
+        if self.vcov_type == "conley":
+            assert _cl_coords is not None and _cl_time is not None
+            assert self.conley_cutoff_km is not None
+            conley_fit = _Conley(
+                _cl_coords, _cl_time, self.conley_cutoff_km, self.conley_metric, self.conley_kernel
+            )
+        cell_of_row = self._count_shares(
+            results,
+            sample,
+            unit,
+            time,
+            cohort,
+            survey_weights,
+            cell_influence,
+            cluster_ids=cluster_ids,
+            survey=resolved,
+            conley=conley_fit,
+            bm_df=overall_att_bm_dof,
+        )
+
         # 9. Optional multiplier bootstrap (overrides analytic SE for overall ATT).
         # Clusters at ``self.cluster``, or at unit when it is None (via the
         # ``cluster_ids_bootstrap`` variable set just below the cluster-
@@ -4288,23 +4444,37 @@ class WooldridgeDiD(BaseEstimator):
                 averaged = [k in post_keys for k in gt_keys_ordered]
                 share = np.array([gt_weights[k] for k in post_keys]) / w_total_b
                 mean_part = mean_influence[:, averaged] @ share
+            unit_part = np.zeros(0)  # where clusters split units, the sizes get their own draws
+            unit_codes = pd.factorize(sample[unit])[0]
+            if cell_of_row is not None and w_total_b > 0 and results._contrast(post_keys)[2] != 0:
+                share_part = results._size_influence(post_keys, cell_of_row)
+                by_cluster = _nested(unit_codes, pd.factorize(cluster_ids_bootstrap)[0])
+                draws = n_boot_clusters if by_cluster else int(unit_codes.max()) + 1
+                share_part = share_part * np.sqrt(draws / max(draws - 1, 1))
+                if by_cluster:
+                    mean_part = mean_part + share_part
+                else:
+                    unit_part = np.bincount(unit_codes, weights=share_part)
             # Slopes that are not identified: every draw would be NaN
             no_draws = bool(np.isnan(mean_part).any())
-            for _ in range(0 if no_draws else self.n_bootstrap):
+
+            def multipliers(size: int) -> np.ndarray:
                 if self.bootstrap_weights == "rademacher":
-                    cl_weights = rng.choice([-1.0, 1.0], size=n_boot_clusters)
-                elif self.bootstrap_weights == "webb":
-                    cl_weights = rng.choice(
+                    return rng.choice([-1.0, 1.0], size=size)
+                if self.bootstrap_weights == "webb":
+                    return rng.choice(
                         [-np.sqrt(1.5), -1.0, -np.sqrt(0.5), np.sqrt(0.5), 1.0, np.sqrt(1.5)],
-                        size=n_boot_clusters,
+                        size=size,
                     )
-                else:  # mammen
-                    phi = (1 + np.sqrt(5)) / 2
-                    cl_weights = rng.choice(
-                        [-(phi - 1), phi],
-                        p=[phi / np.sqrt(5), (phi - 1) / np.sqrt(5)],
-                        size=n_boot_clusters,
-                    )
+                phi = (1 + np.sqrt(5)) / 2  # mammen
+                return rng.choice(
+                    [-(phi - 1), phi],
+                    p=[phi / np.sqrt(5), (phi - 1) / np.sqrt(5)],
+                    size=size,
+                )
+
+            for _ in range(0 if no_draws else self.n_bootstrap):
+                cl_weights = multipliers(n_boot_clusters)
                 obs_weights = cl_weights[
                     np.searchsorted(unique_boot_clusters, cluster_ids_bootstrap)
                 ]
@@ -4331,8 +4501,9 @@ class WooldridgeDiD(BaseEstimator):
                         )
                         / w_total_b
                     )
-                    if mean_influence is not None:
-                        att_b += float(obs_weights @ mean_part)
+                    att_b += float(obs_weights @ mean_part)
+                    if unit_part.size:
+                        att_b += float(multipliers(len(unit_part)) @ unit_part)
                     boot_atts.append(att_b)
             if boot_atts or no_draws:
                 boot_se = float("nan") if no_draws else float(np.std(boot_atts, ddof=1))
@@ -4663,6 +4834,7 @@ class WooldridgeDiD(BaseEstimator):
 
         gt_keys_ordered = [k for k in gt_keys if k in gt_effects]
         # ATT-level covariance: J @ vcov @ J' where J rows are per-cell gradients
+        row_influence: List[np.ndarray] = []
         if gt_keys_ordered:
             J = np.array([gt_grads[k] for k in gt_keys_ordered])
             gt_vcov = J @ vcov_se @ J.T
@@ -4680,6 +4852,7 @@ class WooldridgeDiD(BaseEstimator):
                     cluster_ids,
                     resolved,
                     info=info if separated.any() else probs * (1 - probs),
+                    keep=row_influence,
                 )
                 for idx, cell in enumerate(gt_effects.values()):
                     cell["se"] = float(np.sqrt(max(gt_vcov[idx, idx], 0.0)))
@@ -4760,6 +4933,31 @@ class WooldridgeDiD(BaseEstimator):
             # reproduces the fit-time inference on logit/poisson results.
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
+        )
+
+        def cell_influence() -> np.ndarray:
+            if row_influence:
+                return row_influence[0]
+            return _score_influence(
+                X_vcov if separated.any() else X_with_intercept[:, kept_beta],
+                J,
+                resids,
+                survey_weights,
+                cluster_ids,
+                resolved,
+                info=info if separated.any() else probs * (1 - probs),
+            )
+
+        self._count_shares(
+            results,
+            sample,
+            unit,
+            time,
+            cohort,
+            survey_weights,
+            cell_influence,
+            cluster_ids=cluster_ids,
+            survey=resolved,
         )
         return results, resolved
 
@@ -5018,6 +5216,7 @@ class WooldridgeDiD(BaseEstimator):
 
         gt_keys_ordered = [k for k in gt_keys if k in gt_effects]
         # ATT-level covariance: J @ vcov @ J' where J rows are per-cell gradients
+        row_influence: List[np.ndarray] = []
         if gt_keys_ordered:
             J = np.array([gt_grads[k] for k in gt_keys_ordered])
             gt_vcov = J @ vcov @ J.T
@@ -5035,6 +5234,7 @@ class WooldridgeDiD(BaseEstimator):
                     cluster_ids,
                     resolved,
                     info=info,
+                    keep=row_influence,
                 )
                 for idx, cell in enumerate(gt_effects.values()):
                     cell["se"] = float(np.sqrt(max(gt_vcov[idx, idx], 0.0)))
@@ -5113,5 +5313,30 @@ class WooldridgeDiD(BaseEstimator):
             # reproduces the fit-time inference on logit/poisson results.
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
+        )
+
+        def cell_influence() -> np.ndarray:
+            if row_influence:
+                return row_influence[0]
+            return _score_influence(
+                X_vcov,
+                J,
+                resids,
+                survey_weights,
+                cluster_ids,
+                resolved,
+                info=info,
+            )
+
+        self._count_shares(
+            results,
+            sample,
+            unit,
+            time,
+            cohort,
+            survey_weights,
+            cell_influence,
+            cluster_ids=cluster_ids,
+            survey=resolved,
         )
         return results, resolved
