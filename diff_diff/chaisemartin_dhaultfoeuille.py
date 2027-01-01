@@ -7512,6 +7512,14 @@ def _replicate_units(
         center = np.zeros(len(starts))
         for k in range(len(columns)):
             center += deviations[:, k] / len(columns)
+    elif len(columns) > 1:
+        # A unit drawn with certainty has the same factor in every replicate. It is not 1
+        # when the replicates' totals do not balance. Measured from it, that unit has no
+        # variance; centered scores sum to zero, so a common center changes nothing else.
+        low, high = deviations.min(axis=1), deviations.max(axis=1)
+        constant_factor = low[high - low <= _SAME_FACTOR * high]
+        if len(constant_factor):
+            center[:] = constant_factor[np.argmin(np.abs(constant_factor - 1.0))]
     deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])

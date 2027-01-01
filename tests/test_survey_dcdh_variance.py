@@ -790,6 +790,39 @@ def test_a_unit_drawn_with_certainty_with_unbalanced_replicates(method, common, 
     assert (codes[1:3] >= 0).all() and codes[1] != codes[2]
 
 
+@pytest.mark.parametrize("method", ["SDR", "JK1"])
+def test_all_switchers_in_a_unit_drawn_with_certainty(method):
+    """Like a PSU drawn with certainty under Taylor linearization, the unit does not
+    count as the only one behind the effect, whatever the scale of the replicates."""
+    options = {"replicate_method": method}
+    if method == "SDR":
+        row = hadamard(64)[:41]
+        factors = np.vstack([np.ones(64), 1 + 2**-1.5 * (row[:-1] - row[1:])])
+        weights = np.r_[3.0, np.tile([5.0, 1.0, 2.0, 1.0], 10)]
+    else:
+        factors = np.vstack([np.ones(3), 1.5 * (1 - np.eye(3))])
+        weights = np.array([1.0, 0.5, 0.5, 1.5])
+        options["replicate_rscales"] = [2 / 3, 2 / 3, 0]
+    psus = len(weights)
+    data = _panel(_groups(2, [2], 0) + _groups(NEVER, [2] * (psus - 1), 1), n_periods=4)
+    data["pw"] = weights[data["psu"]]
+
+    def horizon(common, mse):
+        columns = [f"r{j}" for j in range(factors.shape[1])]
+        values = common * factors[data["psu"]] * data["pw"].to_numpy()[:, None]
+        with_replicates = pd.concat([data, pd.DataFrame(values, columns=columns)], axis=1)
+        design = SurveyDesign(weights="pw", replicate_weights=columns, mse=mse, **options)
+        r, messages = _fit(with_replicates, L_max=1, design=design)
+        assert not any("No standard error" in m for m in messages)
+        return r.event_study_effects[1]["se"], r.event_study_df[1]
+
+    se, df = horizon(1.0, True)
+    assert np.isfinite([se, df]).all() and se > 0
+    assert horizon(3.0, True) == pytest.approx((se, df), rel=1e-8)
+    if method == "SDR":  # the two centers are close with many replicates
+        assert horizon(1.0, False) == pytest.approx((se, df), rel=0.1)
+
+
 def test_differences_below_the_tolerance_count_as_rounding():
     """The documented limit: four comparison PSUs that differ by 2^-12 only, in
     replicates with scales of 2^24, count as one. The degrees of freedom are
