@@ -1,13 +1,17 @@
-"""Variance of the estimated cohort shares in ``SunAbraham``'s averages.
+"""Variance of the estimated cohort shares in the averages of ``SunAbraham`` and ``WooldridgeDiD``.
 
-An average over cells ``(cohort, event time)`` weighs each cell by its share of the treated rows,
-and the shares are estimated from the sample (Sun & Abraham 2021, Proposition 6). The variance
-therefore has two parts: that of the cell estimates, and that of the shares. See REGISTRY.md,
-SunAbraham, "Cohort shares in the standard errors".
+An average over cells ``(cohort, period)`` weighs each cell by its share of the treated rows, and
+the shares are estimated from the sample (Sun & Abraham 2021, Proposition 6; Wooldridge 2025,
+Section 7). The variance therefore has two parts: that of the cell estimates, and that of the
+shares. See REGISTRY.md, SunAbraham and WooldridgeDiD, "Cohort shares in the standard errors".
+
+``SunAbraham`` computes the covariance of its averages in one step (``_share_adjusted_covariance``).
+``WooldridgeDiD`` forms averages after the fit too, so it keeps the joint covariance of the cell
+estimates and the sizes behind the shares (``_size_covariance``). The rules are the same.
 """
 
 import warnings
-from typing import TYPE_CHECKING, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -15,6 +19,7 @@ import pandas as pd
 from diff_diff.conley import ConleyMetric, _compute_conley_meat
 from diff_diff.linalg import _cr2_bm_core, _robust_vcov_factor
 from diff_diff.survey import _compute_stratified_psu_meat
+from diff_diff.utils import stacklevel_outside_package
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -53,6 +58,26 @@ class _ShareVariance(NamedTuple):
     share: np.ndarray  # variance of the shares on its own
     shares_matter: np.ndarray
     share_draws: int  # clusters that hold whole units, else units
+    split_clusters: Optional[int]  # number of clusters where they split units
+
+    def bm_df(self, k: int, bm_df: float) -> float:
+        """Degrees of freedom of average ``k`` under ``hc2_bm``."""
+        if not self.shares_matter[k]:
+            return bm_df
+        return _combined_bm_df(
+            self.regression[k], self.share[k], bm_df, self.share_draws, self.split_clusters
+        )
+
+
+class _SizeCovariance(NamedTuple):
+    """Joint covariance of the cell estimates and of ``z``, with sizes ``root.T @ z``.
+
+    The sizes are those of the cells, then those of the cohorts.
+    """
+
+    vcov: np.ndarray
+    root: np.ndarray
+    draws: int  # clusters that hold whole units, else units
     split_clusters: Optional[int]  # number of clusters where they split units
 
 
@@ -168,23 +193,27 @@ def _survey_variance(influence: np.ndarray, survey: "ResolvedSurveyDesign") -> n
 
 
 def _conley_share_variance(
-    share_unit: np.ndarray, fit: _ShareFit, conley: _Conley, stacklevel: int
+    share_unit: np.ndarray,
+    unit: np.ndarray,
+    cluster_ids: Optional[np.ndarray],
+    conley: _Conley,
+    estimator: str,
 ) -> np.ndarray:
     """The shares' influence of each unit under the fit's spatial kernel.
 
     By unit, because the kernel over rows treats a unit's periods as unrelated. A unit that moves
     counts at the location of its first observed period.
     """
-    order = np.lexsort((conley.time, fit.unit))
-    first = order[np.unique(fit.unit[order], return_index=True)[1]]
+    order = np.lexsort((conley.time, unit))
+    first = order[np.unique(unit[order], return_index=True)[1]]
     coords = conley.coords[first]
-    if (coords[fit.unit] != conley.coords).any():
+    if (coords[unit] != conley.coords).any():
         warnings.warn(
-            "SunAbraham(vcov_type='conley'): some units change location. The part of the variance "
-            "that comes from the estimated cohort shares uses each unit's location in its first "
-            "observed period.",
+            f"{estimator}(vcov_type='conley'): some units change location. The part of the "
+            "variance that comes from the estimated cohort shares uses each unit's location in "
+            "its first observed period.",
             UserWarning,
-            stacklevel=stacklevel + 1,
+            stacklevel=stacklevel_outside_package(),
         )
     return _compute_conley_meat(
         share_unit,
@@ -192,8 +221,144 @@ def _conley_share_variance(
         conley.cutoff_km,
         conley.metric,
         conley.kernel,
-        cluster_ids=None if fit.cluster_ids is None else np.asarray(fit.cluster_ids)[first],
+        cluster_ids=None if cluster_ids is None else np.asarray(cluster_ids)[first],
     )
+
+
+def _size_covariance(
+    vcov_cells: np.ndarray,
+    cell: np.ndarray,
+    cohort: np.ndarray,
+    n_cohorts: int,
+    unit: np.ndarray,
+    weights: Optional[np.ndarray],
+    cell_influence: Callable[[], np.ndarray],
+    *,
+    cluster_ids: Optional[np.ndarray],
+    survey: Optional["ResolvedSurveyDesign"],
+    conley: Optional[_Conley],
+    estimator: str,
+) -> _SizeCovariance:
+    """Joint covariance of the cell estimates and of the sizes that weigh them in averages.
+
+    ``cell``, ``cohort`` and ``unit`` are codes by row, -1 for a row in no cell or cohort. The size
+    of a cell is its rows, or their total weight; that of a cohort its units. ``cell_influence``
+    gives each row's influence on the cell estimates, with its small-sample factor; it is used
+    where clusters or PSUs hold whole units, so that the covariance of estimates and sizes counts.
+    Elsewhere the two are taken as uncorrelated, and the sizes vary by unit.
+
+    Sizes of cells with almost the same units nearly cancel in an average. Their influence is
+    therefore factored as ``Q @ root`` by sampling unit, and the covariance is that of the
+    orthonormal ``Q``: a gradient goes through ``root`` first, where it cancels before anything
+    is squared (``_through_root``). A survey design or a spatial kernel can make directions of
+    ``Q`` cancel in turn, by centring or by pooling units. There ``Q`` is rotated to the
+    principal axes of its variance, and the variance is computed again from the rotated ``Q``.
+
+    The sizes' block is not centred. It is only used for contrasts that sum to zero over the units.
+    """
+    n_cells = len(vcov_cells)
+    n_sizes = n_cells + n_cohorts
+    rows = np.flatnonzero(cell >= 0)
+    mass = np.ones(len(rows)) if weights is None else weights[rows]
+    first = np.unique(unit, return_index=True)[1]
+    first = first[cohort[first] >= 0]
+
+    def factored(codes: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """``Q`` by group of ``codes``, and ``root``, for the directions that the sizes have."""
+        at = np.concatenate([codes[rows], codes[first]]) * n_sizes
+        at += np.concatenate([cell[rows], n_cells + cohort[first]])
+        values = np.concatenate([mass, np.ones(len(first))])
+        n_groups = int(codes.max()) + 1
+        sums = np.bincount(at, weights=values, minlength=n_groups * n_sizes)
+        sums = sums.reshape(n_groups, n_sizes)
+        scale = np.linalg.norm(sums, axis=0)
+        scale[scale == 0] = 1.0
+        Q, R = np.linalg.qr(sums / scale)
+        U, sv, Vt = np.linalg.svd(R, full_matrices=False)
+        own = sv > max(n_groups, n_sizes) * np.finfo(float).eps * sv[0]
+        return Q @ U[:, own], sv[own, None] * Vt[own] * scale
+
+    def rotated(
+        Q: np.ndarray, root: np.ndarray, variance: Callable[[np.ndarray], np.ndarray]
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """``Q`` and ``root`` along the principal axes of ``variance``."""
+        first_pass = variance(Q)
+        if not np.isfinite(first_pass).all():
+            return Q, root
+        axes = np.linalg.eigh(first_pass)[1]
+        return Q @ axes, axes.T @ root
+
+    def on_rows(Q: np.ndarray, codes: np.ndarray, weighted: np.ndarray) -> np.ndarray:
+        """``Q`` on one row with weight of each group, as the variance of a design reads rows."""
+        out = np.zeros((len(codes), Q.shape[1]))
+        held = np.flatnonzero(weighted)
+        groups, at = np.unique(codes[held], return_index=True)
+        out[held[at]] = Q[groups]
+        return out
+
+    n_units = int(unit.max()) + 1
+    draws, split = n_units, None
+    both: Optional[np.ndarray] = None
+    by_unit: np.ndarray
+    if survey is not None:
+        psu = None if survey.psu is None else pd.factorize(survey.psu)[0]
+        weighted = survey.weights > 0  # a row without weight has no part in either term
+        nested = psu is not None and _nested(unit[weighted], psu[weighted])
+        strata = np.zeros(len(unit), dtype=int) if survey.strata is None else survey.strata
+        sampled = psu if nested and psu is not None else unit
+        codes = pd.DataFrame({"stratum": strata, "sampled": sampled})
+        codes = codes.groupby(["stratum", "sampled"], sort=False).ngroup().to_numpy()
+        Q, root = factored(codes)
+        Q = on_rows(Q, codes, weighted)
+        if nested:
+            Q, root = rotated(Q, root, lambda q: _survey_variance(q, survey))
+            both = _survey_variance(np.hstack([cell_influence(), Q]), survey)
+        else:
+            Q, root = rotated(Q, root, lambda q: _survey_share_variance(q, unit, survey))
+            by_unit = _survey_share_variance(Q, unit, survey)
+    elif conley is not None:
+        Q, root = factored(unit)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # told once, below
+            Q, root = rotated(
+                Q,
+                root,
+                lambda q: _conley_share_variance(q, unit, cluster_ids, conley, estimator),
+            )
+        by_unit = _conley_share_variance(Q, unit, cluster_ids, conley, estimator)
+    else:
+        clusters = None if cluster_ids is None else pd.factorize(cluster_ids)[0]
+        if clusters is not None and _nested(unit, clusters):
+            draws = int(clusters.max()) + 1
+            Q, root = factored(clusters)
+            Q = np.sqrt(draws / max(draws - 1, 1)) * Q
+            sums = np.hstack([_group_sums(cell_influence(), clusters, draws), Q])
+            both = sums.T @ sums
+        else:
+            split = None if clusters is None else int(clusters.max()) + 1
+            Q, root = factored(unit)
+            by_unit = n_units / (n_units - 1) * (Q.T @ Q)
+    if both is None:
+        joint = np.zeros((n_cells + len(root),) * 2)
+        joint[n_cells:, n_cells:] = by_unit
+    else:
+        joint = both
+        undefined = ~np.isfinite(np.diag(vcov_cells))
+        joint[:n_cells][undefined] = np.nan
+        joint[:, :n_cells][:, undefined] = np.nan
+    joint[:n_cells, :n_cells] = vcov_cells
+    return _SizeCovariance(joint, root, draws, split)
+
+
+def _through_root(root: np.ndarray, gradient: np.ndarray) -> np.ndarray:
+    """A gradient in the sizes as one in ``z`` of ``_SizeCovariance``; 0 if it is rounding.
+
+    It is 0 when no sampling unit changes the average through the sizes.
+    """
+    out = root @ gradient
+    terms = np.linalg.norm(np.abs(root) @ np.abs(gradient))
+    rounding = 10 * np.sqrt(root.shape[1]) * np.finfo(float).eps * terms
+    return out if np.linalg.norm(out) > rounding else np.zeros(len(out))
 
 
 def _share_adjusted_covariance(
@@ -201,8 +366,6 @@ def _share_adjusted_covariance(
     effects: np.ndarray,
     vcov_cells: np.ndarray,
     fit: _ShareFit,
-    *,
-    stacklevel: int = 2,
 ) -> _ShareVariance:
     """Covariance of averages of cells whose weights are estimated shares.
 
@@ -237,7 +400,9 @@ def _share_adjusted_covariance(
         else:
             vcov = fixed + _survey_share_variance(share_row, fit.unit, fit.survey)
     elif fit.conley is not None:
-        vcov = fixed + _conley_share_variance(share_unit, fit, fit.conley, stacklevel)
+        vcov = fixed + _conley_share_variance(
+            share_unit, fit.unit, fit.cluster_ids, fit.conley, "SunAbraham"
+        )
     elif fit.cluster_ids is None:
         vcov = fixed + share_vcov
     else:
@@ -275,20 +440,19 @@ def _share_adjusted_covariance(
     return _ShareVariance(vcov, np.diag(fixed).copy(), np.diag(share_vcov), matters, draws, split)
 
 
-def _combined_bm_df(variance: _ShareVariance, k: int, bm_df: float) -> float:
-    """Degrees of freedom of average ``k`` under ``hc2_bm``.
+def _combined_bm_df(
+    regression: float, share: float, bm_df: float, draws: int, split_clusters: Optional[int]
+) -> float:
+    """Degrees of freedom of an average under ``hc2_bm`` whose shares matter.
 
     Satterthwaite for the sum of two variances, with ``bm_df`` for the regression's and
     ``draws - 1`` for the shares'. Capped at the number of clusters less one.
     """
-    if not variance.shares_matter[k] or not np.isfinite(bm_df) or bm_df <= 0:
-        return bm_df
-    regression, share = variance.regression[k], variance.share[k]
-    if not regression + share > 0:
+    if not np.isfinite(bm_df) or bm_df <= 0 or not regression + share > 0:
         return bm_df
     a = regression / (regression + share)
-    combined = 1 / (a**2 / bm_df + (1 - a) ** 2 / (variance.share_draws - 1))
-    cap: float = variance.share_draws - 1
-    if variance.split_clusters is not None:
-        cap = max(bm_df, min(variance.split_clusters, variance.share_draws) - 1)
+    combined = 1 / (a**2 / bm_df + (1 - a) ** 2 / (draws - 1))
+    cap: float = draws - 1
+    if split_clusters is not None:
+        cap = max(bm_df, min(split_clusters, draws) - 1)
     return float(min(combined, cap))

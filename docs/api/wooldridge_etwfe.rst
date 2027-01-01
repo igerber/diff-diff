@@ -19,8 +19,17 @@ This module implements ETWFE via a single saturated regression that:
 positive but at most ``1e-12`` of the outcome's largest magnitude (an outcome the
 model explains exactly, or a variance that is zero by construction) is reported as
 NaN with its t-statistic, p-value and confidence interval, and a ``RuntimeWarning``
-names the affected estimates. The ATTs are kept. Estimates that have no p-value anyway
-(such as ``weights="cohort_share"``) keep their standard error.
+names the affected estimates. The ATTs are kept.
+
+**Cohort shares.** The overall ATT and the rows of ``aggregate()`` weigh the cells by
+their sizes, which are estimates. Their standard errors include the sampling error of
+these sizes (Wooldridge 2025, Section 7). ``cohort_shares="fixed"`` takes the sizes as
+known, as R's ``etwfe`` does. When effects differ between cohorts, the two give
+different standard errors, and those with ``"fixed"`` are usually too small for the
+population effect. The ATTs and the standard errors of the cells are the same.
+
+Versions up to 4.5.0 took the sizes as known, and ``aggregate(weights="cohort_share")``
+had no p-values or intervals.
 
 **One cluster or unit on a side.** When the treated or the comparison side of an
 estimate is a single cluster or unit, the data do not show how that side varies, and
@@ -304,10 +313,7 @@ opt-in):
 - ``weights="cohort_share"`` — paper W2025 Eq. 7.4 (simple) and Eq. 7.6
   (event, restricted to ``k >= 0``) cohort-share weighting. Supported
   only for ``type="simple"`` and ``type="event_study"``; raises on
-  ``type ∈ {"group","calendar"}`` (no paper closed-form). Inference
-  fields (t-stat / p-value / conf-int) are fail-closed to ``NaN``
-  with a ``UserWarning`` documenting the conditional-on-shares
-  limitation (paper W2025 Section 7.5). Raises on
+  ``type ∈ {"group","calendar"}`` (no paper closed-form). Raises on
   ``survey_design is not None`` (design-consistent cohort totals are
   not implemented).
 

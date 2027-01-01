@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff._cohort_shares import _combined_bm_df, _through_root
 from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
@@ -279,6 +280,21 @@ class WooldridgeDiDResults(BaseResults):
     """Cells whose ATT is identified while its variation with the covariates is not. Their
     rows and columns of ``_gt_vcov`` are NaN. Empty on results pickled by 4.5.0 or earlier."""
 
+    cohort_shares: Optional[str] = None
+    """Whether the standard errors of averages over cells include the sampling error of the sizes
+    that weigh them (``"estimated"``) or take these as known (``"fixed"``). None on results
+    pickled by 4.5.0 or earlier, which take them as known."""
+    _size_vcov: Optional[np.ndarray] = field(default=None, repr=False)
+    """Joint covariance of the cell ATTs (order of ``_gt_keys``) and of ``z``, where the sizes are
+    ``_size_root.T @ z``. None unless ``cohort_shares`` is ``"estimated"``."""
+    _size_root: Optional[np.ndarray] = field(default=None, repr=False)
+    """Its columns are the cell sizes (order of ``_gt_keys``), then the cohort sizes (order of
+    ``groups``; none on survey fits)."""
+    _size_draws: Optional[int] = field(default=None, repr=False)
+    """Independent draws behind the sizes: clusters that hold whole units, else units."""
+    _size_split_clusters: Optional[int] = field(default=None, repr=False)
+    """Number of clusters where they split units, else None."""
+
     # Whether the headline SE was replaced by NaN (read by the power module).
     _headline_se_withheld = False
 
@@ -317,6 +333,14 @@ class WooldridgeDiDResults(BaseResults):
         self.__dict__.setdefault("_survey_cell_weights", False)
         self.__dict__.setdefault("_lone_sides", {})
         self.__dict__.setdefault("_no_slopes", [])
+        for name in (
+            "cohort_shares",
+            "_size_vcov",
+            "_size_root",
+            "_size_draws",
+            "_size_split_clusters",
+        ):
+            self.__dict__.setdefault(name, None)
         # 3.x pickles written before the "event" -> "event_study" value
         # unification carry the legacy aggregation_weights key - 3.9-3.13
         # pickles carry BOTH (the old mirror). Drop the legacy key
@@ -370,12 +394,105 @@ class WooldridgeDiDResults(BaseResults):
             self._inference_withheld_reason = reason
             self._withheld_for = "slopes"
 
+    def _size(self, cell: Tuple[Any, Any], weights: str) -> float:
+        """Weight of a cell in averages, before they are scaled to sum to one."""
+        if weights == "cell":
+            return float(self._gt_weights.get(cell, 0))
+        return float(self._n_g_per_cohort.get(cell[0], 0))  # N_g, W2025 Eqs. 7.4 and 7.6
+
+    def _size_gradient(self, cells: List[Tuple[Any, Any]], weights: str) -> np.ndarray:
+        """Derivative of the average over ``cells`` with respect to each cell's weight.
+
+        ``(ATT of the cell - average) / total weight``, 0 for the other cells. From differences
+        between the ATTs, so that a large level common to them does not cost digits.
+        """
+        size = np.array([self._size(c, weights) for c in cells])
+        effect = np.array([self.group_time_effects[c]["att"] for c in cells])
+        gap = effect - effect[0]
+        gap -= size @ gap / size.sum()
+        at = {c: k for k, c in enumerate(self._gt_keys)}
+        gradient = np.zeros(len(self._gt_keys))
+        gradient[[at[c] for c in cells]] = gap / size.sum()
+        return gradient
+
+    def _size_influence(self, cells: List[Tuple[Any, Any]], cell_of_row: np.ndarray) -> np.ndarray:
+        """Influence of each row on the average over ``cells`` through the cell sizes."""
+        return np.append(self._size_gradient(cells, "cell"), 0.0)[cell_of_row]
+
+    def _contrast(
+        self, cells: List[Tuple[Any, Any]], weights: str = "cell"
+    ) -> Tuple[np.ndarray, Optional[np.ndarray], float]:
+        """The average over ``cells`` as a contrast: its weights, the covariance to use with
+        them, and the variance that the sizes add on their own.
+
+        With ``cohort_shares="estimated"`` the weights extend to the sizes, and the covariance is
+        the joint one. Where the sizes have no variance, as in the average over one cell, the
+        contrast is that of the ATTs alone.
+        """
+        size = {c: self._size(c, weights) for c in cells}
+        total = sum(size.values())
+        w_vec = np.array([size.get(c, 0.0) / total for c in self._gt_keys])
+        joint, root = self._size_vcov, self._size_root
+        if joint is None or root is None:
+            return w_vec, self._gt_vcov, 0.0
+        n_cells = len(w_vec)
+        sizes = np.zeros(root.shape[1])
+        gradient = self._size_gradient(cells, weights)
+        if weights == "cell":
+            sizes[:n_cells] = gradient
+        elif len({g for g, _ in cells}) > 1:  # with one cohort its size cancels
+            for k, g in enumerate(self.groups):
+                own = [j for j, c in enumerate(self._gt_keys) if c[0] == g]
+                sizes[n_cells + k] = gradient[own].sum()
+        sizes = _through_root(root, sizes)
+        share = contrast_variance(sizes, joint[n_cells:, n_cells:])
+        if share == 0:
+            return w_vec, self._gt_vcov, 0.0
+        return np.concatenate([w_vec, sizes]), joint, share
+
+    def _combined_df(self, cells: List[Tuple[Any, Any]], weights: str, bm_df: float) -> float:
+        """Bell-McCaffrey df of the average with the share of the sizes' variance counted."""
+        share = self._contrast(cells, weights)[2]
+        if not share > 0 or self._gt_vcov is None or self._size_draws is None:
+            return bm_df
+        total = sum(self._size(c, weights) for c in cells)
+        w_vec = np.array([self._size(c, weights) / total * (c in cells) for c in self._gt_keys])
+        regression = contrast_variance(w_vec, self._gt_vcov)
+        return _combined_bm_df(
+            regression, share, bm_df, self._size_draws, self._size_split_clusters
+        )
+
+    def _post_cells(self) -> List[Tuple[Any, Any]]:
+        """The cells of the overall ATT; none if they have no weight."""
+        cells = [(g, t) for (g, t) in self._gt_keys if t >= g]
+        return cells if any(self._gt_weights.get(c, 0) for c in cells) else []
+
+    def _count_overall_shares(self, bm_df: Optional[float]) -> None:
+        """Replace the fit's overall inference by the one with the sampling error of the sizes."""
+        cells = self._post_cells()
+        if not cells:
+            return
+        contrast, vcov, share = self._contrast(cells)
+        if share == 0 or vcov is None:
+            return
+        self.se = contrast_se(contrast, vcov)
+        df = self._df_analytic_fallback
+        if self.vcov_type == "hc2_bm":
+            df = float("nan") if bm_df is None else self._combined_df(cells, "cell", bm_df)
+            if not np.isfinite(df):
+                return  # the inference is NaN already
+        self.t_stat, self.p_value, self.conf_int = safe_inference(
+            self.att, self.se, alpha=self.alpha, df=df
+        )
+
     def _overall_variance(self) -> float:
         """The analytical variance of the overall ATT; NaN if there is none."""
-        post = np.array([self._gt_weights.get(k, 0.0) * (k[1] >= k[0]) for k in self._gt_keys])
-        if self._gt_vcov is None or not post.any():
+        cells = self._post_cells()
+        if self._gt_vcov is None or not cells:
             return float("nan")
-        return contrast_variance(post / post.sum(), self._gt_vcov)
+        contrast, vcov, _ = self._contrast(cells)
+        assert vcov is not None
+        return contrast_variance(contrast, vcov)
 
     def _warn_negative_variances(self) -> None:
         """Tell which of the fit's estimates have no SE because their variance is negative."""
@@ -467,7 +584,7 @@ class WooldridgeDiDResults(BaseResults):
             ``type="event_study"``. Both formulas reduce to ``N_g``-proportional
             per-cell weights with the appropriate normalization. The two
             schemes coincide on balanced panels with uniform within-cohort
-            cell counts (paper Section 7.5). The cohort-share scheme is
+            cell counts (paper Section 7). The cohort-share scheme is
             supported only for ``type="simple"`` and ``type="event_study"``; the
             paper provides no explicit cohort-share formula for ``"group"``
             or ``"calendar"`` aggregations and the library raises
@@ -484,7 +601,13 @@ class WooldridgeDiDResults(BaseResults):
         fail-closed (NaN inference) when the helper raises or returns NaN.
         The contrast column
         is rebuilt under the active ``weights`` scheme so the BM DOF
-        reflects the actual weighting used by ATT + SE.
+        reflects the actual weighting used by ATT + SE. Where the cohort
+        shares add to the variance, their degrees of freedom are combined
+        with the BM value.
+
+        The weights are estimates. With ``cohort_shares="estimated"`` (the default of
+        ``WooldridgeDiD``) the standard errors include their sampling error; with ``"fixed"``
+        they take the weights as known.
         """
         # "event_study" is the canonical spelling library-wide; the 3.x
         # "event" spelling was retired at 4.0 and is rejected below.
@@ -504,36 +627,19 @@ class WooldridgeDiDResults(BaseResults):
             )
 
         gt = self.group_time_effects
-        cell_weights = self._gt_weights
-        n_g_per_cohort = self._n_g_per_cohort
-        vcov = self._gt_vcov
         keys_ordered = self._gt_keys if self._gt_keys else sorted(gt.keys())
-
-        # Map each cell to its un-normalized weight under the active scheme.
-        # The aggregation step normalizes by ``w_total`` per aggregation
-        # key, so only relative magnitudes matter here. For the cohort_share
-        # scheme, the per-cell weight is ``N_g`` (paper Eqs. 7.4, 7.6)
-        # — the same per-cell value across simple-overall and event-time;
-        # the per-key normalization differs because the cell sets differ
-        # (event-time aggregations group cells with the same ``k = t - g``,
-        # so the denominator picks up only cohorts present at event-time
-        # ``k`` per paper Eq. 7.6).
-        def _cell_weight(c: Tuple[Any, Any]) -> float:
-            if weights == "cell":
-                return float(cell_weights.get(c, 0))
-            # cohort_share
-            return float(n_g_per_cohort.get(c[0], 0))
 
         negative: List[str] = []
         cancelled: List[Tuple[str, Any]] = []  # labels of ``RoundingScreen``
 
-        def _agg_se(w_vec: np.ndarray, name: str, label: Tuple[str, Any]) -> float:
-            """Delta-method SE for a linear combination w'β given full vcov."""
-            if vcov is None or len(w_vec) != vcov.shape[0]:
+        def _agg_se(cells: List[Tuple[Any, Any]], name: str, label: Tuple[str, Any]) -> float:
+            """Delta-method SE of the average over ``cells``."""
+            contrast, vcov, _ = self._contrast(cells, weights)
+            if vcov is None or len(contrast) != vcov.shape[0]:
                 return float("nan")
-            se = contrast_se(w_vec, vcov)
+            se = contrast_se(contrast, vcov)
             if np.isnan(se):
-                variance = contrast_variance(w_vec, vcov)
+                variance = contrast_variance(contrast, vcov)
                 if variance < 0:
                     negative.append(name)
                 elif variance == 0:
@@ -565,7 +671,7 @@ class WooldridgeDiDResults(BaseResults):
             for agg_key, cells in cells_by_key.items():
                 if not cells:
                     continue
-                w_total = sum(_cell_weight(c) for c in cells)
+                w_total = sum(self._size(c, weights) for c in cells)
                 if w_total == 0:
                     continue
                 col = np.zeros(n_red)
@@ -573,7 +679,7 @@ class WooldridgeDiDResults(BaseResults):
                 for c in cells:
                     if c not in coef_idx_map:
                         continue
-                    col[coef_idx_map[c]] = _cell_weight(c) / w_total
+                    col[coef_idx_map[c]] = self._size(c, weights) / w_total
                     contributed = True
                 if not contributed:
                     continue
@@ -591,7 +697,8 @@ class WooldridgeDiDResults(BaseResults):
                 )
                 for i, k in enumerate(agg_keys):
                     candidate = float(dof_vec[i])
-                    dof_map[k] = candidate if np.isfinite(candidate) else float("nan")
+                    combined = self._combined_df(cells_by_key[k], weights, candidate)
+                    dof_map[k] = combined if np.isfinite(combined) else float("nan")
             except (ValueError, np.linalg.LinAlgError) as exc:
                 warnings.warn(
                     f"WooldridgeDiDResults.aggregate({type!r}) could not "
@@ -621,15 +728,10 @@ class WooldridgeDiDResults(BaseResults):
             the ``df_convention``-resolved analytical df otherwise) — so
             post-fit aggregation reproduces fit-time inference.
 
-            Under ``weights="cohort_share"`` (variable
-            ``cohort_share_inference_fail_closed=True``), the inference
-            fields (t-stat / p-value / conf-int) are nulled to NaN
-            because the analytical SE is conditional-on-shares and
-            understates unconditional uncertainty per paper W2025
-            Section 7.5. The point estimate and conditional-on-shares
-            SE are still returned for reference.
+            Results of 4.5.0 or earlier have no covariance of the cohort
+            sizes, so ``weights="cohort_share"`` has NaN inference on them.
             """
-            if cohort_share_inference_fail_closed:
+            if old_cohort_share:
                 return {
                     "att": att,
                     "se": se,
@@ -664,7 +766,7 @@ class WooldridgeDiDResults(BaseResults):
         # Cohort-share scheme requires populated _n_g_per_cohort; raise an
         # informative error rather than silently returning zero-weighted
         # NaN aggregates.
-        if weights == "cohort_share" and not n_g_per_cohort:
+        if weights == "cohort_share" and not self._n_g_per_cohort:
             raise ValueError(
                 "weights='cohort_share' requires per-cohort unit counts "
                 "(_n_g_per_cohort) populated at fit time; this Results "
@@ -704,7 +806,7 @@ class WooldridgeDiDResults(BaseResults):
         # not paper W2025 Section 7's design-population cohort-share form.
         # Design-consistent cohort totals (survey-weighted unit totals per
         # cohort) require additional plumbing — fail-closed for now,
-        # tracked in DEFERRED.md follow-up.
+        # tracked in issue #1480.
         if weights == "cohort_share" and self.survey_metadata is not None:
             raise ValueError(
                 "aggregate(weights='cohort_share') is not yet supported on "
@@ -717,35 +819,15 @@ class WooldridgeDiDResults(BaseResults):
                 "on survey-weighted fits."
             )
 
-        # Cohort-share variance conditional-on-shares disclaimer (paper
-        # W2025 Section 7.5 / Eq. 7.4-7.6 discussion). The analytical SE
-        # computed below treats the cohort-share weights ``ω̂_g`` /
-        # ``ω̂_{ge}`` as fixed at their realized values, which means the
-        # SE understates the unconditional sampling uncertainty from
-        # estimating the shares themselves. Per `feedback_no_silent_failures`
-        # and codex R2 P1 fix, fail-closed on the inference fields
-        # (NaN out t-stat / p-value / conf-int) and emit a UserWarning
-        # explaining the conditional-on-shares contract. The POINT
-        # estimate ``att`` (paper Eq. 7.4 / 7.6 hand-calc form) and the
-        # ``se`` (conditional-on-shares delta method) are still computed
-        # and returned for reference, but the inferential machinery is
-        # nulled out until proper APE/GMM-style aggregate inference is
-        # derived (tracked in DEFERRED.md).
-        cohort_share_inference_fail_closed = weights == "cohort_share"
-        if cohort_share_inference_fail_closed:
+        # The standard error of an older result takes the shares as known, which is too small
+        # when effects differ between cohorts (W2025 Section 7), and nobody asked for that.
+        old_cohort_share = weights == "cohort_share" and self.cohort_shares is None
+        if old_cohort_share:
             warnings.warn(
-                "weights='cohort_share' aggregation: the analytical SE and "
-                "inference (t-stat / p-value / conf-int) computed by "
-                "WooldridgeDiDResults.aggregate(..., weights='cohort_share') "
-                "treat the cohort-share weights ω̂_g / ω̂_{ge} as fixed; "
-                "this conditional-on-shares variance understates the "
-                "unconditional sampling uncertainty per paper W2025 "
-                "Section 7.5. The library fail-closes the t-stat / p-value "
-                "/ conf-int fields to NaN until proper APE/GMM-style "
-                "aggregate inference is derived. The "
-                "POINT estimate and conditional-on-shares SE are computed "
-                "and returned for reference; use weights='cell' (default) "
-                "for the analytical aggregation with full inference.",
+                "weights='cohort_share': this result was made by diff-diff 4.5.0 or earlier, "
+                "without the sampling error of the cohort shares (W2025 Section 7). The "
+                "t-statistic, p-value and confidence interval are NaN, and the standard error "
+                "takes the shares as known. Fit again to get them.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -757,8 +839,7 @@ class WooldridgeDiDResults(BaseResults):
             # ``weights="cell"`` path is a no-op (preserves bootstrap
             # inference). The opt-in ``weights="cohort_share"`` path is not
             # bootstrapped — re-fit with ``n_bootstrap=0`` to use the
-            # analytical cohort-share inference, or wait for the deferred
-            # bootstrap-cohort-share follow-up (tracked in DEFERRED.md).
+            # analytical cohort-share inference.
             if self._bootstrap_used:
                 if weights == "cell":
                     return self
@@ -781,16 +862,10 @@ class WooldridgeDiDResults(BaseResults):
             cells_by_simple: Dict[Any, List[Tuple[Any, Any]]] = {"simple": cells_simple}
             dofs = _bm_contrast_dofs_for(cells_by_simple)
             if cells_simple:
-                w_total = sum(_cell_weight(c) for c in cells_simple)
+                w_total = sum(self._size(c, weights) for c in cells_simple)
                 if w_total > 0:
-                    att = sum(_cell_weight(c) * gt[c]["att"] for c in cells_simple) / w_total
-                    w_vec = np.array(
-                        [
-                            _cell_weight(c) / w_total if c in cells_simple else 0.0
-                            for c in keys_ordered
-                        ]
-                    )
-                    se = _agg_se(w_vec, "the overall ATT", ("overall", None))
+                    att = sum(self._size(c, weights) * gt[c]["att"] for c in cells_simple) / w_total
+                    se = _agg_se(cells_simple, "the overall ATT", ("overall", None))
                     eff = _build_effect(att, se, dofs.get("simple"))
                     self.att = eff["att"]
                     self.se = eff["se"]
@@ -809,14 +884,11 @@ class WooldridgeDiDResults(BaseResults):
             for g, cells in cells_by_g.items():
                 if not cells:
                     continue
-                w_total = sum(_cell_weight(c) for c in cells)
+                w_total = sum(self._size(c, weights) for c in cells)
                 if w_total == 0:
                     continue
-                att = sum(_cell_weight(c) * gt[c]["att"] for c in cells) / w_total
-                w_vec = np.array(
-                    [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
-                )
-                se = _agg_se(w_vec, f"group {g}", ("group", g))
+                att = sum(self._size(c, weights) * gt[c]["att"] for c in cells) / w_total
+                se = _agg_se(cells, f"group {g}", ("group", g))
                 result[g] = _build_effect(att, se, dofs.get(g))
             self.group_effects = result
             self.aggregation_weights["group"] = weights
@@ -830,14 +902,11 @@ class WooldridgeDiDResults(BaseResults):
             for t, cells in cells_by_t.items():
                 if not cells:
                     continue
-                w_total = sum(_cell_weight(c) for c in cells)
+                w_total = sum(self._size(c, weights) for c in cells)
                 if w_total == 0:
                     continue
-                att = sum(_cell_weight(c) * gt[c]["att"] for c in cells) / w_total
-                w_vec = np.array(
-                    [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
-                )
-                se = _agg_se(w_vec, f"period {t}", ("period", t))
+                att = sum(self._size(c, weights) * gt[c]["att"] for c in cells) / w_total
+                se = _agg_se(cells, f"period {t}", ("period", t))
                 result[t] = _build_effect(att, se, dofs.get(t))
             self.calendar_effects = result
             self.aggregation_weights["calendar"] = weights
@@ -866,14 +935,11 @@ class WooldridgeDiDResults(BaseResults):
             for k, cells in cells_by_k.items():
                 if not cells:
                     continue
-                w_total = sum(_cell_weight(c) for c in cells)
+                w_total = sum(self._size(c, weights) for c in cells)
                 if w_total == 0:
                     continue
-                att = sum(_cell_weight(c) * gt[c]["att"] for c in cells) / w_total
-                w_vec = np.array(
-                    [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
-                )
-                se = _agg_se(w_vec, f"event time {k}", ("event", k))
+                att = sum(self._size(c, weights) * gt[c]["att"] for c in cells) / w_total
+                se = _agg_se(cells, f"event time {k}", ("event", k))
                 result[k] = _build_effect(att, se, dofs.get(k))
             self.event_study_effects = result
             self.aggregation_weights["event_study"] = weights
@@ -928,8 +994,10 @@ class WooldridgeDiDResults(BaseResults):
             f"Control units:   {self.n_control_units}",
             f"Cohort trends:   {self.cohort_trends}",
             f"Aggregation w:   {self.aggregation_weights.get(aggregation, 'cell')}",
-            "-" * 70,
         ]
+        if self.cohort_shares == "fixed":
+            lines.append("Cohort shares:   held fixed in the standard errors")
+        lines.append("-" * 70)
 
         if self.survey_metadata is not None:
             from diff_diff.results import _format_survey_block
@@ -1022,6 +1090,8 @@ class WooldridgeDiDResults(BaseResults):
             result["conley_lag_cutoff"] = self.conley_lag_cutoff
         if self.df_convention is not None:
             result["df_convention"] = self.df_convention
+        if self.cohort_shares is not None:
+            result["cohort_shares"] = self.cohort_shares
         return result
 
     def to_dataframe(self, level: str = "event_study") -> pd.DataFrame:
@@ -1122,12 +1192,8 @@ class WooldridgeDiDResults(BaseResults):
             Aggregation weighting scheme threaded into the underlying
             ``aggregate("event_study", ...)`` call. ``"cohort_share"`` produces
             paper W2025 Eq. 7.6 cohort-share-by-exposure weights
-            (post-treatment ``k >= 0`` only); inference fields are
-            fail-closed to NaN per the Section 7.5 conditional-on-shares
-            contract documented in REGISTRY, and the plot **suppresses
-            error bars / CI bands** to honor the fail-closed contract
-            (the conditional-on-shares SE would build a misleading
-            normal-theory CI in the plotter).
+            (post-treatment ``k >= 0`` only). On results made by 4.5.0 or
+            earlier these have no intervals, and the plot draws none.
         **kwargs
             Forwarded to ``diff_diff.visualization.plot_event_study``.
 
@@ -1150,9 +1216,7 @@ class WooldridgeDiDResults(BaseResults):
 
         from diff_diff.visualization import plot_event_study
 
-        # Draws the stored intervals. A ``cohort_share`` aggregation stores NaN
-        # intervals (paper Section 7.5: its SE is conditional on the shares), so it
-        # gets none. This method shades no pre-periods unless asked to.
+        # Draws the stored intervals. This method shades no pre-periods unless asked to.
         kwargs.setdefault("pre_periods", [])
         kwargs.setdefault("alpha", self.alpha)
         plot_event_study(self, **kwargs)

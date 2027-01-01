@@ -753,7 +753,7 @@ class TestW2025Section7AggregationPaths:
     cell-count ``n_{g,t}`` observation counts (matches Stata ``jwdid_estat``);
     the opt-in ``weights="cohort_share"`` exposes the paper-Eq. 7.4/7.6
     forms. The two coincide on balanced panels with uniform within-cohort
-    cell counts (paper Section 7.5 footnote).
+    cell counts (paper Section 7 footnote).
     """
 
     def test_aggregate_weights_cell_default_matches_jwdid_estat(self) -> None:
@@ -881,7 +881,7 @@ class TestW2025Section7AggregationPaths:
                 )
 
     def test_aggregate_weights_cohort_share_balanced_panel_equals_cell(self) -> None:
-        """Paper Section 7.5 footnote: cohort-share + cell-count coincide on balanced panels.
+        """Paper Section 7 footnote: cohort-share + cell-count coincide on balanced panels.
 
         On a balanced panel with uniform within-cohort cell counts,
         ``n_{g,t} = N_g`` for every treated cell — the cell-count and
@@ -909,7 +909,7 @@ class TestW2025Section7AggregationPaths:
         cohort_share_att = res.att
         assert cell_att == pytest.approx(cohort_share_att, abs=1e-12), (
             f"balanced panel: cell ATT={cell_att:.6f} should equal "
-            f"cohort_share ATT={cohort_share_att:.6f} per paper Section 7.5"
+            f"cohort_share ATT={cohort_share_att:.6f} per paper Section 7"
         )
 
     def test_aggregate_weights_cohort_share_raises_on_group_aggregation(self) -> None:
@@ -1023,9 +1023,9 @@ class TestW2025Section7AggregationPaths:
         Locks the cross-method contract: under ``method="poisson"``,
         ``aggregate("simple", weights="cohort_share")`` and
         ``aggregate("event_study", weights="cohort_share")`` (a) produce
-        finite point estimates and conditional-on-shares SEs when
-        estimable; (b) fail-close the t-stat / p-value / conf-int
-        fields to NaN per the Section 7.5 contract; (c) restrict
+        finite point estimates when estimable; (b) fill the t-stat,
+        p-value and interval, with the sampling error of the shares in
+        the SE (Section 7); (c) restrict
         event-time keys to ``k >= 0`` per the Eq. 7.6 scope.
         """
         rng = np.random.default_rng(_BASE_SEED_SECTION7 + 13)
@@ -1054,16 +1054,15 @@ class TestW2025Section7AggregationPaths:
                 first_treat="cohort",
             )
         # simple aggregation
-        with pytest.warns(UserWarning, match=r"cohort_share.*conditional-on-shares"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             res.aggregate("simple", weights="cohort_share")
-        assert np.isfinite(res.att)
-        assert np.isfinite(res.se) and res.se > 0
-        assert np.isnan(res.t_stat)
-        assert np.isnan(res.p_value)
-        assert np.isnan(res.conf_int[0])
-        assert np.isnan(res.conf_int[1])
+        assert res.t_stat == pytest.approx(res.att / res.se)
+        assert 0 <= res.p_value <= 1
+        assert res.conf_int[0] < res.att < res.conf_int[1]
         # event aggregation: k >= 0 only
-        with pytest.warns(UserWarning, match=r"cohort_share.*conditional-on-shares"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             res.aggregate("event_study", weights="cohort_share")
         assert res.event_study_effects is not None
         event_keys = sorted(res.event_study_effects.keys())
@@ -1075,21 +1074,19 @@ class TestW2025Section7AggregationPaths:
             eff["att"] for k, eff in res.event_study_effects.items() if np.isfinite(eff["att"])
         ]
         assert len(finite_event) >= 1, "no finite event-time ATTs under poisson + cohort_share"
-        # Per-event-time inference is fail-closed
-        for k, eff in res.event_study_effects.items():
+        for eff in res.event_study_effects.values():
             if np.isfinite(eff["att"]):
-                assert np.isnan(eff["t_stat"])
-                assert np.isnan(eff["p_value"])
-                assert np.isnan(eff["conf_int"][0])
-                assert np.isnan(eff["conf_int"][1])
+                assert eff["t_stat"] == pytest.approx(eff["att"] / eff["se"])
+                assert 0 <= eff["p_value"] <= 1
+                assert eff["conf_int"][0] < eff["att"] < eff["conf_int"][1]
 
     def test_aggregate_weights_cohort_share_logit_path(self) -> None:
         """CI R3 P1 fix: ``aggregate(weights="cohort_share")`` on the Logit path.
 
         Same parameter-interaction coverage as the Poisson test above
         but for the logit QMLE path. Locks that the cohort_share
-        surface works on the logit results builder, with the same
-        Section 7.5 conditional-on-shares contract.
+        surface works on the logit results builder, with the sampling
+        error of the shares in the SE (Section 7).
         """
         rng = np.random.default_rng(_BASE_SEED_SECTION7 + 14)
         # Deterministic logit panel: binary outcome from logistic with
@@ -1122,41 +1119,34 @@ class TestW2025Section7AggregationPaths:
                     "TestWooldridgeParityRLogit on the canonical panel"
                 )
         # simple aggregation
-        with pytest.warns(UserWarning, match=r"cohort_share.*conditional-on-shares"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             res.aggregate("simple", weights="cohort_share")
-        assert np.isfinite(res.att)
-        assert np.isfinite(res.se) and res.se > 0
-        assert np.isnan(res.t_stat)
-        assert np.isnan(res.p_value)
-        assert np.isnan(res.conf_int[0])
-        assert np.isnan(res.conf_int[1])
+        assert res.t_stat == pytest.approx(res.att / res.se)
+        assert 0 <= res.p_value <= 1
+        assert res.conf_int[0] < res.att < res.conf_int[1]
         # event aggregation: k >= 0 only
-        with pytest.warns(UserWarning, match=r"cohort_share.*conditional-on-shares"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             res.aggregate("event_study", weights="cohort_share")
         assert res.event_study_effects is not None
         event_keys = sorted(res.event_study_effects.keys())
         assert all(
             k >= 0 for k in event_keys
         ), f"logit cohort_share event keys must be k>=0; got {event_keys}"
-        # Per-event-time inference is fail-closed
-        for k, eff in res.event_study_effects.items():
+        for eff in res.event_study_effects.values():
             if np.isfinite(eff["att"]):
-                assert np.isnan(eff["t_stat"])
-                assert np.isnan(eff["p_value"])
-                assert np.isnan(eff["conf_int"][0])
-                assert np.isnan(eff["conf_int"][1])
+                assert eff["t_stat"] == pytest.approx(eff["att"] / eff["se"])
+                assert 0 <= eff["p_value"] <= 1
+                assert eff["conf_int"][0] < eff["att"] < eff["conf_int"][1]
 
-    def test_aggregate_weights_cohort_share_inference_fail_closed_with_warning(
+    def test_aggregate_weights_cohort_share_counts_the_shares(
         self,
     ) -> None:
-        """R2 P1 fix: ``weights="cohort_share"`` fail-closes inference + emits UserWarning.
+        """``weights="cohort_share"`` infers with the sampling error of the shares in the SE.
 
-        Per paper W2025 Section 7.5, valid unconditional SEs under
-        cohort-share aggregation should account for sampling uncertainty
-        in the estimated cohort shares. The library returns the point
-        estimate and conditional-on-shares SE for reference but
-        fail-closes the t-stat / p-value / conf-int to NaN; a
-        UserWarning documents the limitation.
+        W2025 Section 7 asks for it. The cohorts' effects differ by 1 and the noise is
+        small, so the shares give most of the SE.
         """
         rng = np.random.default_rng(_BASE_SEED_SECTION7 + 8)
         panel = _make_three_cohort_four_period_panel(
@@ -1175,15 +1165,18 @@ class TestW2025Section7AggregationPaths:
         res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
-        with pytest.warns(UserWarning, match=r"cohort_share.*conditional-on-shares"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             res.aggregate("simple", weights="cohort_share")
-        # Point estimate + SE retained for reference; inference fail-closed.
-        assert np.isfinite(res.att)
-        assert np.isfinite(res.se) and res.se > 0
-        assert np.isnan(res.t_stat)
-        assert np.isnan(res.p_value)
-        assert np.isnan(res.conf_int[0])
-        assert np.isnan(res.conf_int[1])
+        assert res.t_stat == pytest.approx(res.att / res.se)
+        assert 0 <= res.p_value <= 1
+        assert res.conf_int[0] < res.att < res.conf_int[1]
+        known = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
+            panel, outcome="y", unit="unit", time="time", first_treat="cohort"
+        )
+        known.aggregate("simple", weights="cohort_share")
+        assert res.att == pytest.approx(known.att, abs=1e-12)
+        assert res.se > 2 * known.se
 
     def test_aggregate_simple_weights_cell_idempotent_with_fit_time_overall_att(self) -> None:
         """``aggregate("simple", weights="cell")`` reproduces the fit-time overall_att.
@@ -1577,13 +1570,8 @@ class TestW2025Section8HeterogeneousTrends:
                 finite_count += 1
         assert finite_count >= 1
 
-    def test_plot_event_study_cohort_share_suppresses_error_bars(self) -> None:
-        """``plot_event_study(weights="cohort_share")`` draws points without error bars.
-
-        Honors the Section 7.5 fail-closed inference contract: the
-        conditional-on-shares SE that ``aggregate()`` returns is NOT a
-        valid input for a normal-theory CI. Cell weights draw them (control).
-        """
+    def test_plot_event_study_draws_error_bars_for_both_weights(self) -> None:
+        """``plot_event_study`` draws the interval of every row under both weights."""
         pytest.importorskip("matplotlib")
         import matplotlib.pyplot as plt
 
@@ -1592,7 +1580,7 @@ class TestW2025Section8HeterogeneousTrends:
         res = WooldridgeDiD(method="ols").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
-        for weights, n_bars in (("cohort_share", 0), ("cell", None)):
+        for weights in ("cohort_share", "cell"):
             fig, ax = plt.subplots()
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=UserWarning)
@@ -1603,7 +1591,10 @@ class TestW2025Section8HeterogeneousTrends:
             bars = [
                 s for c in ax.collections if hasattr(c, "get_segments") for s in c.get_segments()
             ]
-            assert len(bars) == (n_rows if n_bars is None else n_bars)
+            assert len(bars) == n_rows
+            drawn = sorted((bar[:, 1].min(), bar[:, 1].max()) for bar in map(np.asarray, bars))
+            stored = sorted(row["conf_int"] for row in res.event_study_effects.values())
+            np.testing.assert_allclose(drawn, stored, atol=1e-12)
             plt.close(fig)
         with pytest.warns(UserWarning, match="does not apply"):
             res.plot_event_study(alpha=0.1, show=False)
@@ -2484,7 +2475,11 @@ class TestW2025LibraryDeviations:
 
 @pytest.mark.skipif(not _R_FIXTURE_AVAILABLE, reason="R-parity fixture not present.")
 class TestWooldridgeParityR:
-    """Pin Python WooldridgeDiD OLS vcov_type output against R `lm` + clubSandwich / sandwich."""
+    """Pin Python WooldridgeDiD OLS vcov_type output against R `lm` + clubSandwich / sandwich.
+
+    R takes the contrast, that is the cohort shares, as known: averages are compared under
+    ``cohort_shares="fixed"``.
+    """
 
     def test_interaction_coefs_match_lm(self, golden: dict, panel: pd.DataFrame) -> None:
         """Point estimates (treatment-cell coefficients) match R `lm()` at atol=1e-10.
@@ -2545,7 +2540,7 @@ class TestWooldridgeParityR:
         self, golden: dict, panel: pd.DataFrame
     ) -> None:
         """Overall ATT SE matches the linear-combination SE from `clubSandwich::vcovCR(..., type="CR2")`."""
-        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         r_se = golden["hc2_bm"]["overall_att_se"]
@@ -2561,7 +2556,7 @@ class TestWooldridgeParityR:
         DOF as a direct field; same approach as SunAbraham PR #472 /
         StackedDiD PR #479).
         """
-        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         py_dof = _recover_dof_from_ci(res.att, res.se, res.conf_int[1], res.alpha)
@@ -2573,7 +2568,7 @@ class TestWooldridgeParityR:
 
     def test_classical_se_matches_lm_summary(self, golden: dict, panel: pd.DataFrame) -> None:
         """`vcov_type='classical'` (drops auto-cluster) matches `summary(lm(...))$coefficients` SE."""
-        res = WooldridgeDiD(method="ols", vcov_type="classical").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="classical", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         r_keys = [(d["g"], d["t"]) for d in golden["point_estimates"]["gt_keys"]]
@@ -2585,7 +2580,7 @@ class TestWooldridgeParityR:
 
     def test_hc2_se_matches_sandwich_vcovhc(self, golden: dict, panel: pd.DataFrame) -> None:
         """`vcov_type='hc2'` (drops auto-cluster) matches `sandwich::vcovHC(type="HC2")` SE."""
-        res = WooldridgeDiD(method="ols", vcov_type="hc2").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         r_keys = [(d["g"], d["t"]) for d in golden["point_estimates"]["gt_keys"]]
@@ -2640,7 +2635,7 @@ class TestWooldridgeParityR:
         """``aggregate('group')`` BM contrast DOF per cohort matches R
         ``clubSandwich::Wald_test(test="HTZ")$df_denom`` at atol=1e-6 (CI
         inversion tolerance)."""
-        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         res.aggregate("group")
@@ -2660,7 +2655,7 @@ class TestWooldridgeParityR:
     ) -> None:
         """``aggregate('calendar')`` BM contrast DOF per treated time period
         matches R `Wald_test(test="HTZ")$df_denom` at atol=1e-6."""
-        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         res.aggregate("calendar")
@@ -2680,7 +2675,7 @@ class TestWooldridgeParityR:
     ) -> None:
         """``aggregate('event')`` BM contrast DOF per relative-period k
         matches R `Wald_test(test="HTZ")$df_denom` at atol=1e-6."""
-        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc2_bm", cohort_shares="fixed").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         res.aggregate("event_study")
