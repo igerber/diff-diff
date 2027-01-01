@@ -4194,10 +4194,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             row: Dict[str, Any], horizon: int, rows: Any, path: Any = None
         ) -> None:
             # A component without a standard error leaves none here either;
-            # the warning then names that component.
+            # the warning then names that component. Not when units are left out: each
+            # deletion then has all components, over the switchers of ``horizon`` that
+            # are left, and the single horizons can have others.
             restricted = {} if path is not None else _cumulated_parts[horizon]
             names: List[Any] = [_cumulated_name(horizon)]
-            if not _finite_ses({**rows, **restricted}, horizon):
+            own = names[0] if path is None else (path, names[0])
+            if own not in _survey_effects.deleted and not _finite_ses(
+                {**rows, **restricted}, horizon
+            ):
                 row["se"] = np.nan
                 names = [
                     _part_name(k, horizon) if k in restricted else k for k in range(1, horizon + 1)

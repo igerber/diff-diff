@@ -494,6 +494,29 @@ def test_covariate_warning_when_psus_change_within_groups():
     assert "only group of a cohort (unless survey PSUs change within groups)" in message
 
 
+def test_cumulated_effect_whose_first_horizon_has_other_controls():
+    """Group 2 leaves before the second horizon, where only group 3 is left to
+    compare group 0 with. Without group 3 the cumulated effect loses group 0 and falls
+    from 2 to 0, while horizon 1 does not move: a zero variance of its own, which
+    must not withhold that of the cumulated effect."""
+    data = _panel({"0011": 1, "1100": 1, "0000": 2, "1111": 2})
+    data["outcome"] = np.where(data["group"] == 0, 2.0 * np.maximum(data["period"] - 1, 0), 0.0)
+    data = data[(data["group"] != 2) | (data["period"] < 3)]
+    # The switchers are a census, the four comparison groups half of theirs.
+    data["stratum"] = (data["group"] > 1).astype(int)
+    data["fpc"] = np.where(data["group"] > 1, 8.0, 2.0)
+    design = SurveyDesign(weights="pw", psu="group", strata="stratum", fpc="fpc")
+    r, messages = _fit(data, 2, survey_design=design, trends_linear=True)
+    row = r.linear_trends_effects[2]
+    assert np.isnan(r.event_study_effects[1]["se"])
+    assert row["effect"] == pytest.approx(2.0)
+    # 0.5 * 4/3 * the squares of (0, 2, 0, 0) around their mean
+    assert row["se"] == pytest.approx(np.sqrt(2.0))
+    assert np.isfinite([row["p_value"], *row["conf_int"]]).all()
+    assert "inference_note" not in row
+    assert not any("the cumulated effect at horizon 2" in m for m in _withheld(messages))
+
+
 # --- bootstrap, no estimate without a group, other effects ----------------------
 
 
