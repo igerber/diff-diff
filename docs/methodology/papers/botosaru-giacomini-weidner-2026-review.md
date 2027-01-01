@@ -22,6 +22,7 @@
 
 *Setting and target (Section 2.1, pp. 7-8):*
 - Panel of `n` units. In the baseline all units are treated after the same time `tau`, so `tau` is the **last untreated** period and `tau + h`, `h >= 1`, is the `h`-th treated one. Large `n`, fixed number of periods.
+- **Convention in this review:** formulas and shortcuts written with `tau` assume one launch date and no anticipation, as the paper's baseline does. With unit-specific dates or anticipation, each unit's window ends at `tau_i - delta_i`, its target is `tau_i + h`, and its forecast is `h + delta_i` steps ahead (Section 2.4); anything that treats units as interchangeable then needs the same calendar window and target for all of them.
 - Under SUTVA, `y_it = y_it(0)` for `t <= tau` and `y_it = y_it(1)` after (Equation 1).
 - Target (Equation 2), an unweighted average over the units:
 
@@ -58,7 +59,7 @@ where:
 
 *Assumption checks / warnings:*
 - **Common shocks after treatment (pp. 9-10).** "Shocks that affect all individuals after the treatment and that are unforecastable can violate Assumptions 1 and 2." A shock with a non-zero mean can bias the forecast. A mean-zero shock may leave it unbiased and still keep the error from averaging out across units, which violates the CLT. The authors consider the assumptions more plausible at high frequency and short horizons (p. 9).
-- **The variance estimator cannot see such shocks. [Reviewer check - not in paper]** With a common launch date, common `(q, R)` and complete windows, add any series `g_t` to every unit. Each gap moves by the same constant `g_{tau+h} - sum_t w_t g_t`, so `FAT_h` moves by that amount and the estimated variance does not change at all. The reported uncertainty therefore covers the spread between units only. With staggered dates the shift can differ by date; the variance can then react, but it does not measure the shock.
+- **The variance estimator cannot see such shocks. [Reviewer check - not in paper]** With the same calendar window, target and `q` for all units, add any series `g_t` to every unit. Each gap moves by the same constant `g_{tau+h} - sum_t w_t g_t`, so `FAT_h` moves by that amount and the estimated variance does not change at all. The reported uncertainty therefore covers the spread between units only. With staggered dates the shift can differ by date; the variance can then react, but it does not measure the shock.
 - **Common components that the chosen forecast reproduces** do not by themselves violate either assumption. An order-`q` polynomial forecast reproduces any common polynomial of degree at most `q` (p. 10).
 - **Treatment timing must be independent of the untreated path, so that Theorems 1 and 2 apply given the adoption date (Section 2.4, p. 21).** "Independence conditional on the unit's history used for forecasting is not sufficient. If adoption follows unusually high or low outcomes, mean reversion biases the forecast."
 - **Missing data.** The observation pattern must preserve average unbiasedness and the sampling conditions for the units observed at each horizon (pp. 8, 21).
@@ -134,7 +135,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 - **One pre-treatment period:** only `q = 0`, and the absence of a deterministic trend "remains an untested assumption" (p. 11).
 - **`n <= J`, or a singular `S`:** Equation 17 cannot be computed. **[Reviewer check - not in paper]**
 - **Units missing at horizon `h`:** average over the units with both a forecast and an outcome at `h` (p. 87); the composition can then change with `h` (Appendix C.4, p. 71, holds the sample fixed as a check). **[Reviewer check - not in paper]** The target is then the average effect over the units used at `h`. It equals `ATT_h` over all units only if the average effect of the units left out is the same, for example if missingness is unrelated to the effects. Unbiased forecasts alone do not give this.
-- **Only the averaged series available:** the point estimate can be computed if the underlying panel is balanced with a common launch date and `(q, R)`, but not the variance or the tests, "and time-series alternatives require many periods" (p. 22).
+- **Only the averaged series available:** the point estimate can be computed if the underlying panel is balanced with the same `q`, calendar window and target for all units, but not the variance or the tests, "and time-series alternatives require many periods" (p. 22).
 - **Unequally spaced periods:** for `q >= 1` the result can depend on the time index. Appendix C.5 uses the election number and reports calendar months in footnote 18 (pp. 74-75).
 - **Adoption period partly treated:** the applications in Section 5.2 and Appendix C.4 treat it as the last untreated period, which assumes that any effect in that year does not bias the forecast (p. 63). Ending the window one year earlier leaves the conclusions unchanged in the first; in the second the point estimates with `q = 1` change little up to three years after adoption, but none is significant at 5% (p. 68, footnote 17).
 
@@ -145,7 +146,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 4. Compute the variance from the gaps (Appendix B).
 5. Repeat for every order considered, run the pre-treatment tests on periods up to `tau_i - delta_i` where enough exist, and report all orders with the test results.
 
-On a balanced panel with a common launch date and `(q, R)` the point estimate equals the same fit on the cross-sectional averages (Equation 18, p. 22), and the coefficient on the dummy for `tau + h` in a pooled regression over `tau - R + 1, ..., tau + h` with polynomial terms and one dummy for every period after `tau` (Equation 19, p. 22; whether the trends are unit-specific does not matter, footnote 10). On unbalanced panels these shortcuts "may yield inconsistent estimates for ATT" (p. 21).
+On a balanced panel with the same `q`, calendar window and target for all units (so a common launch date, `R` and anticipation) the point estimate equals the same fit on the cross-sectional averages (Equation 18, p. 22), and the coefficient on the dummy for `tau + h` in a pooled regression over `tau - R + 1, ..., tau + h` with polynomial terms and one dummy for every period after `tau` (Equation 19, p. 22; whether the trends are unit-specific does not matter, footnote 10). On unbalanced panels these shortcuts "may yield inconsistent estimates for ATT" (p. 21).
 
 **Reference implementation(s):**
 - R: package `fatEstimator`, https://github.com/LauraZell/FAT_package, named on p. 1. Not run or compared for this review.
@@ -266,7 +267,7 @@ Bias is near zero, except with a linear trend and `q = 0`, where the trend adds 
 - Many units. Inference comes from the cross-section, and the paper calls its application with 12 treated units a possible "worst-case" scenario (p. 74).
 
 ### Computational Considerations
-- Units with the same basis values on the window and at the target share one weight vector. For polynomials in event time on equally spaced, complete windows that is one vector per `(q, R, h)`.
+- Units with the same basis values on the window and at the target share one weight vector. For polynomials in event time on equally spaced, complete windows that is one vector per `(q, R, h + delta_i)`. **[Reviewer check - not in paper]** Example: with `q = 1`, `R = 2` and `h = 1` the weights are `(-1, 2)` without anticipation and `(-2, 3)` with one period of it. For `y_t = t` and `tau = 4` both forecast 5; using the first vector for the second unit would forecast 4.
 - Center and scale time before the fit: raw powers of calendar years are badly conditioned, while shifting and rescaling time leaves a polynomial forecast unchanged. **[Reviewer check - not in paper]**
 
 ### Tuning Parameters
