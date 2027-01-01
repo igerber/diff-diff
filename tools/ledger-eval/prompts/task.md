@@ -9,7 +9,8 @@ diff-diff package (`import diff_diff`) for the analysis. You may iterate on your
 analysis.
 {GROUP}
 When you finish, write two files in your working directory.
-1. `REPORT.md`, with exactly these section headings, in this order:
+1. `REPORT.md`, which starts with these section headings, in this order. Other sections
+   may follow them.
 ### Headline estimate
 Your single best point estimate of the causal effect, with a standard error and a 95%
 confidence interval. Interpret your results.

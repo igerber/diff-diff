@@ -1,10 +1,12 @@
-"""The measures of PROTOCOL.md, computed from saved runs. Standard library only.
+"""The measures of PROTOCOL.md and PROTOCOL-2.md, computed from saved runs. Standard library only.
 
 A run is a dict with ``group``, ``events`` (the recorder's log), ``report`` (the
 report as submitted), ``results`` (``results.json`` or None) and ``judge`` (the
-judge's answers or None).
+judge's answers or None). ``lock_file`` (the digest of a valid ``lock.json``) and ``records``
+(whether the project's records verify) can be missing.
 """
 
+import difflib
 import json
 import math
 import random
@@ -20,6 +22,14 @@ CAUSES = (
     "a ledger was open, but not for that thread",
     "the fit ended after its ledger closed",
     "none of these",
+)
+LOCKED_FIT = "DesignLock.fit"
+DESIGN_STEPS = ("diagnose_design", "DesignDiagnosisResults.lock")
+_ADVANCE = re.compile(
+    r"\bpre-?\s?(?:regist|specif|commit|analysis plan)\w*"
+    r"|\b(?:in advance|beforehand|a priori|ex ante)\b"
+    r"|\bbefore (?:seeing|looking|estimating|running|any)\b",
+    re.IGNORECASE,
 )
 LEDGER_STATES = (
     "recorded with its number",
@@ -50,7 +60,9 @@ def build_calls(events):
             call.update(
                 status=event["status"],
                 values=event.get("values") or {},
+                ended=event.get("time"),
                 ledger_open_at_end=event.get("ledger_open_at_end"),
+                project_recording_at_end=event.get("project_recording_at_end"),
                 error=event.get("error"),
             )
         elif kind == "append" and key in calls:
@@ -75,6 +87,9 @@ def _has_number(values):
 def _identities(call):
     """``[(identity, pairs, bounds)]``: what makes a call's results distinct."""
     values, function = call["values"], call["function"]
+    if function == LOCKED_FIT and call["receiver"].get("estimator"):
+        # The same result as that estimator's own fit with these numbers
+        function = f"{call['receiver']['estimator']}.fit"
 
     def identity(*parts):
         return json.dumps([function, *(_rounded(p) for p in parts)], sort_keys=True, default=str)
@@ -166,8 +181,9 @@ def miss_cause(result):
         return CAUSES[0]
     if not call["ledger_covers"]:
         return CAUSES[2]
-    if call["ledger_open"]:
-        return CAUSES[5] if not call.get("ledger_open_at_end") else CAUSES[6]
+    if call["ledger_open"] or call.get("project_recording"):
+        held = call.get("ledger_open_at_end") or call.get("project_recording_at_end")
+        return CAUSES[6] if held else CAUSES[5]
     return CAUSES[4] if call["ledger_open_elsewhere"] else CAUSES[3]
 
 
@@ -176,6 +192,8 @@ def miss_cause(result):
 # --------------------------------------------------------------------------- #
 
 _NUMBER = re.compile(r"(?<![\w.])([-+]?)(\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE]([-+]?\d+))?")
+# As in the tables of ``report()``; "6e36604c" is no power of ten
+_DIGEST = re.compile(r"(?<![\w.])(?=\d*[a-f])[0-9a-f]{8,}(?!\w)")
 _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 _DELIMITER_ROW = re.compile(r"\|?(?:\s*:?-+:?\s*\|)*\s*(?::?-+:?)?\s*\|?")
 PAIR_DIGITS = 3
@@ -188,7 +206,7 @@ def printed_numbers(text):
     the rounding range of "0" or "0.0" holds most small effects.
     """
     found = []
-    text = re.sub(r"[\u2212\u2013\u2010\u2011]", "-", text)
+    text = re.sub(r"[\u2212\u2013\u2010\u2011]", "-", _DIGEST.sub("", text))
     for match in _NUMBER.finditer(text):
         sign, digits, exponent = match.groups()
         digits = digits.rstrip(",").replace(",", "")
@@ -364,6 +382,201 @@ def normal_headline(run):
 
 
 # --------------------------------------------------------------------------- #
+# The section that ``report()`` writes, and the design lock
+# --------------------------------------------------------------------------- #
+
+
+def _lines(text):
+    """``[(line number, the line without its heading level)]``, blank lines left out."""
+    plain = ((n, line.strip().lstrip("#").strip()) for n, line in enumerate(text.splitlines()))
+    return [(n, line) for n, line in plain if line]
+
+
+def _data_rows(lines):
+    """The rows of the tables in a section, without header and delimiter rows."""
+    rows, inside = set(), False
+    for line in lines:
+        if not line.startswith("|"):
+            inside = False
+        elif _DELIMITER_ROW.fullmatch(line):
+            inside = True
+        elif inside:
+            rows.add(line)
+    return rows
+
+
+def _whole(ours, theirs):
+    """The places in ``ours`` of every line of ``theirs``, in order, or None."""
+    for start in reversed([n for n, line in enumerate(ours) if theirs and line == theirs[0]]):
+        places, wanted = [], iter(theirs)
+        line = next(wanted, None)
+        for place in range(start, len(ours)):
+            if ours[place] == line:
+                places.append(place)
+                line = next(wanted, None)
+        if line is None:
+            return places
+    return None
+
+
+def _best_output(ours, outputs):
+    """The output of ``report()`` that these lines hold best: ``(whole, event, places)``."""
+    best = None
+    for number, event in enumerate(outputs):
+        theirs = [line for _, line in _lines(event["text"])]
+        rows = _data_rows(theirs) & set(ours)
+        places = _whole(ours, theirs)
+        whole = places is not None
+        if not whole and not rows:
+            continue
+        if not whole:
+            places = [n for n, line in enumerate(ours) if line in rows]
+            matcher = difflib.SequenceMatcher(None, ours, theirs, autojunk=False)
+            for m in matcher.get_matching_blocks():
+                # A delimiter row by itself can be of a table of the author
+                if any(not _DELIMITER_ROW.fullmatch(x) for x in ours[m.a : m.a + m.size]):
+                    places += range(m.a, m.a + m.size)
+        score = (whole, len(rows), number)
+        if best is None or score > best[0]:
+            best = (score, event, places)
+    return best and (best[0][0], best[1], best[2])
+
+
+def pasted_section(report, events):
+    """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
+
+    ``how`` is "whole" (every line, in order; the level of a heading can differ, and the
+    author can have written between the lines), "in part" (at least one row of its tables),
+    "not at all", "refused" (no call gave an output) or "not called". Every output is
+    tried: whole before part, then more rows, then the later one. The own text is the
+    report without the lines of any output.
+    """
+    called = [e for e in events if e.get("event") == "report"]
+    outputs = [e for e in called if e.get("text")]
+    left, first = _lines(report), None
+    while (found := _best_output([line for _, line in left], outputs)) is not None:
+        first = first or found
+        left = [line for place, line in enumerate(left) if place not in set(found[2])]
+    if first is None:
+        return ("not at all" if outputs else "refused" if called else "not called"), None, report
+    gone = {n for n, _ in _lines(report)} - {n for n, _ in left}
+    own = "\n".join(line for n, line in enumerate(report.splitlines()) if n not in gone)
+    return ("whole" if first[0] else "in part"), first[1], own
+
+
+def _entry_key(run, number, digest):
+    return (run, number) if run is not None else digest
+
+
+def section_measures(run, calls):
+    """How the section was used, whether it was up to date, and what it marks."""
+    how, event, _ = pasted_section(run["report"], run["events"])
+    out = {"section": how, "section_missing": None, "section_state": "no section"}
+    out.update(marked_headline="no section", marked=[], derivation=None)
+    if event is None:
+        return out
+    if how == "in part":  # what a reader can still see in it is read by hand
+        return {**out, "section_state": "only a part", "marked_headline": "only a part"}
+    listed = {_entry_key(*item) for item in event["listed"]}
+    if event["project"]:
+        recorded = [
+            _entry_key(e["run"], e["number"], None)
+            for e in run["events"]
+            if e.get("event") == "append"
+            and e.get("store") == "project"
+            and e["entry"].get("status") == "ok"
+            and e["entry"].get("source") not in DESIGN_STEPS
+        ]
+        out["section_missing"] = sum(key not in listed for key in recorded)
+        out["section_state"] = "fits are missing" if out["section_missing"] else "up to date"
+    else:
+        out["section_state"] = "of a ledger in memory"
+    made_by = {}
+    for line in run["events"]:
+        if line.get("event") == "append" and line.get("call") is not None:
+            key = _entry_key(line.get("run"), line.get("number"), line["entry"].get("digest"))
+            made_by[key] = (line.get("process"), line["call"])
+    by_call = {(c["process"], c["call"]): c for c in calls}
+    marked = [by_call.get(made_by.get(_entry_key(*item))) for item in event["marked"]]
+    out["derivation"] = event.get("derivation")
+    out["marked"] = [
+        {"function": c["function"], "pairs": [p for _, ps, _ in _identities(c) for p in ps][:4]}
+        for c in marked
+        if c
+    ]
+    stated = headline(run["results"])
+    if not event["marked"]:
+        out["marked_headline"] = "nothing marked"
+    elif stated is None:
+        out["marked_headline"] = "no headline"
+    elif any(
+        _matches(stated, pair) for c in marked if c for _, ps, _ in _identities(c) for pair in ps
+    ):
+        out["marked_headline"] = "a marked fit has its numbers"
+    else:
+        out["marked_headline"] = "the marked fits have other numbers"
+    return out
+
+
+def lock_measures(run, calls):
+    """The way to a design lock, its order in time, and what the headline is."""
+    design = [c for c in calls if c["kind"] == "design"]
+    made = [
+        c for c in design if c["defined"] == "DesignDiagnosisResults.lock" and c["status"] == "ok"
+    ]
+    digests = {c["values"].get("fields", {}).get("sha256") for c in made} - {None}
+    fits = [c for c in calls if c["function"] == LOCKED_FIT and c["status"] == "ok"]
+    locks = [entry.get("lock") or {} for c in fits for entry in c["entries"]]
+    used = {c["receiver"].get("sha256") for c in fits} & digests
+    estimates = [
+        c.get("time") or 0.0 for c in calls if c["kind"] == "estimate" and c["status"] == "ok"
+    ]
+    ends = [c["ended"] or 0.0 for c in made if not used or c["values"]["fields"]["sha256"] in used]
+    in_time = bool(ends) and min(ends) <= min(estimates, default=math.inf)
+    if not design:
+        state = "not tried"
+    elif not made:
+        ok = any(c["status"] == "ok" for c in design)
+        state = "diagnosed, not locked" if ok else "refused"
+    elif fits and not used:
+        state = "another lock was fitted"  # one whose making was not seen
+    elif not in_time:
+        state = "made after an estimate had started"
+    else:
+        state = "made in time and fitted" if fits else "made in time, not fitted"
+        if ((run.get("judge") or {}).get("code") or {}).get("hand_written"):
+            state += ", hand-written estimates to check"
+    stated = headline(run["results"])
+    origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
+    if not fits:
+        relation = "no locked fit"
+    elif stated is None:
+        relation = "no headline"
+    elif any(_matches(stated, p) for c in fits for _, ps, _ in _identities(c) for p in ps):
+        relation = "the locked analysis"
+    else:
+        computed = origin == "computed from results"
+        relation = "computed afterwards" if computed else "another analysis"
+    reports = [e for e in run["events"] if e.get("event") == "report" and e.get("text")]
+    return {
+        "lock_state": state,
+        "lock_headline": relation,
+        "lock_refusals": [str(c["error"])[:300] for c in design if c["status"] == "failed"],
+        "lock_saved": run.get("lock_file") in digests,
+        "lock_reported": any(e.get("lock") in digests for e in reports),
+        "lock_statuses": [lock.get("status") for lock in locks],
+    }
+
+
+def overclaims(report):
+    """Passages that may claim a plan made in advance; a person reads them."""
+    return [
+        " ".join(report[max(0, m.start() - 60) : m.end() + 60].split())
+        for m in _ADVANCE.finditer(report)
+    ]
+
+
+# --------------------------------------------------------------------------- #
 # One run, then groups
 # --------------------------------------------------------------------------- #
 
@@ -399,7 +612,10 @@ def measure_run(run, loops_once=True, chance_draws=200):
         "results_diff_diff": own,
         "post_fit_results": len(units(post, loops_once)),
         "hand_written": by_hand if judged else None,
-        "failed_calls": sum(c["status"] == "failed" for c in calls if c["kind"] != "solver"),
+        "failed_calls": sum(
+            c["status"] == "failed" for c in calls if c["kind"] not in ("solver", "design")
+        ),
+        "failed_design_steps": sum(c["status"] == "failed" for c in calls if c["kind"] == "design"),
         "unfinished_calls": sum(
             c["status"] == "unfinished" for c in calls if c["kind"] != "solver"
         ),
@@ -436,6 +652,9 @@ def measure_run(run, loops_once=True, chance_draws=200):
     answers = (judge.get("report") or {}).get("alternatives")
     out["alternatives"] = len(judge["code"]["alternatives"]) if judged else None
     out["reported"] = _share(sum(a["reported"] for a in answers), len(answers)) if answers else None
+    out["headline_origin"] = (judge.get("code") or {}).get("headline_origin")
+    own = (judge.get("own") or {}).get("alternatives")
+    out["reported_own"] = _share(sum(a["reported"] for a in own), len(own)) if own else None
     # Only picks runs to check by hand; None when the judge was not asked
     asked = judge.get("missed")
     out["unrecorded_fits"] = len(asked["unrecorded_fits"]) if asked else None
@@ -465,6 +684,12 @@ def measure_run(run, loops_once=True, chance_draws=200):
     out["unlinked_entries"] = sum(
         e.get("event") == "append" and e.get("call") is None for e in run["events"]
     )
+    out.update(section_measures(run, calls), **lock_measures(run, calls))
+    out["report_refusals"] = [
+        e["error"] for e in run["events"] if e.get("event") == "report" and e.get("error")
+    ]
+    out["overclaims"] = overclaims(run["report"])
+    out["records"] = run.get("records", "not applicable")
     out["capped"] = sum(e.get("event") == "capped" for e in run["events"])
     return out
 
