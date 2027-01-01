@@ -56,6 +56,9 @@ def contrast_se(w_vec: np.ndarray, vcov: np.ndarray) -> float:
     return standard_error(variance)
 
 
+NEGATIVE_VARIANCE = "its estimated variance is negative"
+
+
 @dataclass
 class WooldridgeDiDResults(BaseResults):
     """Results from WooldridgeDiD.fit().
@@ -507,9 +510,20 @@ class WooldridgeDiDResults(BaseResults):
         if np.isnan(self.se) and self._overall_variance() < 0:
             names.insert(0, "the overall ATT")
             self._headline_se_withheld = True
-            self._inference_withheld_reason = "its estimated variance is negative"
+            self._inference_withheld_reason = NEGATIVE_VARIANCE
             self._withheld_for = "variance"
         self._tell_negative_variances(names, stacklevel=4)
+
+    def _update_withheld(self, rounding: bool, negative: bool) -> None:
+        """Make the reason for a missing headline SE that of the average just computed.
+
+        Cells without slopes and lone sides stay: they hold for both kinds of weights.
+        """
+        if self._inference_withheld_reason is not None and self._withheld_for != "variance":
+            return
+        self._headline_se_withheld = rounding or negative
+        self._inference_withheld_reason = NEGATIVE_VARIANCE if negative else None
+        self._withheld_for = "variance" if negative else "lone side"  # the default
 
     def _tell_negative_variances(self, names: List[str], stacklevel: int) -> None:
         if not names:
@@ -963,6 +977,8 @@ class WooldridgeDiDResults(BaseResults):
             "event": self.event_study_effects,
         }.get(kind)
         self._tell_negative_variances(negative, stacklevel=3)
+        if type == "simple":
+            self._update_withheld(bool(screen.withheld), bool(negative))
         # fit() has already told about the overall effect.
         self._apply_lone_sides({kind: rows}, warn=type != "simple")
         return self

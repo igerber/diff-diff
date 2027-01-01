@@ -19,7 +19,9 @@ This module implements ETWFE via a single saturated regression that:
 positive but at most ``1e-12`` of the outcome's largest magnitude (an outcome the
 model explains exactly, or a variance that is zero by construction) is reported as
 NaN with its t-statistic, p-value and confidence interval, and a ``RuntimeWarning``
-names the affected estimates. The ATTs are kept.
+names the affected estimates. The ATTs are kept. An estimate that has no p-value for
+another reason, such as a survey design without degrees of freedom, keeps its standard
+error.
 
 **Cohort shares.** The overall ATT and the rows of ``aggregate()`` weigh the cells by
 their sizes, which are estimates. Their standard errors include the sampling error of

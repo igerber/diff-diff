@@ -17,7 +17,7 @@ from scipy import stats
 
 import diff_diff._cohort_shares as shares
 import diff_diff.wooldridge as wooldridge_module
-from diff_diff import SunAbraham, SurveyDesign, WooldridgeDiD
+from diff_diff import DiagnosticReport, SunAbraham, SurveyDesign, WooldridgeDiD
 from tests._sun_abraham_share_cases import CASES as SUN_ABRAHAM_CASES
 from tests._sun_abraham_share_cases import COLUMNS, share_panel
 from tests._wooldridge_share_cases import CASES, FIXTURE, OUTCOME, fit_case, numbers, panel
@@ -735,6 +735,35 @@ class TestConley:
             res.aggregate("event_study")
         assert_nan_inference({k: res.event_study_effects[0][k] for k in INFERENCE})
         assert np.isfinite(res.event_study_effects[2]["se"])  # one cohort
+
+    @pytest.mark.parametrize("seed, cell_has_se", [(1, False), (73, True)])
+    def test_reason_follows_the_weights(self, seed, cell_has_se):
+        """The variance is negative with one kind of weights only."""
+        rng = np.random.default_rng(seed)
+        df = pd.DataFrame({"unit": np.repeat(np.arange(30), 5), "time": np.tile(range(1, 6), 30)})
+        df["g"] = rng.choice([0, 3, 4], 30, p=[0.4, 0.4, 0.2])[df["unit"]]
+        df["lat"], df["lon"] = rng.integers(0, 6, 30).astype(float)[df["unit"]], 0.0
+        effect = np.where(df["g"] == 3, 1.0, 3.0) * ((df["g"] > 0) & (df["time"] >= df["g"]))
+        df["y"] = effect + 0.3 * rng.normal(size=len(df))
+        df = df[rng.random(len(df)) > 0.2]
+        call = dict(vcov_type="conley", conley_coords=("lat", "lon"), conley_lag_cutoff=0)
+        call.update(conley_cutoff_km=1.0, conley_metric="euclidean", conley_kernel="uniform")
+        res = _quiet(df, **call)
+        for weights in (None, "cohort_share", "cell"):
+            if weights is not None:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    res.aggregate("simple", weights=weights)
+            has_se = cell_has_se != (weights == "cohort_share")
+            assert np.isfinite(res.att) and np.isfinite(res.se) == has_se
+            assert res._headline_se_withheld != has_se
+            headline = DiagnosticReport(res).to_dict()["headline_metric"]
+            assert ("inference_withheld_reason" in headline) != has_se
+            if has_se:
+                assert np.isfinite(res.p_value)
+            else:
+                assert_nan_inference({k: getattr(res, k) for k in INFERENCE})
+                assert headline["inference_withheld_reason"].endswith("variance is negative")
 
 
 class TestEdgeCases:
