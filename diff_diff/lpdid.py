@@ -14,7 +14,13 @@ from diff_diff._covariate_support import (
     uncovered_message,
 )
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
-from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
+from diff_diff._lone_clusters import (
+    LoneSide,
+    LoneSides,
+    moving_outcomes,
+    sampling_levels,
+    warn_lone_sides,
+)
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import (
     _RANK_GUARD_SE_NOTE,
@@ -659,7 +665,17 @@ class LPDiD(BaseEstimator):
         return isinstance(self.cluster, str) and not np.array_equal(units, clusters)
 
     def _withhold_lone_side(
-        self, estimate, sample, *, weights=None, design=None, psu=None, by_period, wn, alone=None
+        self,
+        estimate,
+        sample,
+        *,
+        weights=None,
+        design=None,
+        psu=None,
+        by_period,
+        wn,
+        alone=None,
+        moves=None,
     ):
         """``estimate`` without inference if a side of ``sample`` is one cluster or unit.
 
@@ -669,7 +685,8 @@ class LPDiD(BaseEstimator):
         control is enough. The variance-weighted regression gives such a time little weight.
         Event times without a treated entry, or without a clean control, of positive weight
         identify nothing and do not count. ``alone`` is what the regression adjustment found
-        for part of the covariates or absorbed effects.
+        for part of the covariates or absorbed effects. ``moves`` gives the rows whose outcomes
+        move the estimate: next to PSUs that do not count, only these do.
         """
         units, clusters = (sample[wn[c]].to_numpy() for c in ("_unit", "_cluster"))
         named = self._clusters_differ_from_units(sample, wn=wn)
@@ -690,9 +707,12 @@ class LPDiD(BaseEstimator):
         both = np.intersect1d(periods[used & treated], periods[used & ~treated])
         if not np.isfinite(estimate["coefficient"]):
             return estimate
+        target = np.isin(periods, both)
+        if moves is not None and not lone.counts_all:
+            target = target & moves()
         if lone.check(
             "it",
-            np.isin(periods, both),
+            target,
             periods=periods if by_period else None,
             part="event period",
         ):
@@ -1475,6 +1495,7 @@ class LPDiD(BaseEstimator):
             sample,
             weights=weights,
             design=resolved,
+            moves=lambda: moving_outcomes(design, [1], coef, weights)[:, 0],
             # The default clustering is by unit, which is checked as such.
             psu=(
                 resolved.psu

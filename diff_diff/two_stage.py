@@ -1925,6 +1925,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             "survey_weights": survey_weights,
             "resolved_survey": resolved_survey,
             "keep_mask": keep_mask,
+            "covariates": covariates,
+            "kept_cov_mask": kept_cov_mask,
             "working_cols": working_cols,
             "lone_levels": lone_levels,
         }

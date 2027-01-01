@@ -3388,11 +3388,11 @@ def _withheld(res):
 
 
 def _named(text):
-    """The estimates that a "Without one of the ..." warning names."""
+    """The estimates that the warnings about one cluster name."""
     import re
 
-    periods = re.search(r"event time\(s\) ([-\d, ]+)", text)
-    out = {int(e) for e in periods.group(1).split(",")} if periods else set()
+    periods = re.findall(r"event time\(s\) ([-\d, ]+)", text)
+    out = {int(e) for some in periods for e in some.split(",") if e.strip()}
     return out | ({None} if "the overall ATT" in text else set())
 
 
@@ -3416,8 +3416,9 @@ def _random_design(rng):
     return data.assign(w=1.0, y=rng.normal(size=len(data)))
 
 
-def _lost_without_each_psu(data):
-    """For each PSU, what an ordinary fit on the other PSUs does not estimate."""
+def _withheld_by_the_rule(data, kind):
+    """The event times (None: the overall ATT) without a standard error under ``kind``, which
+    says for each PSU whether it "counts", is "fixed" or is "left out"."""
 
     def estimates(frame):
         try:
@@ -3427,8 +3428,20 @@ def _lost_without_each_psu(data):
         rows = {None: res.att, **{e: r["effect"] for e, r in res.event_study_effects.items()}}
         return {e for e, effect in rows.items() if np.isfinite(effect)}
 
-    full = estimates(data)
-    return {k: full - estimates(data[data["cluster"] != k]) for k in data["cluster"].unique()}
+    def too_few(psus):
+        kinds = [kind[k] for k in psus]
+        return set(kinds) != {"fixed"} and kinds.count("counts") < 2
+
+    full, lost = estimates(data), set()
+    out = [k for k in kind if kind[k] == "left out"]
+    for k in [None, *(k for k in kind if kind[k] == "counts")]:
+        lost |= full - estimates(data[~data["cluster"].isin([*out, k])])
+    event = data["t"] - data["g"]
+    for e in full:
+        cells = (data["g"] > 0) & ((event >= 0) if e is None else (event == e))
+        if any(too_few(data["cluster"][side].unique()) for side in (cells, data["g"] == 0)):
+            lost.add(e)
+    return lost
 
 
 def _sparse_panel(rng, covariate=False):
@@ -3571,7 +3584,7 @@ class TestEstimatesOnOneCluster:
         (text,) = [t for t in texts if t.startswith(start)]
         assert "event time(s) 4 cannot be estimated" in text
         # Every other number is that of a fit without the check
-        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: (set(), set()))
+        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: (set(),) * 4)
         plain, _, _ = self._fit(cohorts, route, **est)
         assert plain.event_study_effects[4]["se"] > 0
         kept = [e for e in sorted(res.event_study_effects) if e != 4]
@@ -3615,12 +3628,15 @@ class TestEstimatesOnOneCluster:
         data["N"] = np.where(data["cluster"] == 0, 1, 500)
         est = dict(n_bootstrap=n_bootstrap, seed=2)
         design = dict(weights="w", strata="s", psu="cluster")
-        for extra in ({"fpc": "N"}, {"lonely_psu": "certainty"}, {"lonely_psu": "remove"}):
+        for extra in ({"fpc": "N"}, {"lonely_psu": "certainty"}):
             res, _ = _cluster_fit(data, SurveyDesign(**design, **extra), **est)
             assert _withheld(res) == set(), extra
-        # "adjust" lets a lone PSU vary; a bootstrap cannot pool a single one
-        res, _ = _cluster_fit(data, SurveyDesign(**design, lonely_psu="adjust"), **est)
-        assert _withheld(res) == (set() if n_bootstrap else {4})
+        # "adjust" lets a lone PSU vary, which a bootstrap cannot show for a single one, and
+        # "remove" leaves it out of the variance although it varies (#1133)
+        for lonely_psu in ("adjust", "remove"):
+            res, texts = _cluster_fit(data, SurveyDesign(**design, lonely_psu=lonely_psu), **est)
+            assert _withheld(res) == {4}
+            assert sum("standard errors, p-values" in t for t in texts) == 1
 
     @pytest.mark.parametrize("n_bootstrap", [0, 100])
     def test_an_adjusted_single_psu_varies_whatever_its_fpc(self, n_bootstrap):
@@ -3634,6 +3650,7 @@ class TestEstimatesOnOneCluster:
         data["s"] = np.select([data["cluster"] == 0, data["cluster"] == last], [0, 2], 1)
         data["N"] = np.where(data["s"] == 1, 500, 1)
         design = dict(weights="w", strata="s", psu="cluster", fpc="N")
+        # Under "remove" a population of one PSU is a census
         for lonely_psu, expected in (("adjust", {4}), ("remove", set())):
             survey = SurveyDesign(**design, lonely_psu=lonely_psu)
             res, texts = _cluster_fit(data, survey, n_bootstrap=n_bootstrap, seed=2)
@@ -3724,9 +3741,11 @@ class TestEstimatesOnOneCluster:
     def test_random_designs_against_the_stated_rule(self):
         """Census, sampled and single-PSU strata under every ``lonely_psu`` setting.
 
-        Withheld: what a fit without some PSU cannot estimate, for each PSU that varies.
-        A PSU varies if its stratum has several PSUs and is not a census, or if it is the
-        only PSU of its stratum under "adjust" (in a bootstrap: with a second such stratum).
+        A PSU is fixed in a census and, alone in its stratum, under "certainty"; alone in
+        its stratum it is left out under "remove"; the others count. Withheld: what a fit
+        without the PSUs left out and some other one that counts cannot estimate, and what
+        has fewer than two that count on a side with others than fixed ones. The bootstrap
+        draws treat a PSU under "adjust" as under "remove" if no other is alone in its stratum.
         """
         from diff_diff.survey import SurveyDesign
 
@@ -3734,26 +3753,69 @@ class TestEstimatesOnOneCluster:
         for seed in range(12):
             rng = np.random.default_rng(seed)
             data = _random_design(rng)
-            lost = _lost_without_each_psu(data)
             sizes = data.groupby("s")["cluster"].nunique()
             for lonely_psu in ("adjust", "remove", "certainty"):
                 survey = SurveyDesign(
                     weights="w", strata="s", psu="cluster", fpc="N", lonely_psu=lonely_psu
                 )
                 for n_bootstrap in (0, 5):
-                    expected = set()
+                    kind = {}
+                    rule = lonely_psu
+                    if n_bootstrap and rule == "adjust" and (sizes == 1).sum() == 1:
+                        rule = "remove"
                     for k, (s, N) in data.groupby("cluster")[["s", "N"]].first().iterrows():
-                        single = sizes[s] == 1
-                        adjusted = lonely_psu == "adjust" and (
-                            n_bootstrap == 0 or (sizes == 1).sum() > 1
-                        )
-                        if adjusted if single else N > sizes[s]:
-                            expected |= lost[k]
+                        alone = {"adjust": "counts", "remove": "left out", "certainty": "fixed"}
+                        kind[k] = "fixed" if N == sizes[s] else "counts"
+                        if sizes[s] == 1 and (rule == "adjust" or N > 1):
+                            kind[k] = alone[rule]
+                    expected = _withheld_by_the_rule(data, kind)
                     res, texts = _cluster_fit(data, survey, n_bootstrap=n_bootstrap, seed=1)
-                    told = " ".join(t for t in texts if t.startswith("Without one of the"))
-                    assert _named(told) == expected, (seed, lonely_psu, n_bootstrap)
+                    told = [t for t in texts if "the estimates are unaffected" in t]
+                    assert _named(" ".join(told)) == expected, (seed, lonely_psu, n_bootstrap)
+                    assert expected <= _withheld(res) and len(told) <= 1
                     outcomes.add((lonely_psu, n_bootstrap, bool(expected)))
         assert len(outcomes) == 12  # every setting both withholds and does not
+
+    def test_a_psu_that_no_draw_varies_does_not_count(self):
+        """Two treated PSUs, one alone in its stratum: the Taylor variance adjusts it, but the
+        draws have no other such PSU to pool it with (#1133)."""
+        from diff_diff.survey import SurveyDesign
+
+        data = _cluster_panel({4: 2, 0: 12}, per_cluster=2, seed=16)
+        design = dict(weights="w", strata="s", psu="cluster", lonely_psu="adjust")
+        data["s"] = (data["cluster"] == 0).astype(int)
+        res, texts = _cluster_fit(data, SurveyDesign(**design))
+        assert _withheld(res) == set() and not any("One side of" in t for t in texts)
+        res, texts = _cluster_fit(data, SurveyDesign(**design), n_bootstrap=20, seed=1)
+        assert _withheld(res) == {None, *res.event_study_effects} - {-1}
+        assert sum("One side of" in t for t in texts) == 1
+        # The cells keep their analytical standard errors
+        assert all(np.isfinite(row["se"]) for row in res.cohort_effects.values())
+        # A second PSU alone in its stratum, on the other side, gives the draws a pool
+        data["s"] = np.select([data["cluster"] == 0, data["cluster"] == 13], [1, 2], 0)
+        res, _ = _cluster_fit(data, SurveyDesign(**design), n_bootstrap=20, seed=1)
+        assert _withheld(res) == set()
+
+    @pytest.mark.parametrize("left_out_elsewhere", [False, True])
+    def test_the_warning_about_cells_gives_the_right_reason(self, left_out_elsewhere):
+        from diff_diff.survey import SurveyDesign
+
+        # Cohort 4: one sampled and one census PSU. Cohort 5: one sampled PSU.
+        data = _cluster_panel({4: 2, 5: 1, 0: 12}, per_cluster=2, seed=16)
+        data["s"] = (data["cluster"] == 0).astype(int)
+        data["N"] = np.where(data["cluster"] == 0, 1, 500)
+        if left_out_elsewhere:  # a PSU of weight zero, alone in its stratum, changes nothing
+            extra = data[data["cluster"] == data["cluster"].max()].copy()
+            extra["unit"] += data["unit"].max() + 1
+            data = pd.concat([data, extra.assign(cluster=99, s=2, w=0.0)], ignore_index=True)
+        survey = SurveyDesign(weights="w", strata="s", psu="cluster", fpc="N", lonely_psu="remove")
+        res, texts = _cluster_fit(data, survey)
+        n = {g: sum(key[0] == g for key in res.cohort_effects) for g in (4, 5)}
+        (text,) = [t for t in texts if "cohort_effects cell(s)" in t]
+        assert f"{n[5]} cohort_effects cell(s) are NaN because the cell cannot be" in text
+        assert f"{n[4]} cohort_effects cell(s) are NaN because one side of the cell rests" in text
+        # Event time 2 exists for cohort 4 only
+        assert "Without one of the 'cluster' clusters" in text and "One side of" in text
 
     @pytest.mark.parametrize("n_bootstrap", [0, 50])
     def test_the_cluster_column_may_be_an_empty_string(self, n_bootstrap):

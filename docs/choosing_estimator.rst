@@ -943,8 +943,9 @@ differences helps interpret results and choose appropriate inference.
   ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
   ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD``, ``CallawaySantAnna`` (except
   ``vcov_type='jackknife'``), ``ChainedDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
-  estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
-  that the design fixes is exempt); several other estimators still report a standard
+  estimate with NaN inference and a warning (replicate weights are not checked; of survey PSUs
+  only those that the variance uses count, and a side in certainty or full-census PSUs only is
+  exempt); several other estimators still report a standard
   error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),
   ``SyntheticDiD`` (placebo variance) or ``LWDiD(vcov_type='classical', n_bootstrap=0)``, which
   assumes normal errors with equal variance on both sides
