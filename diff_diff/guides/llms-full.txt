@@ -949,9 +949,15 @@ A treated unit that the dose-response regression fits exactly (the only unit of 
 dose level, or the only one that identifies part of the spline) has a zero residual; the SEs add a
 model-based variance for its error (pooled from the cell's other treated units, else its controls,
 each only with at least 20 residual df; homoskedastic errors, scaled by 1/sqrt(weight) under precision
-or frequency weights; with several post-treatment periods a bound over them; intervals resting on that
-unit assume its error is close to normal), and so do the overall ATT
-and event-study SEs for a cohort's only treated unit, on the analytical and bootstrap routes. Where
+or frequency weights; with several post-treatment periods a bound over them), and so do the overall ATT
+and event-study SEs for a cohort's only treated unit. Analytical intervals use a normal approximation.
+The bootstrap draws a reflected, standardized peer residual plus a normal term for the
+error in the peers' mean, then rescales to variance one. Each cell standardizes its own
+pool and counts frequency weights as observations. Overall and dose targets that combine several
+post-treatment cells of the unit, and targets with fewer than 20 suitable peers, keep the original normal
+draw. Event-study bins use their own cells. Peers must share the unit's error distribution. With fewer than 500
+suitable peers the interval runs to the outer limits of the ones from peer and from normal draws,
+so it is never narrower than with normal draws alone. Where
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or
 replicate weights no variance is imputed for the overall ATT and event study of a cohort's only treated unit,

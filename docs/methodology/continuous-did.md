@@ -414,10 +414,30 @@ units, or, when they leave fewer than 20 effective residual degrees of freedom (
 carry most of the sampling weight), from its controls (the SD is
 divided by the square root of the unit's weight under precision or frequency weights). With several post-treatment cells the unit's terms
 are added in absolute value, a bound for any correlation of its errors across them. The analytical
-variance adds the squared terms; the multiplier bootstrap adds one normal draw per unit. The term
-assumes homoskedastic errors, and intervals that rest on the unit assume its error is close to normal
-(its estimate is one draw of that error, so no pool size fixes a skewed error), and treats the unit's role as a not-yet-treated control in earlier
-cells as independent. A dose a rounding distance from a populated level is pooled with it (the
+variance adds the squared terms and uses a normal approximation for intervals. For the multiplier
+bootstrap, each peer residual from the variance pool is divided by its model-implied residual SD
+factor. Each cell's pool is centered and scaled to variance one, counting each row by its
+frequency weight when present. The bootstrap draws a reflected, standardized peer residual
+plus a normal term for the error in the peers' mean. The mean term has variance equal to the
+sum of squared pool probabilities, or one divided by the number of observations under
+frequency weights. Overall and dose targets that combine several post-treatment cells of the unit
+keep the original normal draw: their variance term is the bound above, and a skewed draw of that
+size would move the interval away from the estimate. So with rare errors that last over several periods
+their coverage can stay low. Each event-study bin uses its own cell. All targets use the same pair
+of random draws for a given unit and replicate. The combined draw is rescaled to variance one
+because the loads already include each cell's pooled SD. Peers whose
+own error makes up less than 80% of their residual's variance (such as two units alone at a dose) are
+not drawn from, and a pool with fewer than 20 other observations is unusable. An unusable pool keeps
+the original normal draw. With fewer than 500 such observations the peers show too little of the tails
+of their error. The interval then runs to the outer limits of the two intervals from peer and from normal
+draws, each tail of the p-value is the larger of the two, and the standard error is that of the normal
+draws. Such an interval is never narrower than with normal draws alone. It often covers more than its
+level: simulated 95% intervals covered 94 to 99% with 200 peers. The term assumes homoskedastic errors and the bootstrap assumes
+the peers share the unit's error distribution (under precision weights, of the scaled errors). A jump
+that hardly any of the peers show is missed: with one in 1% of the units and 200 peers, 95% intervals
+covered 86%, as with normal draws. The term treats
+the unit's role as a not-yet-treated control in earlier cells as independent. A dose a rounding
+distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
 ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit. All this is for fits without a design or with weights only. With strata, a
