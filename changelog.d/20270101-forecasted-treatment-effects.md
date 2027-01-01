@@ -10,3 +10,7 @@
     which assumes independent units.
   - Estimates and the cross-sectional standard error match the authors' R package `fatEstimator`.
   - `BusinessReport` and `DiagnosticReport` refuse the results, because both describe parallel trends.
+
+### Fixed
+- Confidence intervals no longer depend on the dtype of `alpha`: a very small NumPy `float16` or
+  `float32` value, such as `np.float16(1e-4)`, could give an infinite interval.

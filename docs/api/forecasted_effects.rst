@@ -67,7 +67,8 @@ Four conditions carry the estimate, and data from before the launch cannot prove
 The interval adds a fifth: the periods after the launch are about as hard to forecast as the
 earlier ones were. An unusual year breaks it.
 
-``att`` is on the scale of the outcome. Use the log of the outcome for a percentage effect.
+``att`` is on the scale of the outcome. For a percentage effect, use the log of a
+positive outcome; ``100 * (exp(att) - 1)`` is then the percentage change of the geometric mean.
 
 Settings
 --------
@@ -123,7 +124,8 @@ launch period alone, needs the least.
 
 ``variance_method="cross_sectional"`` is the paper's standard error. It assumes independent
 units, so a shock that hits all of them, or a whole region, is left out. It gives a warning and
-needs two or more units.
+needs many units: with independent units and no effect, a 5% test gave 39% false alarms for 2 units,
+16% for 5, 10% for 10 and about 6% from 20 on. It refuses a single unit.
 
 Both methods fill ``to_dataframe(level="placebo_dates")``, from which each reported standard
 error can be recomputed. ``gap`` is the average of actual minus forecast at a date, and

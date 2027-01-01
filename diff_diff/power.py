@@ -29,6 +29,7 @@ import pandas as pd
 from scipy import stats
 
 from diff_diff import _input_boundary
+from diff_diff._placebo_calibration import ShortHistoryError
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
@@ -56,10 +57,6 @@ class _NoSlopesError(ValueError):
 
 class _NegativeVarianceError(ValueError):
     """A replicate without inference because its estimated variance is negative."""
-
-
-class _ShortHistoryError(ValueError):
-    """A replicate without inference because it has too few earlier periods."""
 
 
 class _AllWithheldError(RuntimeError):
@@ -1232,7 +1229,7 @@ class SimulationPowerResults(Diagnostic):
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
     # The failures without inference because the sample gives none (_LoneSideError,
-    # _NoSlopesError, _NegativeVarianceError, _ShortHistoryError)
+    # _NoSlopesError, _NegativeVarianceError, ShortHistoryError)
     _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
@@ -2689,7 +2686,7 @@ def simulate_power(
                         "lone side": _LoneSideError,
                         "slopes": _NoSlopesError,
                         "variance": _NegativeVarianceError,
-                        "history": _ShortHistoryError,
+                        "history": ShortHistoryError,
                     }
                     kind = kinds.get(getattr(result, "_withheld_for", "lone side"), ValueError)
                     raise kind(f"inference withheld: {reason}")
@@ -2738,10 +2735,10 @@ def simulate_power(
                 n_lone += isinstance(e, _LoneSideError)
                 n_no_slopes += isinstance(e, _NoSlopesError)
                 n_negative += isinstance(e, _NegativeVarianceError)
-                n_short += isinstance(e, _ShortHistoryError)
+                n_short += isinstance(e, ShortHistoryError)
                 withheld = isinstance(
                     e,
-                    (_LoneSideError, _NoSlopesError, _NegativeVarianceError, _ShortHistoryError),
+                    (_LoneSideError, _NoSlopesError, _NegativeVarianceError, ShortHistoryError),
                 )
                 last_error = str(e) if withheld else f"{type(e).__name__}: {e}"
                 if progress:

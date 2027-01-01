@@ -145,6 +145,14 @@ class TestInput:
         with pytest.raises(ValueError, match="needs 41 periods before the launch"):
             ForecastedTreatmentEffects(6, season_length=35).fit(make(), **COLUMNS)
 
+    @pytest.mark.parametrize("units, few", [(2, True), (19, True), (20, False)])
+    def test_cross_sectional_warns_about_few_units(self, units, few):
+        with pytest.warns(UserWarning, match="assumes independent units") as caught:
+            ForecastedTreatmentEffects(6, variance_method="cross_sectional").fit(
+                make(units=units), **COLUMNS
+            )
+        assert (f"the data have {units}:" in str(caught[0].message)) == few
+
     def test_cross_sectional_needs_two_units(self):
         with pytest.raises(ValueError, match="needs two or more units"):
             ForecastedTreatmentEffects(6, variance_method="cross_sectional").fit(
@@ -435,13 +443,14 @@ class TestConsumers:
         assert "room for 7 placebo dates" in str(error.value)
         assert "too few units" not in str(error.value)
 
-    def test_sample_size_search_counts_short_histories_as_non_rejections(self):
+    @pytest.mark.parametrize("short", [14, 2], ids=["no standard error", "no forecast"])
+    def test_sample_size_search_counts_short_histories_as_non_rejections(self, short):
         """18 of 20 studies reject and two have too little history: 90%, not 100%."""
         drawn = []
 
         def generator(**_):
             drawn.append(0)
-            launch = 14 if len(drawn) % 10 == 0 else 15
+            launch = short if len(drawn) % 10 == 0 else 15
             data = make(units=4, launch=launch, after=1, seed=len(drawn))
             return data.assign(y=data["y"] + 50 * (data["time"] >= launch))
 

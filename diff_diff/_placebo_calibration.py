@@ -15,6 +15,10 @@ import numpy as np
 MIN_PLACEBO_DATES = 12
 
 
+class ShortHistoryError(ValueError):
+    """There are too few periods before the launch."""
+
+
 def placebo_positions(launch: int, length: int, lookback: int) -> np.ndarray:
     """Positions of the placebo dates before position ``launch``, latest first.
 

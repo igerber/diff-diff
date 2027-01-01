@@ -8,7 +8,12 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._placebo_calibration import MIN_PLACEBO_DATES, calibrated_se, placebo_positions
+from diff_diff._placebo_calibration import (
+    MIN_PLACEBO_DATES,
+    ShortHistoryError,
+    calibrated_se,
+    placebo_positions,
+)
 from diff_diff.forecasted_effects_results import ForecastedTreatmentEffectsResults
 from diff_diff.utils import (
     RoundingScreen,
@@ -20,6 +25,8 @@ from diff_diff.utils import (
 _OWNER = "ForecastedTreatmentEffects"
 _VARIANCE_METHODS = ("placebo_dates", "cross_sectional")
 _MAX_TREND_DEGREE = 5
+#: With fewer units the normal reference of the cross-sectional standard error is poor.
+_FEW_UNITS = 20
 # A forecast multiplies every error in the data, rounding included, by up to the sum of its
 # absolute weights.
 _MAX_WEIGHT_SUM = 1e6
@@ -256,11 +263,17 @@ class ForecastedTreatmentEffects(BaseEstimator):
                 reason = self._warn_short_history(df, launch, window + season, length)
         else:
             ses = np.sqrt(variances[0])
+            few = (
+                f" It also needs many units, and the data have {n_units}: with so few, the "
+                "intervals are too narrow even when the units are independent."
+                if n_units < _FEW_UNITS
+                else ""
+            )
             warnings.warn(
                 f"{_OWNER}: variance_method='cross_sectional' assumes independent units. Its "
                 "standard errors leave out shocks that all units share, and shocks shared by "
                 "some of them, such as one region. Such shocks can make the intervals far too "
-                "narrow; variance_method='placebo_dates' measures them from earlier dates.",
+                f"narrow; variance_method='placebo_dates' measures them from earlier dates.{few}",
                 UserWarning,
                 stacklevel=stacklevel_outside_package(),
             )
@@ -397,7 +410,7 @@ class ForecastedTreatmentEffects(BaseEstimator):
         launch = int(launch_period - grid[0])
         needed = int(self.forecast_window) + int(self.season_length or 0)
         if launch < needed:
-            raise ValueError(
+            raise ShortHistoryError(
                 f"{_OWNER}: the forecast needs {needed} periods before the launch "
                 f"(forecast_window plus season_length), and the data have {launch}"
             )
