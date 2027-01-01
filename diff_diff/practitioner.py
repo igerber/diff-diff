@@ -617,6 +617,7 @@ def _handle_dml_did(results: Any):
 
 
 def _handle_sa(results: Any):
+    anticipation = int(getattr(results, "anticipation", 0) or 0)
     steps = [
         _parallel_trends_step(staggered=True),
         _step(
@@ -628,11 +629,12 @@ def _handle_sa(results: Any):
                 "SunAbraham does not offer, to assess robustness."
             ),
             code=(
-                "# Re-estimate with other anticipation / comparison units:\n"
-                "# sa_alt = SunAbraham(anticipation=1)\n"
-                "# Same reference period as SunAbraham, so that leads are comparable:\n"
+                "# Re-estimate with one more anticipation period:\n"
+                f"# sa_alt = SunAbraham(anticipation={anticipation + 1})\n"
+                "# Or with other comparison units. With these settings a cohort observed in\n"
+                "# its reference period has the same one as in your SunAbraham fit:\n"
                 "# cs_alt = CallawaySantAnna(control_group='not_yet_treated',\n"
-                "#                           base_period='universal')"
+                f"#                           anticipation={anticipation}, base_period='universal')"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification

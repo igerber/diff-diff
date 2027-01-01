@@ -387,16 +387,25 @@ class TestResultTypeDispatch:
         labels = [s["label"] for s in output["next_steps"]]
         assert any("heterogeneity-robust" in lbl for lbl in labels)
 
-    def test_sa_comparison_example_runs(self, mock_sa_results):
-        """The advised estimators can be made; SunAbraham has no not-yet-treated option."""
-        steps = practitioner_next_steps(mock_sa_results, verbose=False)["next_steps"]
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_sa_comparison_example(self, anticipation):
+        """The advised fits run, and the comparison has the reference period of the user's fit."""
+        data = generate_staggered_data(n_units=90, n_periods=8, seed=3)
+        columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        fit = SunAbraham(anticipation=anticipation).fit(data, **columns)
+        steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
         (code,) = [s["code"] for s in steps if "sa_alt" in s["code"]]
+        lines = [line[2:] for line in code.split("\n")]
+        start = [i for i, line in enumerate(lines) if "_alt = " in line]
+        source = "\n".join([lines[start[0]], *lines[start[1] :]])
         made = {}
-        source = "\n".join(line[2:] for line in code.split("\n") if not line.endswith(":"))
         exec(source, {"SunAbraham": SunAbraham, "CallawaySantAnna": CallawaySantAnna}, made)
-        assert made["sa_alt"].anticipation == 1
+        assert made["sa_alt"].anticipation == anticipation + 1
+        other = made["cs_alt"].fit(data, **columns).aggregate("event_study")
         assert made["cs_alt"].control_group == "not_yet_treated"
-        assert made["cs_alt"].base_period == "universal"
+        reference = fit.to_dataframe().query("is_reference")["event_time"].tolist()
+        assert reference == [-1 - anticipation]
+        assert other.to_dataframe().query("is_reference")["event_time"].tolist() == reference
 
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)
