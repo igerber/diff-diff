@@ -689,7 +689,9 @@ estimates are less precise than the nominal sample size suggests. (This
 captures only the weighting component of the full design effect discussed in
 Section 1.1, which also incorporates clustering and stratification effects.)
 diff-diff reports this quantity as `SurveyMetadata.design_effect` (the Kish
-deff_w) to help users assess weight variability.
+deff_w) to help users assess weight variability. For `weight_type="fweight"`
+(observation counts rather than sampling weights), `effective_n` equals
+`sum(w)` and `design_effect` equals `1.0`.
 
 **Model misspecification.** For doubly-robust and IPW estimators
 (CallawaySantAnna with `estimation_method='dr'` or `'ipw'`), the IF

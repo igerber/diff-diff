@@ -1784,14 +1784,17 @@ def aggregate_survey(
         cell_n = int(np.sum(cell_mask))
         cell_key_str = str(cell_key)
 
-        # Cell-level statistics (Kish ESS is a property of the cell)
+        # Cell-level statistics (sum of counts for fweight; Kish ESS otherwise)
         cell_w = full_resolved.weights[cell_mask]
         sum_w = float(np.sum(cell_w))
-        # Relative to the largest weight, so that squares of extreme weights stay finite
-        w_max = float(np.max(cell_w, initial=0.0))
-        relative = cell_w / w_max if w_max > 0 else cell_w
-        sum_rel2 = float(np.sum(relative**2))
-        cell_n_eff = float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else 0.0
+        if full_resolved.weight_type == "fweight":
+            cell_n_eff = sum_w
+        else:
+            # Relative to the largest weight, so that squares of extreme weights stay finite
+            w_max = float(np.max(cell_w, initial=0.0))
+            relative = cell_w / w_max if w_max > 0 else cell_w
+            sum_rel2 = float(np.sum(relative**2))
+            cell_n_eff = float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else 0.0
 
         # Build row dict with grouping columns
         row: Dict[str, Any] = {}

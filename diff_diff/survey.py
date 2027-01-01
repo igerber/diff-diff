@@ -828,10 +828,12 @@ class SurveyMetadata:
     weight_type : str
         Type of weights used.
     effective_n : float
-        Kish effective sample size: (sum(w))^2 / sum(w^2).
+        Kish effective sample size: (sum(w))^2 / sum(w^2) for pweight/aweight,
+        and sum(w) for fweight (integer frequency counts).
     design_effect : float
-        Kish DEFF: n * sum(w^2) / (sum(w))^2, where n counts the rows with
-        positive weight. Equals n / effective_n.
+        Kish DEFF: n * sum(w^2) / (sum(w))^2 for pweight/aweight, where n
+        counts the rows with positive weight (equals n / effective_n); 1.0
+        for fweight.
     sum_weights : float
         Sum of original (pre-normalization) weights.
     n_strata : int or None
@@ -876,17 +878,23 @@ def compute_survey_metadata(
     SurveyMetadata
     """
     sum_w = float(np.sum(raw_weights))
-    # Relative to the largest weight, so that squares of extreme weights stay finite
-    w_max = float(np.max(raw_weights))
-    relative = raw_weights / w_max if w_max > 0 else raw_weights
-    sum_rel2 = float(np.sum(relative**2))
-    effective_n = (
-        float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
-    )
-    # Zero-weight rows (outside a subpopulation, or without an outcome) are not
-    # part of the sample whose weights vary, so they do not count here.
-    n_positive = int(np.count_nonzero(raw_weights > 0))
-    design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
+    if resolved.weight_type == "fweight":
+        # Frequency weights are observation counts: expanded data has sum(w)
+        # equal-weight observations, so effective_n = sum(w) and weighting DEFF = 1.
+        effective_n = sum_w
+        design_effect = 1.0
+    else:
+        # Relative to the largest weight, so that squares of extreme weights stay finite
+        w_max = float(np.max(raw_weights))
+        relative = raw_weights / w_max if w_max > 0 else raw_weights
+        sum_rel2 = float(np.sum(relative**2))
+        effective_n = (
+            float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
+        )
+        # Zero-weight rows (outside a subpopulation, or without an outcome) are not
+        # part of the sample whose weights vary, so they do not count here.
+        n_positive = int(np.count_nonzero(raw_weights > 0))
+        design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
 
     n_strata = resolved.n_strata if resolved.strata is not None else None
     if resolved.uses_replicate_variance:
@@ -931,7 +939,9 @@ class DEFFDiagnostics:
     deff : np.ndarray
         Per-coefficient DEFF: survey_var / srs_var. Shape (k,).
     effective_n : np.ndarray
-        Effective sample size per coefficient: n / DEFF. Shape (k,).
+        Effective sample size per coefficient: n / DEFF, where n is the
+        positive-weight row count for pweight/aweight and sum(weights) for
+        fweight. Shape (k,).
     srs_se : np.ndarray
         SRS (HC1) standard errors. Shape (k,).
     survey_se : np.ndarray
@@ -971,7 +981,9 @@ def compute_deff_diagnostics(
     weights : np.ndarray
         Observation weights (normalized), shape (n,).
     weight_type : str, default "pweight"
-        Weight type for SRS computation.
+        Weight type for SRS computation. For ``"fweight"``, ``effective_n``
+        uses ``sum(weights)`` as the sample size instead of the positive-weight
+        row count.
     coefficient_names : list of str, optional
         Names for display.
 
@@ -982,9 +994,14 @@ def compute_deff_diagnostics(
     from diff_diff.linalg import compute_robust_vcov
 
     n = X.shape[0]
-    # Use positive-weight count for effective n (zero-weight rows from
-    # subpopulation don't contribute to the effective sample)
-    n_eff = int(np.count_nonzero(weights > 0)) if np.any(weights == 0) else n
+    if weight_type == "fweight":
+        # Frequency weights represent observation counts, so the expanded sample
+        # size is sum(w) (zero-weight subpopulation rows contribute 0).
+        n_eff = float(np.sum(weights))
+    else:
+        # Use positive-weight count for effective n (zero-weight rows from
+        # subpopulation don't contribute to the effective sample)
+        n_eff = int(np.count_nonzero(weights > 0)) if np.any(weights == 0) else n
 
     # SRS baseline: HC1 weighted sandwich ignoring design structure
     srs_vcov = compute_robust_vcov(

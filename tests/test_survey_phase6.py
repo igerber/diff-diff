@@ -414,6 +414,84 @@ class TestDEFFDiagnostics:
             if np.isfinite(deff.deff[i]) and deff.deff[i] > 0:
                 assert deff.effective_n[i] == pytest.approx(n / deff.deff[i], rel=1e-10)
 
+    def test_deff_effective_n_fweight_matches_expanded(self):
+        """fweight DEFF effective_n uses sum(w) and matches expanded data."""
+        from diff_diff.linalg import LinearRegression
+        from diff_diff.survey import _resolve_survey_for_fit
+
+        rng = np.random.default_rng(7)
+        n_rows = 20
+        freq = np.array([1, 2, 3, 4] * 5, dtype=float)
+        treated = np.tile([0, 1], n_rows // 2)
+        post = np.repeat([0, 1], n_rows // 2)
+        y = 1.0 + 0.5 * treated + 0.8 * post + 1.5 * (treated * post) + rng.normal(0, 0.5, n_rows)
+        df_stored = pd.DataFrame({"y": y, "treated": treated, "post": post, "f": freq})
+        df_exp = df_stored.loc[df_stored.index.repeat(freq.astype(int))].assign(f=1.0)
+
+        X_s = np.column_stack(
+            [
+                np.ones(len(df_stored)),
+                df_stored["treated"].values,
+                df_stored["post"].values,
+                (df_stored["treated"] * df_stored["post"]).values,
+            ]
+        )
+        X_e = np.column_stack(
+            [
+                np.ones(len(df_exp)),
+                df_exp["treated"].values,
+                df_exp["post"].values,
+                (df_exp["treated"] * df_exp["post"]).values,
+            ]
+        )
+        reg_s = LinearRegression(include_intercept=False, weights=freq, weight_type="fweight")
+        reg_s.fit(X_s, df_stored["y"].values)
+        reg_e = LinearRegression(
+            include_intercept=False, weights=np.ones(len(df_exp)), weight_type="fweight"
+        )
+        reg_e.fit(X_e, df_exp["y"].values)
+
+        survey_vcov = reg_s.vcov_ * 1.5
+        deff_s = compute_deff_diagnostics(
+            X_s, reg_s.residuals_, survey_vcov, freq, weight_type="fweight"
+        )
+        deff_e = compute_deff_diagnostics(
+            X_e, reg_e.residuals_, survey_vcov, np.ones(len(df_exp)), weight_type="fweight"
+        )
+        np.testing.assert_allclose(deff_s.srs_se, deff_e.srs_se, rtol=1e-10)
+        np.testing.assert_allclose(deff_s.deff, deff_e.deff, rtol=1e-10)
+        np.testing.assert_allclose(deff_s.effective_n, deff_e.effective_n, rtol=1e-10)
+        np.testing.assert_allclose(deff_s.effective_n, np.sum(freq) / deff_s.deff, rtol=1e-10)
+
+        # With zero-weight subpopulation rows, sum(w) excludes zeros
+        freq_sub = freq.copy()
+        freq_sub[[0, 5]] = 0.0
+        reg_sub = LinearRegression(include_intercept=False, weights=freq_sub, weight_type="fweight")
+        reg_sub.fit(X_s, df_stored["y"].values)
+        deff_sub = compute_deff_diagnostics(
+            X_s, reg_sub.residuals_, reg_sub.vcov_ * 1.2, freq_sub, weight_type="fweight"
+        )
+        np.testing.assert_allclose(
+            deff_sub.effective_n, np.sum(freq_sub) / deff_sub.deff, rtol=1e-10
+        )
+
+        # LinearRegression.compute_deff() path with fweight survey design
+        sd_fw = SurveyDesign(weights="f", weight_type="fweight")
+        resolved, sw, swt, _ = _resolve_survey_for_fit(sd_fw, df_stored, "analytical")
+        reg_lr = LinearRegression(
+            include_intercept=False, weights=sw, weight_type=swt, survey_design=resolved
+        )
+        reg_lr.fit(X_s, df_stored["y"].values)
+        deff_lr = reg_lr.compute_deff()
+        np.testing.assert_allclose(deff_lr.effective_n, np.sum(sw) / deff_lr.deff, rtol=1e-10)
+
+        # pweight continues to use positive-weight row count
+        deff_pw = compute_deff_diagnostics(
+            X_s, reg_sub.residuals_, reg_sub.vcov_ * 1.2, freq_sub, weight_type="pweight"
+        )
+        n_pos = int(np.count_nonzero(freq_sub > 0))
+        np.testing.assert_allclose(deff_pw.effective_n, n_pos / deff_pw.deff, rtol=1e-10)
+
     def test_compute_deff_no_survey_raises(self, basic_did_data):
         """compute_deff() without survey should raise."""
         from diff_diff.linalg import LinearRegression

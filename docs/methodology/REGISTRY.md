@@ -10681,7 +10681,8 @@ Per-coefficient design effect comparing survey variance to SRS variance.
 - **Reference**: Kish (1965) "Survey Sampling", Wiley. Chapter 8.
 - **Formula**: `DEFF_k = Var_survey(beta_k) / Var_SRS(beta_k)` where
   SRS baseline uses HC1 sandwich ignoring design structure
-- **Effective n**: `n_eff_k = n / DEFF_k`
+- **Effective n**: `n_eff_k = n / DEFF_k`, where `n` is the positive-weight
+  row count for `pweight`/`aweight` and `sum(w)` for `fweight`
 - **Display**: Existing weight-based DEFF labeled "Kish DEFF (weights)";
   per-coefficient DEFF available via `compute_deff_diagnostics()` or
   `LinearRegression.compute_deff()` post-fit
@@ -10711,10 +10712,14 @@ Domain estimation preserving full design structure.
   effective-n also uses positive-weight count, and so does the Kish design
   effect in `survey_metadata` (`n * sum(w^2) / sum(w)^2`): it describes how
   much the positive weights vary, and equals the value after zeros are left out
-  of the same weight vector. A fit on the positive-weight rows alone gives that
-  value when it uses the same rows as often. `StackedDiD` can differ: a cohort
-  outside the domain keeps its sub-experiment, with its copies of the control
-  rows, in the stack.
+  of the same weight vector. For `weight_type="fweight"` (integer frequency
+  counts), `survey_metadata.effective_n` and `aggregate_survey`'s `cell_n_eff`
+  report `sum(w)`, `survey_metadata.design_effect` is `1.0`, and
+  `compute_deff_diagnostics` uses `sum(w)` as the sample size so compressed and
+  frequency-expanded data agree. A fit on the positive-weight rows alone gives
+  that value when it uses the same rows as often. `StackedDiD` can differ: a
+  cohort outside the domain keeps its sub-experiment, with its copies of the
+  control rows, in the stack.
 - **Note:** The TSL meat itself follows the same full-design convention:
   `_compute_stratified_psu_meat`'s per-stratum finite-sample correction
   `(1 - f_h)·n_{PSU,h}/(n_{PSU,h}-1)` and PSU-mean centering count

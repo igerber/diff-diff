@@ -571,6 +571,99 @@ class TestConsistencyInvariance:
         expected_deff = n * np.sum(raw_weights**2) / np.sum(raw_weights) ** 2
         np.testing.assert_allclose(meta.design_effect, expected_deff, atol=1e-12)
 
+    def test_fweight_effective_n_and_design_effect(self):
+        """fweight metadata reports effective_n = sum(w) and design_effect = 1.0."""
+        raw_weights = np.array([1.0, 2.0, 3.0, 4.0])
+        resolved_fw = ResolvedSurveyDesign(
+            weights=raw_weights.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_fw = compute_survey_metadata(resolved_fw, raw_weights)
+        assert meta_fw.effective_n == pytest.approx(10.0)
+        assert meta_fw.design_effect == pytest.approx(1.0)
+
+        # Zero-weight subpopulation rows contribute 0 to effective_n
+        raw_subpop = np.array([1.0, 0.0, 3.0, 4.0])
+        resolved_subpop = ResolvedSurveyDesign(
+            weights=raw_subpop.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_subpop = compute_survey_metadata(resolved_subpop, raw_subpop)
+        assert meta_subpop.effective_n == pytest.approx(8.0)
+        assert meta_subpop.design_effect == pytest.approx(1.0)
+
+        # All-zero weights: effective_n = 0.0, design_effect = 1.0
+        raw_zero = np.zeros(3)
+        resolved_zero = ResolvedSurveyDesign(
+            weights=raw_zero.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_zero = compute_survey_metadata(resolved_zero, raw_zero)
+        assert meta_zero.effective_n == pytest.approx(0.0)
+        assert meta_zero.design_effect == pytest.approx(1.0)
+
+        # pweight and aweight continue to use Kish's formula
+        expected_kish = np.sum(raw_weights) ** 2 / np.sum(raw_weights**2)
+        expected_deff = len(raw_weights) / expected_kish
+        for wt in ("pweight", "aweight"):
+            resolved_other = ResolvedSurveyDesign(
+                weights=raw_weights * (len(raw_weights) / np.sum(raw_weights)),
+                weight_type=wt,
+                strata=None,
+                psu=None,
+                fpc=None,
+                n_strata=0,
+                n_psu=0,
+                lonely_psu="remove",
+            )
+            meta_other = compute_survey_metadata(resolved_other, raw_weights)
+            np.testing.assert_allclose(meta_other.effective_n, expected_kish, atol=1e-12)
+            np.testing.assert_allclose(meta_other.design_effect, expected_deff, atol=1e-12)
+
+    def test_did_fweight_survey_metadata_matches_expanded(self):
+        """DiD survey_metadata under fweight matches frequency-expanded data."""
+        stored = pd.DataFrame(
+            {
+                "treated": [0, 0, 1, 1, 0, 0, 1, 1],
+                "post": [0, 1, 0, 1, 0, 1, 0, 1],
+                "y": [1.0, 2.0, 3.0, 6.0, 1.5, 2.5, 3.5, 6.5],
+                "f": [1, 2, 3, 4, 2, 1, 4, 3],
+            }
+        )
+        expanded = stored.loc[stored.index.repeat(stored["f"])].assign(f=1).reset_index(drop=True)
+        sd = SurveyDesign(weights="f", weight_type="fweight")
+        res_stored = DifferenceInDifferences().fit(stored, "y", "treated", "post", survey_design=sd)
+        res_exp = DifferenceInDifferences().fit(expanded, "y", "treated", "post", survey_design=sd)
+
+        assert res_stored.att == pytest.approx(res_exp.att, abs=1e-12)
+        assert res_stored.survey_metadata.sum_weights == pytest.approx(
+            res_exp.survey_metadata.sum_weights
+        )
+        assert res_stored.survey_metadata.effective_n == pytest.approx(
+            res_exp.survey_metadata.effective_n
+        )
+        assert res_stored.survey_metadata.effective_n == pytest.approx(20.0)
+        assert res_stored.survey_metadata.design_effect == pytest.approx(1.0)
+        assert res_exp.survey_metadata.design_effect == pytest.approx(1.0)
+
 
 # =============================================================================
 # Tier 4: Integration Tests
