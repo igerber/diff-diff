@@ -2749,7 +2749,7 @@ def simulate_power(
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
 
-        if n_short == n_simulations:
+        if n_short and n_short == n_simulations:
             raise _AllShortError(
                 "All simulations failed: the history before the launch is too short. "
                 f"Last error: {last_error}"
@@ -3377,8 +3377,9 @@ def simulate_sample_size(
         or no inference because the slopes of the covariates are not identified, does
         not stop the search: it counts as power 0, unless it is the largest one tried
         (the upper end of ``n_range``, or of the automatic range). The same
-        holds for too short a history in every replicate if ``n_range`` is given. Without
-        ``n_range`` that stops the search, because more units do not lengthen a history.
+        holds for too short a history in every replicate. Without ``n_range``, the search
+        stops if that is so at the first two sizes, because more units do not lengthen a
+        history.
     ValueError
         If the upper end of ``n_range`` is below the number of units that
         :class:`ForecastedTreatmentEffects` needs.
@@ -3474,6 +3475,8 @@ def simulate_sample_size(
         survey_config=survey_config,
     )
 
+    n_all_short: List[int] = []  # sizes at which every history was too short
+
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
@@ -3488,8 +3491,10 @@ def simulate_sample_size(
             pwr = 0.0
         except _AllShortError:
             # Only a generator that lengthens the history with n can do better at a larger n.
-            # Try the rest of a range that was asked for, but do not search for one.
-            if largest or n_range is None:
+            # Without a range, two sizes that are all too short end the search: it would
+            # otherwise double n up to its limit for nothing.
+            n_all_short.append(n)
+            if largest or (n_range is None and len(n_all_short) == len(search_path) + 1 == 2):
                 raise
             pwr = 0.0
         search_path.append({"n_units": float(n), "power": pwr})

@@ -472,7 +472,7 @@ class TestConsumers:
 
     @pytest.mark.parametrize("launch", [14, 2], ids=["no standard error", "no forecast"])
     def test_sample_size_search_stops_when_every_history_is_too_short(self, launch):
-        """More units do not help, so it stops at the first size and says why."""
+        """More units do not help, so it stops at the second size and says why."""
         sizes = []
 
         def generator(n_units, seed, **_):
@@ -490,13 +490,16 @@ class TestConsumers:
                     seed=1,
                     progress=False,
                 )
-        assert len(set(sizes)) == 1
+        assert sorted(set(sizes)) == [20, 100]
 
     @pytest.mark.parametrize("short", [14, 2], ids=["no standard error", "no forecast"])
     @pytest.mark.parametrize(
-        "enough_from, n_range", [(21, (20, 21)), (23, (20, 26)), (99, (20, 24))]
+        "enough_from, n_range",
+        [(21, (20, 21)), (23, (20, 26)), (99, (20, 24)), (11, None), (21, None)],
     )
-    def test_sample_size_search_tries_the_rest_of_a_given_range(self, short, enough_from, n_range):
+    def test_sample_size_search_passes_sizes_with_too_short_histories(
+        self, short, enough_from, n_range
+    ):
         """A generator whose history is long enough only from some number of units on."""
 
         def generator(n_units, seed, **_):
@@ -517,13 +520,14 @@ class TestConsumers:
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            if enough_from > n_range[1]:
+            if n_range is not None and enough_from > n_range[1]:
                 with pytest.raises(RuntimeError, match="history before the launch is too short"):
                     search()
             else:
                 found = search()
                 assert (found.required_n, found.power_at_n) == (enough_from, 1.0)
-                assert found.search_path[0] == {"n_units": 20.0, "power": 0.0}
+                for step in found.search_path:
+                    assert step["power"] == float(step["n_units"] >= enough_from)
 
     @pytest.mark.parametrize(
         "method, n_range", [("cross_sectional", (1, 1)), ("placebo_dates", (0, 0))]
