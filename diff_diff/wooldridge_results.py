@@ -255,7 +255,8 @@ class WooldridgeDiDResults(BaseResults):
     inference is knob-independent). ``aggregate()`` reads it so post-fit
     re-aggregation reproduces fit-time inference on every OLS arm — it
     stays LIVE on bootstrap fits, whose per-cell inference remains
-    analytical (only the overall p/CI are percentile-overridden)."""
+    analytical (only the overall p-value and interval follow from the
+    bootstrap SE, with normal quantiles)."""
     df_convention: Optional[str] = None
     """The estimator's ``df_convention`` configuration echoed onto the
     results ("residual" | "cluster" | "normal"). Governs the OLS

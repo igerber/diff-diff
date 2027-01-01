@@ -296,6 +296,12 @@ def _size_covariance(
         out[held[at]] = Q[groups]
         return out
 
+    def influence() -> np.ndarray:
+        """That of the cells; 0 if none has a variance, as on a saturated fit (NaN below)."""
+        if np.isfinite(np.diag(vcov_cells)).any():
+            return cell_influence()
+        return np.zeros((len(cell), n_cells))
+
     n_units = int(unit.max()) + 1
     draws, split = n_units, None
     both: Optional[np.ndarray] = None
@@ -312,7 +318,7 @@ def _size_covariance(
         Q = on_rows(Q, codes, weighted)
         if nested:
             Q, root = rotated(Q, root, lambda q: _survey_variance(q, survey))
-            both = _survey_variance(np.hstack([cell_influence(), Q]), survey)
+            both = _survey_variance(np.hstack([influence(), Q]), survey)
         else:
             Q, root = rotated(Q, root, lambda q: _survey_share_variance(q, unit, survey))
             by_unit = _survey_share_variance(Q, unit, survey)
@@ -332,7 +338,7 @@ def _size_covariance(
             draws = int(clusters.max()) + 1
             Q, root = factored(clusters)
             Q = np.sqrt(draws / max(draws - 1, 1)) * Q
-            sums = np.hstack([_group_sums(cell_influence(), clusters, draws), Q])
+            sums = np.hstack([_group_sums(influence(), clusters, draws), Q])
             both = sums.T @ sums
         else:
             split = None if clusters is None else int(clusters.max()) + 1

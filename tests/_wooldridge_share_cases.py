@@ -95,6 +95,8 @@ def numbers(name, df, **config):
     """Inference of the fit and of every aggregation as plain lists; also changes the result."""
     res = fit_case(name, df, **config)
     out = {"overall": [res.att, res.se, res.p_value, *res.conf_int]}
+    if "bootstrap" in name:  # its p-value and interval are not meant to stay (#1272)
+        del out["overall"][2:]
     out["cells"] = [_row(res.group_time_effects[k]) for k in sorted(res.group_time_effects)]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

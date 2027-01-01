@@ -610,6 +610,33 @@ class TestWhenSizesCannotMatter:
         assert np.isnan(res.se)  # withheld: at rounding level of the outcome
 
 
+class TestSaturated:
+    """As many parameters as rows: an estimate without a variance."""
+
+    @pytest.mark.parametrize("option", ["estimated", "fixed"])
+    @pytest.mark.parametrize("survey", [False, True])
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_estimate_without_inference(self, method, survey, option):
+        df = pd.DataFrame({"unit": np.repeat([1, 2], 3), "time": np.tile([1, 2, 3], 2)})
+        df["g"] = np.repeat([0, 2], 3)
+        outcome = {"ols": "y", "logit": "binary", "poisson": "count"}[method]
+        df[outcome] = {
+            "ols": [1.0, 2.0, 2.5, 1.5, 4.0, 5.0],
+            "logit": [0.2, 0.3, 0.35, 0.25, 0.6, 0.7],
+            "poisson": [2.0, 3.0, 4.0, 3.0, 9.0, 7.0],
+        }[method]
+        call = {"survey_design": SurveyDesign(psu="unit")} if survey else {}
+        res = _quiet(df, call, method=method, cohort_shares=option)
+        for _ in range(2):
+            assert np.isfinite(res.att)
+            assert_nan_inference({k: getattr(res, k) for k in INFERENCE})
+            _rows(res, "event_study")
+            res.aggregate("simple")
+        for row in res.event_study_effects.values():
+            assert np.isfinite(row["att"])
+            assert_nan_inference({k: row[k] for k in INFERENCE})
+
+
 class TestBootstrap:
     @pytest.mark.parametrize("cluster", [None, "cl", "split"])
     @pytest.mark.parametrize("weights", ["rademacher", "webb", "mammen"])
