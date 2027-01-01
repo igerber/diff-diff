@@ -10734,9 +10734,10 @@ Domain estimation preserving full design structure.
   much the positive weights vary, and equals the value after zeros are left out
   of the same weight vector. For `weight_type="fweight"` (integer frequency
   counts), `survey_metadata.effective_n` and `aggregate_survey`'s `cell_n_eff`
-  report `sum(w)`, `survey_metadata.design_effect` is `1.0`, and
-  `compute_deff_diagnostics` uses `sum(w)` as the sample size so compressed and
-  frequency-expanded data agree. A fit on the positive-weight rows alone gives
+  report `sum(w)` and `survey_metadata.design_effect` is `1.0`, so compressed and
+  frequency-expanded data agree on them. `compute_deff_diagnostics` uses `sum(w)` as the
+  sample size; its per-coefficient effective size then agrees as well when the survey
+  variance of the two fits does. A fit on the positive-weight rows alone gives
   that value when it uses the same rows as often. `StackedDiD` can differ: a
   cohort outside the domain keeps its sub-experiment, with its copies of the
   control rows, in the stack.

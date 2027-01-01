@@ -979,7 +979,8 @@ def compute_deff_diagnostics(
     survey_vcov : np.ndarray
         Survey variance-covariance matrix, shape (k, k).
     weights : np.ndarray
-        Observation weights (normalized), shape (n,).
+        Observation weights, shape (n,): normalized, but the unchanged counts for
+        ``weight_type="fweight"``.
     weight_type : str, default "pweight"
         Weight type for SRS computation. For ``"fweight"``, ``effective_n``
         uses ``sum(weights)`` as the sample size instead of the positive-weight
@@ -997,7 +998,7 @@ def compute_deff_diagnostics(
     if weight_type == "fweight":
         # Frequency weights represent observation counts, so the expanded sample
         # size is sum(w) (zero-weight subpopulation rows contribute 0).
-        n_eff = float(np.sum(weights))
+        n_eff = float(np.sum(weights, dtype=np.float64))
     else:
         # Use positive-weight count for effective n (zero-weight rows from
         # subpopulation don't contribute to the effective sample)
