@@ -295,16 +295,17 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     Satterthwaite degrees of freedom of each effect (``event_study_df``;
     ``aggregate("simple").df`` for the headline).
 
-    **Withheld inference.** A group that is the only one of its cohort (same
+    **Cohorts with one group.** A group that is the only one of its cohort (same
     first-period treatment, same date and direction of the first change) to
-    contribute to an effect does not show how much it varies. When such groups carry more than
-    20% of the variance of an effect (with a survey design: cohorts within a
-    single PSU), its SE, ``t_stat``, ``p_value`` and ``conf_int`` are NaN,
-    and the estimate is kept. A normalized effect is withheld with its
-    horizon, and a cumulated ``trends_linear`` effect with any of its
-    components. The cost-benefit ``delta`` and the effects by path are judged
-    on their own variance, so ``delta`` can have an SE although one of its
-    horizons has none; ``summary()`` then says so. The fit warns,
+    contribute to an effect does not show how much it varies. The SE of such an
+    effect is built from leaving out one group (survey fits: PSU) at a time and
+    estimating again, covariate slopes included. When nothing is left to
+    estimate without one of them, its SE, ``t_stat``, ``p_value`` and
+    ``conf_int`` are NaN, and the estimate is kept; so for survey designs in
+    which PSUs change within groups, when cohorts in a single PSU carry more
+    than 20% of the variance. A cumulated ``trends_linear`` effect has no SE
+    when any of its components has none; ``delta`` can have one although one of
+    its horizons has none. The fit warns,
     ``inference_notes`` and the ``"inference_note"`` of each such result row
     say why, and so do ``summary()``, ``to_dataframe()`` and the reports.
 
@@ -1531,12 +1532,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                     subsequent_indent="    ",
                 )
             )
-        if any("% of its variance" in reason for reason in notes.values()):
+        if any("cannot be told" not in reason for reason in notes.values()):
             lines.extend(
                 textwrap.wrap(
                     ("" if self.L_max is None else f"{_WITHHELD_PARTS_RULE} ")
-                    + "The estimates are unaffected. What helps: more groups per cohort, "
-                    "coarser adoption dates, or more comparison groups.",
+                    + "The estimates are unaffected. What helps: more switchers or more "
+                    "comparison groups.",
                     width,
                     initial_indent="  ",
                     subsequent_indent="  ",
@@ -1545,8 +1546,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         lines.extend(textwrap.wrap(delta_note, width, initial_indent="  ", subsequent_indent="  "))
 
     def _delta_parts_note(self) -> str:
-        """Says that ``delta`` has a standard error although horizons in it
-        have none; empty when that is not so."""
+        """Says that ``delta`` has a standard error although horizons in it are
+        withheld for the share of cohorts in a single PSU; empty when that is
+        not so. Other scores of ``delta`` leave nothing out."""
         weights = (self.cost_benefit_delta or {}).get("weights") or {}
         rows = self.event_study_effects or {}
         # The weights are per unit of dose; their shares do not depend on it.
@@ -1555,20 +1557,17 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             f"horizon {k} ({w / total:.1%} of the weights)"
             for k, w in sorted(weights.items())
             if w > 0 and k in rows and not np.isfinite(rows[k]["se"])
+            # No reason: the design gives its scores no variance.
+            and "% of its variance" in rows[k].get("inference_note", "% of its variance")
         ]
         if not parts or (self.L_max or 0) < 2 or not np.isfinite(self.se):
             return ""
-        lone = (
-            "groups that are the only one of their cohort to contribute"
-            if self.survey_metadata is None
-            else "cohorts that lie in a single survey PSU"
-        )
         return (
             f"The cost-benefit delta has a standard error although it includes "
             f"{', '.join(parts)} without one. It passed the 20% check on the part that comes "
-            f"from {lone}. The check takes all groups as equally variable and does not count "
-            f"the covariance of this part with the rest, so the share of the full variance can "
-            f"be above 20%. The standard error can miss this part, and is too small if these "
+            f"from cohorts that lie in a single survey PSU. The check takes all groups as "
+            f"equally variable and does not count the covariance of this part with the rest, "
+            f"so the share of the full variance can be above 20%. The standard error can miss this part, and is too small if these "
             f"groups vary much more than the others."
         )
 

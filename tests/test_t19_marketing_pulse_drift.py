@@ -156,28 +156,28 @@ def test_event_study_horizons_cover_truth(event_study_results):
 
 
 def test_event_study_ci_endpoints_match_quoted(event_study_results):
-    """The narrative quotes l=1 CI [11.3, 13.5] and l=2 CI [11.4, 13.8].
+    """The narrative quotes l=1 CI [11.1, 13.7] and l=2 CI [11.2, 14.0].
     The bootstrap RNG differs between the Rust and pure-Python backends,
     so the bands are centred on the committed (Rust) output and wide
     enough for the Python one."""
     es = event_study_results.event_study_effects
-    np.testing.assert_allclose(es[1]["conf_int"], (11.285, 13.494), atol=0.15)
-    np.testing.assert_allclose(es[2]["conf_int"], (11.415, 13.799), atol=0.15)
+    np.testing.assert_allclose(es[1]["conf_int"], (11.062, 13.717), atol=0.15)
+    np.testing.assert_allclose(es[2]["conf_int"], (11.211, 14.003), atol=0.15)
 
 
 def test_event_study_p_values_and_degrees_of_freedom(event_study_results):
     """The narrative says p < 0.001 at both post-switch horizons and quotes
-    29 to 39 degrees of freedom."""
+    22 to 30 degrees of freedom."""
     es = event_study_results.event_study_effects
     assert max(es[l]["p_value"] for l in (1, 2)) < 1e-3
     dfs = event_study_results.event_study_df
     assert set(dfs) == {-2, -1, 1, 2}
-    assert round(min(dfs.values())) == 29 and round(max(dfs.values())) == 39
+    assert round(min(dfs.values())) == 22 and round(max(dfs.values())) == 30
 
 
 def test_placebo_horizons(event_study_results):
     """The narrative quotes placebos of about 0.3 to 0.4 whose intervals
-    include zero and reach to about 1.6."""
+    include zero and reach to about 1.7."""
     pl = event_study_results.placebo_event_study
     assert pl is not None
     assert pl[-1]["effect"] == pytest.approx(0.356, abs=6e-4)
@@ -185,7 +185,7 @@ def test_placebo_horizons(event_study_results):
     for l in (-1, -2):
         low, high = pl[l]["conf_int"]
         assert low <= 0.0 <= high, (l, low, high)
-        assert high == pytest.approx(1.6, abs=0.15)
+        assert high == pytest.approx(1.75, abs=0.15)
 
 
 def test_simultaneous_band_is_wider(event_study_results):
@@ -212,7 +212,7 @@ def test_thin_comparison_support(panel):
 
 @pytest.mark.slow
 def test_interval_coverage_on_this_schedule(panel):
-    """The narrative says nominal 95% intervals cover about 93% to 96% of the time on
+    """The narrative says nominal 95% intervals cover about 95% to 98% of the time on
     400 panels with this switch schedule."""
     data = panel.copy()
     market = data["market_id"].astype("category").cat.codes.to_numpy()
@@ -239,7 +239,7 @@ def test_interval_coverage_on_this_schedule(panel):
             intervals += [(es.placebo_event_study[k]["conf_int"], 0.0) for k in (-1, -2)]
             covered.append([low <= truth <= high for (low, high), truth in intervals])
     coverage = np.mean(covered, axis=0)
-    assert (coverage > 0.92).all() and (coverage < 0.975).all(), coverage
+    assert (coverage > 0.93).all() and (coverage < 0.99).all(), coverage
 
 
 def test_assumption7_warning_fires_as_expected(panel):
@@ -387,15 +387,15 @@ def test_quotes_in_notebook():
             "(95% CI: 11.2 to 12.9)",
             "`DID_+` ≈ 12.1 (38 markets)",
             "`DID_-` ≈ 11.9 (22 markets)",
-            "**+12.4 sessions** (51 markets), 95% bootstrap interval [11.3, 13.5]",
-            "**+12.6 sessions** (46 markets), interval [11.4, 13.8]",
-            "reaching to about 1.6",
-            "here 29 to 39",
+            "**+12.4 sessions** (51 markets), 95% interval [11.1, 13.7]",
+            "**+12.6 sessions** (46 markets), interval [11.2, 14.0]",
+            "reaching to about 1.7",
+            "here 22 to 30",
             "51 and 46 of the 60 switches",
-            "about 93% to 96% of the time",
+            "about 95% to 98% of the time",
             "compared with only two that still had it on",
             "**No spillovers between markets.**",
-            "12.05 with a 95% interval of [11.19, 12.91]",
+            "12.05 with a 95% interval of [11.20, 12.91]",
         ],
         surface="markdown",
     )
@@ -404,7 +404,7 @@ def test_quotes_in_notebook():
         [
             "joiner (off -> on)    38",
             "leaver (on -> off)    22",
-            "True effect: 12.0   DID_M: 12.05   95% CI: [11.19, 12.91]",
+            "True effect: 12.0   DID_M: 12.05   95% CI: [11.20, 12.91]",
             "Assumption 7 (D_{g,t} >= D_{g,1}) is violated: leavers present",
         ],
         surface="output",

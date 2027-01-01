@@ -80,28 +80,33 @@ The estimator:
 
 .. note::
 
-   **When a standard error is NaN.** The standard error is built from the
+   **A cohort with a single group.** The standard error is usually built from the
    differences between the groups of a cohort: groups with the same first-period
    treatment and the same date and direction of the first change (groups that
-   never change form cohorts too). A group that is the only one of its cohort,
-   such as a single never-treated group, does not show how much it varies. When
-   such groups carry more than 20% of the variance of an effect, the fit keeps
-   the estimate, sets its standard error, t-statistic, p-value, interval and
-   band to NaN, and warns with the names of the effects. ``summary()``,
-   ``to_dataframe()`` (column ``inference_note``; ``attrs["inference_notes"]``
-   for ``level="event_study"``), ``results.inference_notes`` and the reports
-   give the reason. In survey fits the same holds for cohorts that lie in one
-   PSU. More groups per cohort, coarser adoption dates or more comparison groups
-   help.
+   never change form cohorts too). A group that is the only one of its cohort to
+   contribute to an effect does not show how much it varies. The standard error of
+   such an effect is instead built from leaving out one group at a time (in survey
+   fits one PSU) and estimating again, covariate slopes included. This is computed
+   in closed form (only a covariate regression is sometimes fitted again), so it
+   costs little. It is this library's extension of the paper,
+   and cautious: in simulations 95% intervals covered 97-99%. Such an effect
+   has a larger standard error than one in which each cohort has two groups, by
+   50-70% with 10 groups and 10-25% with 40. The other limits, such as rare 0/1
+   outcomes, are in the :doc:`Methodology Registry </methodology/REGISTRY>`.
 
-   A normalized effect has no standard error when its horizon has none, and a
-   cumulated ``trends_linear`` effect when any of its components has none. The
-   cost-benefit ``delta`` and the effects by path are judged on their own
-   variance. ``delta`` can therefore have a standard error although one of its
-   horizons, usually a late one with a small weight, has none; ``summary()``
-   then says so. If the groups that are alone in their cohort are much noisier
-   than the others, its interval is too short: in simulations with three times
-   their noise it covered 80% instead of 94%.
+   **When a standard error is NaN.** When nothing is left to estimate without one
+   of the groups, such as a single never-treated group that all switchers are
+   compared with, the fit keeps the estimate, sets its standard error,
+   t-statistic, p-value, interval and band to NaN, and warns with the names of the
+   effects. ``summary()``, ``to_dataframe()`` (column ``inference_note``;
+   ``attrs["inference_notes"]`` for ``level="event_study"``),
+   ``results.inference_notes`` and the reports give the reason. A cumulated
+   ``trends_linear`` effect also has no standard error when any of its components
+   has none; the cost-benefit ``delta`` can have one although one of its horizons
+   has none. More switchers or more comparison groups help. In survey designs in
+   which PSUs change within groups, leaving out one PSU is not possible: there an
+   effect has no standard error when cohorts that lie in one PSU carry more than
+   20% of its variance.
 
    **When an interval is very wide.** When most of the variance comes from
    two or three groups, an effect has about one or two degrees of freedom. An

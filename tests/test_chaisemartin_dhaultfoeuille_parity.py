@@ -349,17 +349,17 @@ class TestDCDHDynRParityMultiHorizon:
         )
 
     def test_parity_joiners_only_long_multi_horizon_se(self, golden_values):
-        # Long panel (L_max=5): at far horizons few comparison groups are
-        # left, and their centering matters more. Observed: 6% at horizon 5,
-        # 3% at most before.
+        # Long panel (L_max=5). One group is alone in its cohort at some
+        # horizons, and few comparison groups are left at the last ones.
+        # Observed: 8% below R at horizon 5, 8% above at placebo lag 1.
         self._check_multi_horizon_se(
-            golden_values, "joiners_only_long_multi_horizon", L_max=5, se_rtol=0.07
+            golden_values, "joiners_only_long_multi_horizon", L_max=5, se_rtol=0.09
         )
 
     # Cost-benefit delta vs R's ``Av_tot_eff``. The estimate is exact
     # (Equation 17 / Lemma 4 weights with direction-signed increments).
     # The SE shares the per-horizon gap of the binary scenarios: within
-    # 1%, and 2.4% below R on the long one. The
+    # 1%, and 2% below R on the long one. The
     # non-binary scenario's per-horizon SE gap vs R is a tracked open
     # item, so only its estimate is pinned.
     DELTA_POINT_RTOL = 1e-8
