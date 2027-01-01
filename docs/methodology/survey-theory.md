@@ -627,7 +627,7 @@ the perturbation factors directly. Before forming these ratios,
 `compute_replicate_if_variance()` divides the replicate weights by their
 average total weight relative to the full-sample weights over the replicates
 that enter the variance (1 for JK1, JKn, and balanced BRR on the full-weight
-scale). This makes the IF-based replicate variance invariant to a common
+scale). For given influence-function values this makes the replicate variance invariant to a common
 rescaling of either the full weights or the replicate weights, matching
 refit-based estimators and R's `survey`. This rescaling is numerically exact for
 smooth functionals (to first order) and avoids the cost of R re-fits. The

@@ -2707,7 +2707,8 @@ class TestReplicateIFWeightScaleInvariance:
 
         def make_resolved(rep_scale, full_scale):
             fw = w * full_scale
-            rw = (factors * fw[:, None] if combined else factors) * rep_scale
+            # Not built from fw: only one of the two sets changes its scale.
+            rw = (factors * w[:, None] if combined else factors) * rep_scale
             return ResolvedSurveyDesign(
                 weights=fw,
                 weight_type="pweight",
