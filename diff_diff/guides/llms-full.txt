@@ -3752,7 +3752,8 @@ Status enum values: `ran | skipped | error | not_applicable | not_run | computed
 `headline.status` also supports `"no_scalar_by_design"` on the dCDH
 no-scalar branch. When a dCDH fit withholds the headline's standard error,
 `headline.inference_withheld_reason` says why and the caveat topic is
-`inference_withheld`; `pre_trends.withheld_reason` does the same for placebos.
+`inference_withheld`; `pre_trends.withheld_reason` does the same for placebos,
+and for event times where a survey variance uses no PSU of one side.
 
 ## DiagnosticReport
 
@@ -3821,6 +3822,16 @@ Pre-trends verdict (three bins, documented in `docs/methodology/REPORTING.md`):
 - `joint_p >= 0.30` -> `no_detected_violation`
 - `0.05 <= joint_p < 0.30` -> `some_evidence_against`
 - `joint_p < 0.05` -> `clear_violation`
+
+Few units behind a pre-period (smaller of treated and comparison units, or
+clusters): event times that rest on one unit are left out and listed in
+`periods_left_out`; those with 2 to 11 units, listed in `few_unit_periods`, use
+the larger of the reported p-value and the one of `t(count - 1)`. The check can
+hardly detect a violation at either, so do not read `no_detected_violation` as
+evidence of parallel trends there. If no event time is left the verdict is
+`inconclusive`. `hc2_bm` fits keep their p-values, and `TripleDifference` is not
+adjusted at all. `unit_counts_recorded: false` means that the fit has no counts
+and the check is not adjusted.
 
 Power tier (drives BR phrasing for the `no_detected_violation` verdict).
 The ratio is the max pre-period deviation at the 80%-power MDV over `|att|`

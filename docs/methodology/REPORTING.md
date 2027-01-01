@@ -785,7 +785,8 @@ what is reconciled.
   instead (`method="bonferroni"`). The count is the smallest, over the
   tested event times, of the treated units behind the coefficient, or of
   the comparison units when they are fewer (clusters on a clustered fit,
-  PSUs on a survey fit with a `psu`). Each estimator counts where it
+  PSUs on a survey fit with a `psu`; of the PSUs, those that the variance
+  uses, see "On a survey fit" in the next Note). Each estimator counts where it
   builds its event study, so the count has the sample of the estimate.
   A cohort's cell brings its treated units and the units it is compared
   with: for `CallawaySantAnna` and `DMLDiD` the members of the group-time
@@ -831,28 +832,138 @@ what is reconciled.
   carries `n_smallest_group` and `smallest_group_kind` (`"units"` or
   `"clusters"`), and the verdict names the reason ("joint p = 0.29,
   Bonferroni over the pre-periods because the smallest group has 30
-  units"). Below 12 units Bonferroni over-rejects as well, most of all
-  with 1 or 2: a standard error cannot reflect how much units vary when
-  one or two stand behind the coefficient. Measured without a violation
-  at a nominal 5% (300 panels per cell; `CallawaySantAnna` and
-  `SunAbraham`; unit effects and independent noise; either all treated
-  units are few, with 40 never-treated and 3 tested pre-periods, or a few
-  late adopters alone reach the earliest 4 of 9, beside 20 earlier
-  adopters and 27 never-treated units):
-
-  | Units in the smallest group | 1 | 2 | 3 | 4 | 5 |
-  |---|---|---|---|---|---|
-  | Bonferroni | 96% to 99% | 44% to 57% | 24% to 33% | 18% to 25% | 12% to 18% |
-
-  One such pre-period is enough to decide the verdict, also when the
-  others are well supported. The section's `warnings` say so, graded by
-  the count, also when the section is replayed through
-  `precomputed=`; `BusinessReport` shows the caution in its summary and
-  full report (caveat topic `pretrends_small_sample`, severity
-  `warning`). The `pretrends_power` section is
+  units"). The `pretrends_power` section is
   unchanged: it names the test its benchmark uses, which is not the
-  Bonferroni check. Fits that carry no count (event studies saved by an older release)
-  keep the joint Wald.
+  Bonferroni check, and covers the pre-periods that benchmark covers.
+
+- **Note:** Few units behind a pre-period (a library choice). Within the
+  event-study PT check, an event time is treated by its count of
+  independent units or clusters, which the policy above defines
+  (`ImputationDiD` counts like `TwoStageDiD`, `WooldridgeDiD` like
+  `SunAbraham`):
+
+  | Units or clusters | Treatment |
+  |---|---|
+  | 1 | left out of the check and named (`periods_left_out`) |
+  | 2 to 11 | the larger of the reported p-value and the two-sided one of `t(count - 1)` for estimate / standard error, in a Bonferroni check, also when one event time is tested (`few_unit_periods`; per row `p_value_few_units`, `df_few_units`) |
+  | 12 or more | unchanged |
+
+  The data do not show how one unit varies, so neither does a standard
+  error. An event time without a standard error is left out when the fit
+  withheld it because one side rests on a single unit or cluster
+  (`REGISTRY.md`, Note on estimates that rest on one cluster); that
+  includes averages of cohorts of one unit each. This is reason enough:
+  such an event time is left out also when it has a second defect, such as
+  a negative Conley variance, because without that defect it would be left
+  out as well. (One case is missed: on repeated cross-sections, a
+  `CallawaySantAnna` cell with one treated PSU in a wave and a covariate
+  with leverage 1 keeps the check `inconclusive`.)
+
+  On a survey fit only the PSUs that the variance uses count. Those that the
+  design fixes (a fully enumerated stratum, or a certainty PSU) have no
+  sampling variance. Beside sampled PSUs they do not count, and a side of
+  fixed PSUs only sets no count: the other side decides. One treated PSU that
+  is all of its stratum, against 60 sampled comparison PSUs, has the count 60.
+  If both sides are fixed, all PSUs count, but there is no standard error.
+
+  PSUs that `lonely_psu="remove"` leaves out of the variance, because they are
+  alone in their strata, do not count either, and a side can have only such
+  PSUs. "One" means exactly one PSU that the variance uses. With none, or if
+  the estimate also needs PSUs that are left out, or if the PSUs could not be
+  counted, a missing standard error keeps the check `inconclusive`. For a side
+  with none the report says so (`withheld_reason`), also when only one of
+  several cohorts has such a side and the event time has fewer than two PSUs
+  in all.
+
+  Limit: if the other cohorts bring two or more PSUs, the event time has a
+  standard error and is tested. That standard error leaves out the cohort
+  without PSUs, as `lonely_psu="remove"` does everywhere, so it is too small
+  if that cohort has much of the weight; the fit warns about the cells. With
+  one such treated PSU beside 40 sampled ones the verdicts are those of a
+  design without lonely PSUs. With 20 beside 20, 16% of 300 panels without a
+  violation gave `clear_violation` instead of 7%, as without this rule.
+
+  A standard error that is missing for another reason (the
+  estimate is not identified, a census of both sides leaves no sampling
+  variance, a covariate takes up the variation) keeps the whole check
+  `inconclusive`. If no event time is left the check is `inconclusive`, never
+  a pass. The t reference covers the small
+  count, not every defect of the standard error: with 2 or 3 units that
+  is itself too small on average, which the wide t(1) and t(2) tails
+  make up for in the simulations below.
+
+  Other variances. `hc2_bm` fits without a bootstrap keep their p-values, whose degrees of
+  freedom already reflect the few units (rates without a violation:
+  1.8% to 4.8%); they lose only the event times of one unit. `jackknife`
+  fits follow the rule: their own reference, `t(H - 1)`, counts all
+  clusters and not those of the smaller side (4% to 23% without the rule,
+  1% to 6% with it).
+
+  **Limit:** `TripleDifference` is not adjusted, neither by the t
+  reference nor by leaving out event times. With several adoption cohorts
+  it combines comparison cohorts by weights from estimated variances. A
+  comparison cohort with one to three units in a group gets a variance
+  that is too small and so a large weight, and the standard errors of all
+  event times are then too small, also of those with 20 units and of the
+  effects after treatment. The rule would not repair that
+  (with such cohorts 80% to 86% false violations as it is, still 18% to
+  38% with it). The report says that few units stand behind the pre-periods
+  and that the check can find a violation when there is none.
+
+  Fits without counts are checked as before and say so
+  (`unit_counts_recorded: false`, and a section warning):
+  `ChaisemartinDHaultfoeuille`, `SpilloverDiD`, `MultiPeriodDiD`, event
+  studies saved by an older release, and `ImputationDiD` with
+  `aggregate("event_study", balance_e=...)`.
+
+  Why: the Bonferroni check alone finds a violation far too often when a
+  few units stand behind a pre-period, and one such pre-period decides
+  the verdict. Share of `clear_violation` verdicts without a violation,
+  nominal 5% (`benchmarks/data/pretrend_few_units.json`: 180 cells of 500
+  panels, 200 with a bootstrap; seven estimators without
+  `TripleDifference`; independent, autocorrelated and unequal noise; unit,
+  clustered, survey, bootstrap and jackknife fits and panels with missing
+  rows; the first column already leaves out event times of one unit):
+
+  | Treated units per cohort | Bonferroni, reported p-values | This rule |
+  |---|---|---|
+  | 1, 13, 4, 2, 1 (as in Castle Doctrine) | 3% to 36% | 2% to 13% |
+  | 13, 4, 2, 2 | 5% to 44% | 2% to 10% |
+  | 40, 40, 3 | 4% to 42% | 2% to 6% |
+  | 3, 3, 3 | 9% to 24% | 1% to 5% |
+  | 5 (one cohort) | 8% to 26% | 0% to 4% |
+  | 8 (one cohort) | 6% to 24% | 1% to 5% |
+  | 20, 26, with 4 never-treated units | 8% to 20% | 0% to 1% |
+  | 20, 15 | 4% to 8% | 4% to 8% |
+  | mean of all cells | 16.6% | 3.5% |
+
+  The 13% is a cell of 200 panels (bootstrapped `TwoStageDiD`); 1,000
+  other panels of that design gave 8.8%. The rule costs power where the
+  violation shows at thin event times: a linear pre-trend of 0.2 per
+  period (the unit noise has a standard deviation of 1) in all cohorts was
+  found in 57% to 90% of panels with the first three designs, but in only
+  5% to 6% with one cohort of 5 units and 11% to 13% with one of 8. A
+  trend of 0.5 in the cohorts of 3 or fewer units alone was found in 30%
+  to 49%.
+
+  The limit of 12 was not part of the first design of the rule. It was
+  added after the first simulation results, which had compared leaving
+  out every event time with fewer than 5, 8 or 10 units and a t reference
+  at every count, and was then checked on new layouts and seeds (117
+  cells without a violation): mean 4.8% and largest 13.5%, against 17.3% and 65% for the Bonferroni check
+  alone. The one cell above 10%, 13.5%, was a `CallawaySantAnna` fit with
+  a varying base and 12 to 14 treated units whose noise had twice the
+  variance of the others: at 12 units or more the rule changes nothing.
+
+  With 2 to 11 units the check can hardly detect a violation at those
+  event times, and a left-out event time is not checked at all. The
+  section's `warnings` say both, so that `no_detected_violation` is not
+  read as evidence of parallel trends there. For the same reason the
+  summaries then say "do not reject parallel trends", also where the power
+  benchmark is `well_powered`. `BusinessReport` shows them
+  in its summary and full report (caveat topics
+  `pretrends_periods_left_out` and `pretrends_small_sample`, severity
+  `warning`), also for a section replayed through `precomputed=`.
 
 - **Note:** Planned pre-trends power is refused. A
   `PreTrendsPowerResults` computed from a placebo event study of
@@ -870,7 +981,8 @@ what is reconciled.
   the per-row jackknife inference uses, and that covariance is singular
   or near-singular when the number of pre-periods approaches the number
   of clusters. The check runs Bonferroni over the per-row `t(H - 1)`
-  p-values (`method="bonferroni"`). Measured size of that check with no
+  p-values (`method="bonferroni"`), and the Note "Few units behind a
+  pre-period" applies to it. Measured size without that Note and with no
   violation, nominal 5% (`benchmarks/data/cs_jackknife_size.json`; `J` =
   treated clusters per cohort): 8-29% at `J = 2`, 6-14% at `J = 3`,
   5-12% at `J = 4`, 4-7% from `J = 6`. It flags a violation too often

@@ -3243,7 +3243,8 @@ def test_reports_pickles_and_older_kits(fit):
         text = BusinessReport(result).summary().lower()
         parallel = DiagnosticReport(result).to_dict()["parallel_trends"]
     assert "statistically significant" not in text
-    assert parallel["verdict"] == "inconclusive" and "single cluster or unit" in parallel["reason"]
+    assert parallel["verdict"] == "inconclusive" and len(parallel["periods_left_out"]) == 3
+    assert "a single treated or comparison unit or cluster" in parallel["reason"]
     del again._aggregation_kit.bookkeeping["lone_levels"]
     assert np.isfinite(again.aggregate("group").se).all()
 
