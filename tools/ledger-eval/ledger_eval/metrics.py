@@ -432,6 +432,8 @@ BY_HAND = {
 
 
 _HEADING = re.compile(r"^#{1,6} ")
+# What can open a block that shows a section as code, or hides it
+_WRAPPER = re.compile(r"```|~~~|<")
 
 
 def _exact(text):
@@ -452,7 +454,7 @@ def pasted_section(report, events):
     line, blank lines included (only the level of its headings can differ), and no line of any
     output is in the rest, which is the author's own text. "not at all": no line of any output
     is there. "refused" and "not called": there was no output. All else, a quoted or indented
-    section too, is ``TO_READ``, with no event and no own text: a person decides. A delimiter
+    section or one after a code fence or HTML too, is ``TO_READ``, with no event and no own text: a person decides. A delimiter
     row of a table says nothing.
     """
     called = [e for e in events if e.get("event") == "report"]
@@ -473,6 +475,8 @@ def pasted_section(report, events):
         return TO_READ, None, None
     event, start, length = best
     if known & _traces(ours[:start] + ours[start + length :]):
+        return TO_READ, None, None
+    if any(_WRAPPER.match(line.lstrip("> \t")) for line in ours[:start]):
         return TO_READ, None, None
     written = report.splitlines()
     return "whole", event, "\n".join(written[:start] + written[start + length :])

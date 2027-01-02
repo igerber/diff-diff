@@ -1229,6 +1229,9 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
         f"{OWN}\n\n" + SECTION.replace(ROW, f"\n{ROW}"),  # so does a blank line
         f"{OWN}\n\n" + "\n".join(f"> {x}" for x in SECTION.splitlines()),
         f"{OWN}\n\n" + "\n".join(f"    {x}" for x in SECTION.splitlines()),  # shown as code
+        f"{OWN}\n\n```markdown\n{SECTION}\n```",  # shown as code
+        f"{OWN}\n\n~~~\n{SECTION}\n~~~",
+        f"{OWN}\n\n<!--\n{SECTION}\n-->",  # not shown
         f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
         f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
         f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
