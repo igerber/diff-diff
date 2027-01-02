@@ -1920,8 +1920,7 @@ def test_dcdh_survey_df_on_surface_covers_placebos():
 
 def test_dcdh_survey_bootstrap_keeps_df():
     """Survey fits combine the bootstrap SE with the degrees of freedom of the
-    effect. The draws ignore strata, so these are those of the analytical fit
-    without strata, up to the degrees of freedom of the design."""
+    effect, which are those of the analytical fit: the draws follow the strata."""
     from scipy import stats
 
     from diff_diff.chaisemartin_dhaultfoeuille import ChaisemartinDHaultfoeuille
@@ -1929,18 +1928,16 @@ def test_dcdh_survey_bootstrap_keeps_df():
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        no_strata, res = (
+        analytical, res = (
             ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1).fit(
                 _dcdh_df_panel(),
-                survey_design=SurveyDesign(weights="w", strata=strata, psu="psu_id"),
+                survey_design=SurveyDesign(weights="w", strata="strat", psu="psu_id"),
                 **_dcdh_kwargs(),
             )
-            for n_boot, strata in ((0, None), (20, "strat"))
+            for n_boot in (0, 20)
         )
     assert res.survey_metadata.df_survey == 56
-    assert res.event_study_df == pytest.approx(
-        {h: min(df, 56) for h, df in no_strata.event_study_df.items()}
-    )
+    assert res.event_study_df == pytest.approx(analytical.event_study_df)
     surface = build_event_study_surface(res)
     rows = np.isfinite(surface.p_value)
     assert rows.any()

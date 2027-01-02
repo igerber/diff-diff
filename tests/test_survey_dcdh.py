@@ -409,15 +409,7 @@ class TestMultiHorizonSurvey:
 class TestBootstrapSurveyWarning:
 
     def test_bootstrap_survey_auto_inject_no_warning(self, data_with_survey):
-        """Under auto-inject psu=group, Hall-Mammen wild PSU bootstrap
-        coincides with the group-level multiplier bootstrap — so no
-        warning should fire. The old 'PSU-level deferred' warning has
-        been replaced with a conditional one that only fires when the
-        user passes a strictly coarser PSU.
-
-        See the new test file tests/test_survey_dcdh_replicate_psu.py for
-        the strictly-coarser-PSU case where the warning DOES fire.
-        """
+        """The combination of a survey design and the bootstrap does not warn."""
         sd = SurveyDesign(weights="pw")
         import warnings as _w
 
@@ -1367,28 +1359,6 @@ class TestSurveyDeltaInference:
         theta = factors.T @ expected_psi
         expected = np.sqrt((R - 1) / R * np.sum((theta - theta.mean()) ** 2))
         assert jk.se == pytest.approx(expected, rel=1e-10)
-
-    def test_fpc_with_bootstrap_warns(self, base_data):
-        """The multiplier bootstrap does not apply the finite-population
-        correction, so a design with fpc and n_bootstrap > 0 warns; the
-        analytical route (which applies it) and fpc-free designs do not."""
-        n_psu = base_data["group"].nunique()
-        df_ = base_data.assign(pw=1.0, fpc=float(2 * n_psu))
-        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
-        msg = "finite-population correction"
-
-        def msgs(design, n_boot):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1, placebo=False).fit(
-                    df_, survey_design=design, L_max=2, **kw
-                )
-            return [str(w.message) for w in caught if msg in str(w.message)]
-
-        with_fpc = SurveyDesign(weights="pw", psu="group", fpc="fpc")
-        assert len(msgs(with_fpc, 49)) == 1
-        assert msgs(with_fpc, 0) == []
-        assert msgs(SurveyDesign(weights="pw", psu="group"), 49) == []
 
     def test_census_zero_variance_is_not_reported_as_cancellation(self, base_data):
         """A census (fpc equal to the PSU count) zeroes every analytical
@@ -2899,6 +2869,9 @@ class TestBootstrapCellPeriod:
         )
         # Every cohort has four groups; the baseline predates the factor.
         expected *= np.sqrt(4 / 3)
+        # The survey draws carry n / (n - 1) for the 12 PSUs. Centering them
+        # changes nothing, because the scores sum to zero.
+        expected *= np.sqrt(12 / 11)
         df_ = self._make_baseline_fixture()
         sd = SurveyDesign(weights="pw", psu="group")
         res = ChaisemartinDHaultfoeuille(n_bootstrap=500, seed=42).fit(
@@ -2914,13 +2887,13 @@ class TestBootstrapCellPeriod:
         backend_label = "pure-python" if pure_python else "rust"
         assert observed_se == pytest.approx(
             expected,
-            rel=1e-14,
+            rel=1e-12,
         ), (
             f"Bootstrap SE drifted from pre-PR-4 baseline "
             f"(backend={backend_label}). expected={expected!r}, "
             f"observed={observed_se!r}. The dispatcher's "
-            f"PSU-within-group-constant routing is no longer "
-            f"bit-identical to the legacy group-level bootstrap."
+            f"PSU-within-group-constant routing no longer matches "
+            f"the group-level bootstrap."
         )
 
     def test_bootstrap_cell_level_raises_on_missing_overall_tensor(self):
@@ -3048,6 +3021,7 @@ class TestBootstrapCellPeriod:
                 group_id_to_psu_code=group_id_to_psu_code,
                 eligible_group_ids=eligible_group_ids,
                 u_per_period_overall=u_pp_overall,
+                draw_psus=lambda rng: rng.normal(size=(50, 2)),
                 psu_codes_per_cell=psu_codes_per_cell,
             )
 
@@ -3331,11 +3305,7 @@ class TestBootstrapCellPeriod:
         has no peer), its PSU label must NOT pollute the dense code
         factorization used by `_compute_dcdh_bootstrap`. Otherwise
         eligible groups that share a PSU receive gapped dense codes
-        (e.g., `[1, 1]`), `_generate_psu_or_group_weights` computes
-        `n_psu = max + 1 = 2 == n_groups_target = 2`, and the
-        identity fast path wrongly triggers — giving those eligible
-        groups independent multiplier draws instead of a shared
-        one. Assertion: instrument the call to capture the
+        (e.g., `[1, 1]`), which are not columns of their draws. Assertion: instrument the call to capture the
         `group_id_to_psu_code` dict actually passed and confirm its
         values form a contiguous range `[0, n_unique - 1]`.
         """

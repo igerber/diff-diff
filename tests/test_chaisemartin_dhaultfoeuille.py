@@ -6850,10 +6850,8 @@ class TestByPathSupTBands:
 
         original_generator = bs_mod._generate_psu_or_group_weights
 
-        def fake_generator(n_bootstrap, n_groups_target, weight_type, rng, group_to_psu_map):
-            base = original_generator(
-                n_bootstrap, n_groups_target, weight_type, rng, group_to_psu_map
-            )
+        def fake_generator(**kwargs):
+            base = original_generator(**kwargs)
             base[:3, :] = np.nan
             return base
 
@@ -13635,15 +13633,15 @@ class TestCumulatedTrendEffectSE:
     @pytest.mark.parametrize("est", [{}, {"by_path": 1}, {"n_bootstrap": 199, "seed": 1}])
     def test_cancellation_in_the_sampled_strata(self, est, noise):
         """Noise in fully enumerated strata has no Taylor variance, and does
-        not hide that the scores of the sampled strata cancel. The bootstrap
-        ignores the FPC, so there it is variance."""
+        not hide that the scores of the sampled strata cancel, also with the
+        bootstrap, whose draws have the same variance."""
         first, second, census = np.random.default_rng(0).normal(size=(3, 48))
         stratum = np.arange(48) // 12
         sampled = stratum % 2 == 0
         last = 1.0 * (stratum < 2) + 0.25 * stratum + np.where(sampled, noise * second, census)
         fpc = [120, 12, 120, 12]
         surfaces, messages = self._stratified_fit(first, last, [12] * 4, fpc, **est)
-        withheld = noise == 0 and "n_bootstrap" not in est
+        withheld = noise == 0
         assert len(messages) == withheld
         for rows in surfaces:
             assert rows[1]["se"] > 0
@@ -13651,13 +13649,11 @@ class TestCumulatedTrendEffectSE:
                 assert_nan_inference(rows[2])
                 continue
             assert np.isfinite(rows[2]["conf_int"]).all()
-            if "n_bootstrap" in est:
-                assert rows[2]["se"] > 0.1
-                continue
             squares = sum(12 * (noise * second[stratum == h]).var() for h in (0, 2))
             # FPC, 12 PSUs per stratum and 24 per cohort.
             expected = np.sqrt(0.9 * 12 / 11 * 24 / 23 * squares) / 24
-            assert rows[2]["se"] == pytest.approx(expected, rel=1e-9)
+            tolerance = 0.25 if "n_bootstrap" in est else 1e-9  # 5% simulation error
+            assert rows[2]["se"] == pytest.approx(expected, rel=tolerance)
 
     @pytest.mark.parametrize("by_path", [None, 1])
     @pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])

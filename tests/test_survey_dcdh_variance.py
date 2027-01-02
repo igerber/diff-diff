@@ -238,7 +238,7 @@ def _dense_reference(data, horizon, sets, form=None):
     return np.sqrt(total @ form @ total), min(df, n_psu - 1), lost / (lost + kept)
 
 
-def _leave_one_out_reference(data, horizon, sets, form):
+def _leave_one_out_reference(data, horizon, sets, form=None):
     """``DID_horizon``'s SE and degrees of freedom when a PSU is alone in its
     cohort: the variance of the estimate minus the estimate without each PSU,
     both linear in the outcomes. NaN when nothing is left without one."""
@@ -360,10 +360,9 @@ def test_random_layouts_against_dense_centering(block, n_bootstrap):
             if not _coefficients(data, horizon, True)[1]:
                 assert np.isnan(row["effect"])
                 continue
-            form = np.eye(data["psu"].max() + 1) if n_bootstrap else None
-            se, df, share = _dense_reference(data, horizon, True, form)
+            se, df, share = _dense_reference(data, horizon, True)
             if share > 0 and (data.groupby("group")["psu"].nunique() == 1).all():
-                se, df = _leave_one_out_reference(data, horizon, True, form)
+                se, df = _leave_one_out_reference(data, horizon, True)
                 left_out += np.isfinite(se)
             elif share > 0.2:
                 se = np.nan
@@ -419,9 +418,8 @@ def test_mean_over_all_sets_in_periods_without_a_score():
     data.loc[(data["group"] == 0) & (data["period"] == 0), "psu"] = 1
     for n_bootstrap in (0, 999):
         r, _ = _fit(data, sets=True, est={"n_bootstrap": n_bootstrap, "seed": 1})
-        form = np.eye(7) if n_bootstrap else None
         for horizon in (1, 2):
-            se, df, share = _dense_reference(data, horizon, True, form)
+            se, df, share = _dense_reference(data, horizon, True)
             row = r.event_study_effects[horizon]
             assert share == 0
             assert row["se"] == pytest.approx(se, rel=0.08 if n_bootstrap else 1e-8)
@@ -455,20 +453,6 @@ def test_observed_stratum_with_large_scores(route):
     assert row["p_value"] == pytest.approx(2 * stats.t.sf(row["effect"] / row["se"], 3))
     # Taking a multiple of the standard error as effect: 2.6 is not significant.
     assert stats.t.isf(0.025, r.event_study_df[1]) > 2.6
-
-
-def test_bootstrap_delta_without_analytical_variance():
-    """All PSUs observed: the analytical variance is zero, but the draws ignore
-    the correction. The delta keeps its own degrees of freedom."""
-    data = _panel(TWO_DATES)
-    data["fpc"] = float(data["psu"].nunique())
-    half = []
-    for fpc in (None, "fpc"):
-        design = SurveyDesign(weights="pw", psu="psu", fpc=fpc)
-        r, _ = _fit(data, design=design, est={"n_bootstrap": 99, "seed": 1})
-        half.append((r.conf_int[1] - r.att) / r.se)
-    assert half[1] == pytest.approx(half[0])
-    assert half[1] > stats.t.isf(0.025, r.survey_metadata.df_survey) + 0.1
 
 
 def test_effects_outside_the_variance_have_no_inference():
@@ -505,9 +489,8 @@ def _replicates(data, factors, **design):
 @pytest.mark.parametrize("population", [12.0, 20.0])
 @pytest.mark.parametrize("route", ["taylor", "jkn", "bootstrap"])
 def test_finite_population_correction(route, population):
-    """The degrees of freedom belong to the variance that is reported: with
-    the correction for linearization and replicates, without it (and without
-    strata) for the bootstrap, whose draws ignore both."""
+    """The degrees of freedom belong to the variance that is reported, which
+    has the correction on every route."""
     rows = [group for j in range(16) for group in _groups(3 if j % 2 else NEVER, [2 + j % 3], j)]
     data = _panel(rows)
     strata = np.r_[np.zeros(4, dtype=int), np.ones(12, dtype=int)]
@@ -527,13 +510,13 @@ def test_finite_population_correction(route, population):
             replicate_rscales=list((size - 1) / size * (1 - size / fpc)),
         )
     elif route == "bootstrap":
-        form, est = np.eye(16), {"n_bootstrap": 199, "seed": 1}
+        est = {"n_bootstrap": 1999, "seed": 1}
     r, _ = _fit(data, design=design, est=est)
     for horizon in (1, 2, -1):
         row = {**r.event_study_effects, **r.placebo_event_study}[horizon]
         se, df = _reference(data, [horizon], strata=strata, form=form)
-        if route != "bootstrap":
-            assert row["se"] == pytest.approx(se, rel=1e-8)
+        # 1.6% simulation error with 1999 draws
+        assert row["se"] == pytest.approx(se, rel=0.08 if route == "bootstrap" else 1e-8)
         assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
         half = stats.t.ppf(0.975, df) * row["se"]
         assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
@@ -1592,7 +1575,7 @@ def test_degrees_of_freedom_with_one_large_psu(n):
 
 @pytest.mark.parametrize("method", ["taylor", "JK1", "BRR", "JK1 of extreme scale"])
 def test_spread_of_errors_is_in_the_units_of_the_variance(method):
-    """For a score in one PSU, ``_SurveyEffects.spread`` gives the SE."""
+    """For a score in one PSU, ``_SurveyEffects.rounding_spread`` gives the SE."""
     from diff_diff import chaisemartin_dhaultfoeuille as module
 
     data = pd.DataFrame({"g": np.repeat(np.arange(8), 3), "t": np.tile(np.arange(3), 8), "w": 2.0})
@@ -1623,10 +1606,10 @@ def test_spread_of_errors_is_in_the_units_of_the_variance(method):
         "periods": np.arange(3),
     }
     groups, eligible = list(range(8)), np.ones(8, dtype=bool)
-    effects = module._SurveyEffects.from_design(info, groups, [0, 1, 2], eligible, False)
+    effects = module._SurveyEffects.from_design(info, groups, [0, 1, 2], eligible)
     cells = np.zeros((8, 3))
     cells[5, 1] = -0.7e-20 if "extreme" in method else -0.7
     score = cells.sum(axis=1)
     se, _ = module._compute_se(score, 1, info, groups, cells)
     assert se > 0
-    assert effects.spread(score, cells, eligible, error=True) == pytest.approx(se, rel=1e-9)
+    assert effects.rounding_spread(score, cells, eligible) == pytest.approx(se, rel=1e-9)

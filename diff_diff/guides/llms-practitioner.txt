@@ -417,10 +417,9 @@ SDR). Only `weight_type='pweight'` is supported. With `n_bootstrap > 0` on a
 TSL design, the multiplier bootstrap draws Hall-Mammen wild weights per
 resolved PSU. Without an explicit `psu=`, the group is the PSU, so draws are
 group-level when each group maps to one PSU; when strata vary across a group's
-cells (`nest=True`), each group-stratum pair is its own PSU. With PSUs
-strictly coarser than groups, `fit()` warns that the wild bootstrap may
-under-cover relative to TSL (prefer `n_bootstrap=0` there). The bootstrap
-draws do not apply `fpc` (the fit warns; the analytical route does). Replicate-weight
+cells (`nest=True`), each group-stratum pair is its own PSU. The draws follow
+strata, `fpc` and `lonely_psu`, so the bootstrap SE equals the TSL one up to
+simulation error and `n_bootstrap=0` loses nothing. Replicate-weight
 designs with `n_bootstrap > 0` raise `NotImplementedError`, because the
 replicate variance is already closed-form.
 

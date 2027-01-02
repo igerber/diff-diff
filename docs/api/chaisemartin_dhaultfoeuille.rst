@@ -62,6 +62,9 @@ The estimator:
 9. Inference uses the cohort-recentered analytical plug-in variance from
    Web Appendix Section 3.7.3 of the dynamic paper, optionally
    complemented by a multiplier bootstrap clustered at the group level
+   (under ``survey_design`` with one multiplier per PSU, drawn within strata
+   and scaled by ``fpc``, so that its SE is the analytical survey SE up to
+   simulation error)
    (with simultaneous confidence bands when ``L_max >= 2``). With
    ``trends_nonparam`` the variance cohorts include the state set, and a group
    alone in its set cohort (or a set cohort that lies in one survey PSU) is
