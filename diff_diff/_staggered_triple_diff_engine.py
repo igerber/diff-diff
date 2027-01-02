@@ -26,7 +26,7 @@ resolves this engine's methodology docs.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 import numpy as np
 import pandas as pd
@@ -80,6 +80,90 @@ _NEVER_TREATED = frozenset({"nevertreated", "never_treated"})
 def _is_never_treated(control_group: str) -> bool:
     """True for either spelling of the never-treated comparison group."""
     return control_group in _NEVER_TREATED
+
+
+#: Units (PSUs, if the design names them) that a comparison cohort needs in each
+#: eligibility group to enter the GMM weights, plus one per covariate. A library rule:
+#: REGISTRY.md, StaggeredTripleDifference, "small comparison cohorts".
+_MIN_COMPARISON_UNITS = 5
+
+
+class _ComparisonSize(NamedTuple):
+    """A comparison cohort, in units of positive weight."""
+
+    smaller_group: int  #: units or PSUs in the smaller of its two eligibility groups
+    share: float  #: ``n1 * n0 / (n1 + n0)``: inverse variance at equal noise
+    units: int  #: units in the smaller group, also when the design names PSUs
+
+
+def _comparison_size(precomputed: "PrecomputedData", cohort: Any) -> _ComparisonSize:
+    """Size of ``cohort``; zero if an eligibility group has no unit of positive weight."""
+    in_cohort = precomputed["unit_cohorts"] == cohort
+    weights = precomputed["survey_weights"]
+    if weights is not None:
+        in_cohort = in_cohort & (weights > 0)
+    rows = [np.flatnonzero(in_cohort & (precomputed["eligibility_per_unit"] == q)) for q in (1, 0)]
+    psu = getattr(precomputed["resolved_survey_unit"], "psu", None)
+    groups = [len(r) if psu is None else len(np.unique(psu[r])) for r in rows]
+    n1, n0 = (len(r) for r in rows)
+    return _ComparisonSize(min(groups), n1 * n0 / max(n1 + n0, 1), min(n1, n0))
+
+
+def _small_cell_message(g: Any, g_c: Any, t: Any) -> str:
+    return f"Small cell size for (g={g}, g_c={g_c}, t={t}). Estimates may be unreliable."
+
+
+def _small_comparison_message(
+    estimator: str,
+    left_out: Dict[Any, int],
+    n_left_out: int,
+    by_size: Dict[Any, int],
+    n_by_size: int,
+    kind: str,
+    n_covariates: int,
+) -> str:
+    """One warning for a fit with small comparison cohorts.
+
+    ``left_out`` and ``by_size`` map the cohorts to the size of their smaller
+    eligibility group, for the ``n_left_out`` cells that leave cohorts out and the
+    ``n_by_size`` cells that use size weights.
+    """
+
+    def names(cohorts: Dict[Any, int]) -> str:
+        return ", ".join(
+            f"{'never-treated' if g == 0 else int(g) if g == int(g) else g} ({n})"
+            for g, n in sorted(cohorts.items())
+        )
+
+    minimum = f"{_MIN_COMPARISON_UNITS + n_covariates} {kind}"
+    if n_covariates:
+        minimum += f" ({_MIN_COMPARISON_UNITS} plus one per covariate)"
+    text = (
+        f"{estimator}: some comparison cohorts have fewer than {minimum} in an eligibility "
+        f"group. The noise of so few {kind} cannot be estimated reliably, and the "
+        f"variance-minimizing weights could rest on them."
+    )
+    if left_out:
+        text += (
+            f" Left out of the average over comparison cohorts in {n_left_out} ATT(g,t) cell(s), "
+            f"which use the larger cohorts: {names(left_out)}."
+        )
+        if n_covariates:
+            text += (
+                " Check that the larger cohorts have covariate values like those of the "
+                "treated cohort; otherwise these cells extrapolate."
+            )
+    if by_size:
+        text += (
+            f" In {n_by_size} ATT(g,t) cell(s) every comparison cohort is that small: "
+            f"{names(by_size)}. These cells weight the cohorts by size, and their standard "
+            f"errors can be too small."
+        )
+    return text + (
+        f" In parentheses: {kind} in the smaller eligibility group. results.gmm_weights has the "
+        f"weights (0 for a cohort left out). To compare with one cohort throughout, use "
+        f"control_group='never_treated' if that cohort is large enough."
+    )
 
 
 class _StaggeredTripleDiffEngineMixin:
@@ -346,6 +430,19 @@ class _StaggeredTripleDiffEngineMixin:
             influence_func_info: Dict[Tuple, Dict[str, Any]] = {}
             comparison_group_counts: Dict[Tuple, int] = {}
             gmm_weights_store: Dict[Tuple, Dict] = {}
+            # Comparison cohorts too small for the GMM weights: size by cohort, and the
+            # cells that leave them out or weight by size. One warning per fit.
+            n_covariates = len(covariates) if covariates else 0
+            min_comparison_size = _MIN_COMPARISON_UNITS + n_covariates
+            comparison_sizes = {
+                gc: _comparison_size(precomputed, gc) for gc in (0, *treatment_groups)
+            }
+            # By cell, the cohorts in the average. Not the same as a nonzero weight: the
+            # GMM solve can give a weight of 0, or one that is 0 up to rounding.
+            comparisons_used: Dict[Tuple, List[Any]] = {}
+            small_left_out: Dict[Any, int] = {}
+            small_by_size: Dict[Any, int] = {}
+            n_cells_left_out = n_cells_by_size = 0
             epv_diagnostics: Optional[Dict[Tuple, Dict[str, Any]]] = (
                 {} if (covariates and self.estimation_method in ("ipw", "dr")) else None
             )
@@ -434,26 +531,59 @@ class _StaggeredTripleDiffEngineMixin:
                     inf_matrix = []
                     gc_labels = []
 
-                    for gc in valid_gc:
-                        result = self._compute_ddd_gt_gc(
-                            precomputed,
-                            g,
-                            gc,
-                            t,
-                            base_period_val,
-                            covariates,
-                            pscore_cache,
-                            epv_diagnostics=epv_diagnostics,
-                        )
-                        if result is None:
-                            continue
-                        att_gc, inf_gc = result
-                        if not np.isfinite(att_gc):
-                            continue
+                    # The small cohorts are estimated only if no other comparison has an
+                    # estimate: what is left out can neither stop the fit nor warn. A
+                    # cohort without units in an eligibility group is not "small"; its
+                    # comparison is skipped with a warning of its own.
+                    small = [
+                        gc
+                        for gc in valid_gc
+                        if 0 < comparison_sizes[gc].smaller_group < min_comparison_size
+                    ]
+                    left_out: List[Any] = []
+                    size_weights: Optional[np.ndarray] = None
+                    for candidates in ([gc for gc in valid_gc if gc not in small], small):
+                        for gc in candidates:
+                            result = self._compute_ddd_gt_gc(
+                                precomputed,
+                                g,
+                                gc,
+                                t,
+                                base_period_val,
+                                covariates,
+                                pscore_cache,
+                                epv_diagnostics=epv_diagnostics,
+                            )
+                            if result is None:
+                                continue
+                            att_gc, inf_gc = result
+                            if not np.isfinite(att_gc):
+                                continue
 
-                        att_vec.append(att_gc)
-                        inf_matrix.append(inf_gc)
-                        gc_labels.append(gc)
+                            att_vec.append(att_gc)
+                            inf_matrix.append(inf_gc)
+                            gc_labels.append(gc)
+                        if gc_labels:
+                            if candidates is not small:
+                                left_out = small
+                            elif len(gc_labels) > 1:
+                                shares = np.array([comparison_sizes[gc].share for gc in gc_labels])
+                                size_weights = shares / shares.sum()
+                            break
+
+                    if len(gc_labels) == 1:
+                        # A single comparison keeps its weight of 1, with the warning that
+                        # _compute_ddd_gt_gc gives for a small cohort g.
+                        own = min(
+                            np.sum((unit_cohorts == g) & (eligibility_per_unit == q))
+                            for q in (0, 1)
+                        )
+                        if comparison_sizes[gc_labels[0]].units < 5 <= own:
+                            warnings.warn(
+                                _small_cell_message(g, gc_labels[0], t),
+                                UserWarning,
+                                stacklevel=2 + _frame_offset,
+                            )
 
                     if not att_vec:
                         continue
@@ -467,6 +597,7 @@ class _StaggeredTripleDiffEngineMixin:
                         np.array(att_vec),
                         np.array(inf_matrix),
                         n_units,
+                        fixed_weights=size_weights,
                     )
 
                     if not np.isfinite(att_gmm):
@@ -523,8 +654,18 @@ class _StaggeredTripleDiffEngineMixin:
                         "n_control": n_control,
                     }
                     influence_func_info[(g, t)] = inf_info_gt
+                    comparisons_used[(g, t)] = gc_labels
                     comparison_group_counts[(g, t)] = len(gc_labels)
                     gmm_weights_store[(g, t)] = dict(zip(gc_labels, gmm_w.tolist()))
+                    if left_out:
+                        n_cells_left_out += 1
+                        for gc in left_out:
+                            gmm_weights_store[(g, t)][gc] = 0.0
+                            small_left_out[gc] = comparison_sizes[gc].smaller_group
+                    elif size_weights is not None:
+                        n_cells_by_size += 1
+                        for gc in gc_labels:
+                            small_by_size[gc] = comparison_sizes[gc].smaller_group
 
             # Outcome fits that dropped a covariate direction (constant, collinear
             # or with a level far beyond its spread): one warning per fit.
@@ -589,6 +730,21 @@ class _StaggeredTripleDiffEngineMixin:
                 if self._uncovered_cells:
                     message += " " + self._uncovered_message()
                 raise ValueError(message)
+            if small_left_out or small_by_size:
+                has_psu = getattr(precomputed["resolved_survey_unit"], "psu", None) is not None
+                warnings.warn(
+                    _small_comparison_message(
+                        estimator_name,
+                        small_left_out,
+                        n_cells_left_out,
+                        small_by_size,
+                        n_cells_by_size,
+                        "PSUs" if has_psu else "units",
+                        n_covariates,
+                    ),
+                    UserWarning,
+                    stacklevel=2 + _frame_offset,
+                )
             if self._uncovered_cells:
                 warnings.warn(
                     self._uncovered_message(
@@ -641,7 +797,7 @@ class _StaggeredTripleDiffEngineMixin:
                 precomputed["outcome_matrix"][
                     np.isin(unit_cohorts, [g, *comparison]) & in_domain, time_to_col[period]
                 ]
-                for (g, t), comparison in gmm_weights_store.items()
+                for (g, t), comparison in comparisons_used.items()
                 for period in (self._get_base_period(g, t, time_periods), t)
             )
             screen = RoundingScreen(scale)
@@ -1124,9 +1280,9 @@ class _StaggeredTripleDiffEngineMixin:
             )
             return None
 
-        if min(n_treated, n_a, n_b, n_c) < 5:
+        if min(n_treated, n_a) < 5:
             warnings.warn(
-                f"Small cell size for (g={g}, g_c={g_c}, t={t}). " "Estimates may be unreliable.",
+                _small_cell_message(g, g_c, t),
                 UserWarning,
                 stacklevel=3 + self._warn_frame_offset,
             )
@@ -1594,9 +1750,11 @@ class _StaggeredTripleDiffEngineMixin:
         att_vec: np.ndarray,
         inf_func_matrix: np.ndarray,
         n_units: int,
+        fixed_weights: Optional[np.ndarray] = None,
     ) -> Tuple[float, np.ndarray, np.ndarray, float]:
         """
-        Combine comparison-group-specific estimates via GMM-optimal weights.
+        Combine comparison-group-specific estimates via GMM-optimal weights, or with
+        ``fixed_weights`` (they sum to one).
 
         ``inf_func_matrix`` holds contributions to the estimates (R's influence
         functions divided by ``n_units``), so SE = sqrt(sum(psi^2)).
@@ -1617,6 +1775,11 @@ class _StaggeredTripleDiffEngineMixin:
             inf_gmm = inf_func_matrix[0] * scale
             se_gmm = scale * float(np.sqrt(np.sum(inf_func_matrix[0] ** 2)))
             return att_gmm, inf_gmm, np.array([1.0]), se_gmm
+
+        if fixed_weights is not None:
+            inf_gmm = fixed_weights @ inf_func_matrix
+            se_gmm = scale * float(np.sqrt(np.sum(inf_gmm**2)))
+            return float(fixed_weights @ att_vec), inf_gmm * scale, fixed_weights, se_gmm
 
         # R: OMEGA <- cov(inf_mat_local) — sample covariance, ddof=1
         Omega = np.cov(inf_func_matrix)

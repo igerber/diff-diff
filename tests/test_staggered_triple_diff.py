@@ -7,6 +7,8 @@ Since PR 6 of the 4.0 cut the staggered fit returns the unified
 Eq. 4.14 surfaces are post-fit ``results.aggregate(...)`` calls, not fit-time fields.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -555,6 +557,257 @@ class TestStaggeredTripleDiffGMM:
             if len(weights) == 1:
                 w = list(weights.values())[0]
                 assert abs(w - 1.0) < 1e-10
+
+
+def _cohort_panel(cohorts, seed=0, periods=9, units_per_psu=1):
+    """``cohorts``: first treated period (0: never) -> units with (eligible, ineligible)."""
+    rng = np.random.default_rng(seed)
+    sizes = [(g, q, n) for g, pair in cohorts.items() for q, n in zip((1, 0), pair)]
+    unit_g = np.concatenate([np.repeat(g, n) for g, _, n in sizes])
+    unit_q = np.concatenate([np.repeat(q, n) for _, q, n in sizes])
+    place = np.concatenate([np.arange(n) for _, _, n in sizes])
+    unit = np.repeat(np.arange(len(unit_g)), periods)
+    time = np.tile(np.arange(1, periods + 1), len(unit_g))
+    g, q = unit_g[unit], unit_q[unit]
+    y = rng.normal(size=len(unit_g))[unit] + 0.1 * time + rng.normal(size=len(unit))
+    y = y + 1.0 * ((g > 0) & (time >= g) & (q == 1))
+    data = pd.DataFrame({"unit": unit, "time": time, "y": y, "cohort": g, "eligible": q})
+    data["psu"] = 1000 * g + place[unit] // units_per_psu
+    for name in ("x1", "x2"):
+        data[name] = rng.normal(size=len(unit_g))[unit]
+    return data.assign(w=1.0)
+
+
+def _fit_cohorts(data, covariates=None, survey_design=None, match="cohorts have", **kwargs):
+    """The fit and its warnings that contain ``match`` (default: small comparison cohorts)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = TripleDifference(**kwargs).fit(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="cohort",
+            partition="eligible",
+            covariates=covariates,
+            survey_design=survey_design,
+        )
+    return res, [str(w.message) for w in caught if match in str(w.message)]
+
+
+def _by_hand(data, g, t, comparisons):
+    """Estimates against each cohort, the variance they share, and the variance of each.
+
+    Means and sums of squares of the outcome change, without influence functions.
+    """
+    wide = data.pivot(index="unit", columns="time", values="y")
+    change = (wide[t] - wide[g - 1]).groupby(
+        [data.groupby("unit")["cohort"].first(), data.groupby("unit")["eligible"].first()]
+    )
+    mean, count = change.mean(), change.count()
+    var = change.apply(lambda c: np.sum((c - c.mean()) ** 2)) / count**2
+    own = mean[g, 1] - mean[g, 0]
+    atts = np.array([own - (mean[c, 1] - mean[c, 0]) for c in comparisons])
+    sizes = np.array([count[c, 1] * count[c, 0] / (count[c, 1] + count[c, 0]) for c in comparisons])
+    each = np.array([var[c, 1] + var[c, 0] for c in comparisons])
+    return atts, var[g, 1] + var[g, 0], each, sizes
+
+
+class TestSmallComparisonCohorts:
+    """Cohorts below 5 units in an eligibility group do not enter the GMM weights (#1503)."""
+
+    def test_one_unit_cohort_is_left_out(self):
+        """The other cohorts get the inverse of their own variance, and the SE follows."""
+        data = _cohort_panel({5: (12, 15), 7: (9, 14), 0: (20, 11), 9: (1, 1)})
+        res, messages = _fit_cohorts(data)
+        atts, shared, each, _ = _by_hand(data, 5, 6, [0, 7])
+        weights = (1 / each) / np.sum(1 / each)
+        got = res.gmm_weights[(5, 6)]
+        np.testing.assert_allclose([got[0], got[7]], weights, rtol=1e-9)
+        assert got[9] == 0.0 and res.comparison_group_counts[(5, 6)] == 2
+        cell = res.group_time_effects[(5, 6)]
+        n = data["unit"].nunique()
+        assert cell["effect"] == pytest.approx(weights @ atts, rel=1e-9)
+        assert cell["se"] == pytest.approx(
+            np.sqrt((shared + 1 / np.sum(1 / each)) * n / (n - 1)), rel=1e-9
+        )
+        assert cell["n_control"] == 15 + 9 + 14 + 20 + 11
+        assert len(messages) == 1 and "9 (1)." in messages[0]
+        assert "fewer than 5 units" in messages[0] and "Left out" in messages[0]
+        assert "every comparison cohort" not in messages[0]
+
+    def test_fifty_states(self):
+        sizes = {6: 1, 7: 13, 8: 4, 9: 2, 10: 1, 0: 29}
+        data = _cohort_panel({g: (n, n) for g, n in sizes.items()}, periods=11)
+        res, messages = _fit_cohorts(data)
+        assert res.gmm_weights[(7, 8)] == {0: 1.0, 9: 0.0, 10: 0.0}
+        (att,), shared, (each,), _ = _by_hand(data, 7, 8, [0])
+        cell = res.group_time_effects[(7, 8)]
+        assert cell["effect"] == pytest.approx(att, rel=1e-9)
+        assert cell["se"] == pytest.approx(np.sqrt(shared + each), rel=1e-9)
+        assert res.gmm_weights[(6, 6)].keys() == {0, 7, 8, 9, 10}
+        assert [c for c, w in res.gmm_weights[(6, 6)].items() if w] == [0, 7]
+        assert len(messages) == 1 and "6 (1), 8 (4), 9 (2), 10 (1)." in messages[0]
+
+    def test_all_small_weights_by_size(self):
+        data = _cohort_panel({5: (8, 4), 7: (4, 2), 9: (1, 6), 0: (3, 30)})
+        res, messages = _fit_cohorts(data)
+        atts, shared, each, sizes = _by_hand(data, 5, 6, [0, 7, 9])
+        np.testing.assert_allclose(sizes, [90 / 33, 8 / 6, 6 / 7])
+        weights = sizes / sizes.sum()
+        got = res.gmm_weights[(5, 6)]
+        np.testing.assert_allclose([got[0], got[7], got[9]], weights, rtol=1e-12)
+        cell = res.group_time_effects[(5, 6)]
+        assert cell["effect"] == pytest.approx(weights @ atts, rel=1e-9)
+        assert cell["se"] == pytest.approx(np.sqrt(shared + weights**2 @ each), rel=1e-9)
+        assert len(messages) == 1 and "never-treated (3), 5 (4), 7 (2), 9 (1)." in messages[0]
+        assert "every comparison cohort is that small" in messages[0]
+        assert "Left out" not in messages[0]
+
+    @pytest.mark.parametrize("covariates, minimum", [(None, 5), (["x1"], 6), (["x1", "x2"], 7)])
+    @pytest.mark.parametrize("group", [0, 1])
+    def test_minimum_size(self, covariates, minimum, group):
+        for n, kept in ((minimum - 1, False), (minimum, True)):
+            pair = (n, 15) if group else (15, n)
+            data = _cohort_panel({5: (20, 20), 7: pair, 0: (25, 25)})
+            res, messages = _fit_cohorts(data, covariates, estimation_method="reg")
+            assert (res.gmm_weights[(5, 5)][7] != 0.0) is kept
+            assert len(messages) == (0 if kept else 1)
+            if not kept:
+                assert f"fewer than {minimum} units" in messages[0]
+
+    def test_psus_count_instead_of_units(self):
+        """Cohort 7 has 20 units per eligibility group, on 4 or on 5 PSUs."""
+        for units_per_psu, kept in ((5, False), (4, True)):
+            data = _cohort_panel({5: (20, 20), 7: (20, 20), 0: (25, 25)})
+            place = data["psu"] - 1000 * data["cohort"]
+            crowded = data["cohort"] == 7
+            data.loc[crowded, "psu"] = 7000 + place[crowded] // units_per_psu
+            res, messages = _fit_cohorts(data, survey_design=SurveyDesign(weights="w", psu="psu"))
+            assert (res.gmm_weights[(5, 5)][7] != 0.0) is kept
+            assert len(messages) == (0 if kept else 1)
+            if not kept:
+                assert "fewer than 5 PSUs" in messages[0] and "7 (4)." in messages[0]
+            assert not _fit_cohorts(data, survey_design=SurveyDesign(weights="w"))[1]
+
+    @pytest.mark.parametrize("psu", [None, "psu"])
+    def test_units_without_weight_do_not_count(self, psu):
+        data = _cohort_panel({5: (20, 20), 7: (6, 6), 0: (25, 25)})
+        design = SurveyDesign(weights="w", psu=psu)
+        assert _fit_cohorts(data, survey_design=design)[0].gmm_weights[(5, 5)][7] != 0.0
+        dropped = data.loc[(data["cohort"] == 7) & (data["eligible"] == 1), "unit"].unique()[:2]
+        data.loc[data["unit"].isin(dropped), "w"] = 0.0
+        res, messages = _fit_cohorts(data, survey_design=design)
+        assert res.gmm_weights[(5, 5)][7] == 0.0 and "7 (4)." in messages[0]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_aggregates_inherit_the_weights(self, n_bootstrap):
+        """Without cohort 7 the cells rest on the never-treated cohort alone, except those
+        of cohort 7 before period 5, which also use cohort 5."""
+        data = _cohort_panel({5: (12, 15), 7: (4, 30), 0: (20, 11)})
+        kwargs = {"n_bootstrap": n_bootstrap, "seed": 1}
+        res, messages = _fit_cohorts(data, **kwargs)
+        never, silent = _fit_cohorts(data, control_group="never_treated", **kwargs)
+        assert len(messages) == 1 and not silent
+        np.testing.assert_allclose([res.att, res.se], [never.att, never.se], rtol=1e-12)
+        for level in ("event_study", "group"):
+            got, expected = (r.aggregate(level).to_dataframe() for r in (res, never))
+            if level == "event_study":
+                got, expected = (f[f["event_time"] >= -2] for f in (got, expected))
+            assert len(got) > 1
+            pd.testing.assert_frame_equal(got, expected)
+
+    def test_failed_comparison_does_not_displace_a_small_cohort(self):
+        """The never-treated units do not cover x1, so cohort 7 is the only comparison."""
+        data = _cohort_panel({5: (20, 20), 7: (4, 4), 0: (25, 25)})
+        data["x1"] = np.where(data["cohort"] == 0, 0.0, data["unit"] % 2)
+        res, messages = _fit_cohorts(data, ["x1"], estimation_method="reg")
+        assert res.gmm_weights[(5, 5)] == {7: 1.0}
+        assert not messages
+
+    def test_small_cohorts_step_in_when_all_large_ones_fail(self):
+        data = _cohort_panel({5: (20, 20), 7: (4, 2), 9: (3, 3), 0: (25, 25)})
+        data["x1"] = np.where(data["cohort"] == 0, 0.0, data["unit"] % 2)
+        res, messages = _fit_cohorts(data, ["x1"], estimation_method="reg")
+        weights = np.array([8 / 6, 9 / 6])
+        got = res.gmm_weights[(5, 5)]
+        assert got.keys() == {7, 9}
+        np.testing.assert_allclose([got[7], got[9]], weights / weights.sum(), rtol=1e-12)
+        assert len(messages) == 1 and "every comparison cohort is that small" in messages[0]
+
+    @pytest.mark.parametrize("method", ["dr", "ipw"])
+    def test_left_out_cohort_cannot_stop_the_fit(self, method):
+        """Four never-treated units per group are too few for the strict EPV check."""
+        data = _cohort_panel({3: (20, 20), 6: (20, 20), 7: (20, 20), 0: (4, 4)})
+        data = data[data["time"] < 7]
+        kwargs = {"estimation_method": method, "rank_deficient_action": "error"}
+        # Cells that have only the never-treated comparison still need it
+        with pytest.raises(ValueError, match="Low Events Per Variable"):
+            _fit_cohorts(data, ["x1"], **kwargs)
+        data = data[data["time"] < 6]
+        res, messages = _fit_cohorts(data, ["x1"], **kwargs)
+        without, silent = _fit_cohorts(data[data["cohort"] > 0], ["x1"], **kwargs)
+        assert len(messages) == 1 and "never-treated (4)." in messages[0] and not silent
+        assert "otherwise these cells extrapolate" in messages[0]
+        assert res.gmm_weights[(3, 3)][0] == 0.0
+        np.testing.assert_allclose([res.att, res.se], [without.att, without.se], rtol=1e-12)
+
+    def test_rounding_screen_covers_a_cohort_with_weight_zero(self):
+        """Cohort 0 has no noise, so cohort 7 gets 0 or 1e-16, depending on the unit order
+        and the platform. The result must not depend on which."""
+        data = _cohort_panel({5: (20, 20), 7: (20, 20), 0: (20, 20)}, periods=6)
+        is_7 = data["cohort"] == 7
+        # Cohort 7 has no cells of its own: x1 is not covered by its ineligible units
+        data["x1"] = 1.0 * (is_7 & (data["eligible"] == 1) & (data["unit"] % 4 == 0))
+        data.loc[is_7, "y"] = 2.0**42 + np.round(data["y"] * 64) / 64
+        data.loc[data["cohort"] == 0, "y"] = 0.5 * data["time"]
+        units, weights = data["unit"].unique(), set()
+        for seed in range(12):
+            labels = dict(zip(units, np.random.default_rng(seed).permutation(len(units))))
+            relabeled = data.assign(unit=data["unit"].map(labels))
+            res, _ = _fit_cohorts(relabeled, ["x1"], estimation_method="reg")
+            weights.update(cell[7] for cell in res.gmm_weights.values() if 7 in cell)
+            assert np.isnan(res.se) and np.isnan(res.group_time_effects[(5, 6)]["se"])
+        assert weights and max(map(abs, weights)) < 1e-9
+
+    def test_epv_of_a_left_out_cohort_is_not_reported(self):
+        data = _cohort_panel({5: (20, 20), 7: (4, 4), 0: (25, 25)})
+        res, _ = _fit_cohorts(data, ["x1"])
+        assert res.epv_diagnostics[(5, 5)]["epv"] == 20
+
+    def test_single_small_comparison_keeps_its_warning(self):
+        """Nothing to choose: same weight and same warning per cell as before."""
+        data = _cohort_panel({5: (20, 20), 0: (25, 3)})
+        res, messages = _fit_cohorts(data, match="Small cell size")
+        assert res.gmm_weights[(5, 5)] == {0: 1.0} and not _fit_cohorts(data)[1]
+        assert len(messages) == len(res.group_time_effects)
+
+    @pytest.mark.parametrize("psu", [None, "psu"])
+    @pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+    def test_zero_weight_units_do_not_hide_a_small_single_comparison(self, psu, control_group):
+        """One of 8 eligible never-treated units is left in the subpopulation."""
+        data = _cohort_panel({5: (20, 20), 0: (8, 8)})
+        never = (data["cohort"] == 0) & (data["eligible"] == 1)
+        keep = ~never | (data["unit"] == data.loc[never, "unit"].min())
+        data["psu"] = data["psu"] * 2 + data["eligible"]
+        design, data = SurveyDesign(weights="w", psu=psu).subpopulation(data, keep)
+        kwargs = {"survey_design": design, "control_group": control_group}
+        res, messages = _fit_cohorts(data, match="Small cell size", **kwargs)
+        assert res.gmm_weights[(5, 5)] == {0: 1.0}
+        assert len(messages) == len(res.group_time_effects)
+
+    @pytest.mark.slow
+    def test_coverage_in_the_fifty_state_design(self):
+        """Before, the intervals of ATT(7, 8) covered the effect in about 40% of panels."""
+        sizes = {6: 1, 7: 13, 8: 4, 9: 2, 10: 1, 0: 29}
+        pairs = {g: (n, n) for g, n in sizes.items()}
+        covered = []
+        for seed in range(200):
+            res, _ = _fit_cohorts(_cohort_panel(pairs, seed=seed, periods=11))
+            low, high = res.group_time_effects[(7, 8)]["conf_int"]
+            covered.append((low <= 1 <= high, res.conf_int[0] <= 1 <= res.conf_int[1]))
+        cell, overall = np.mean(covered, axis=0)
+        assert 0.86 < cell < 0.99 and 0.86 < overall < 0.99
 
 
 # ---------------------------------------------------------------------------

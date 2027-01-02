@@ -176,7 +176,10 @@ class TripleDifference(
     control_group : str, default="not_yet_treated"
         Comparison cohort for staggered mode: ``"not_yet_treated"`` (units
         whose enabling period is still in the future) or ``"never_treated"``
-        (the never-enabled cohort only). The compact R spellings
+        (the never-enabled cohort only). A not-yet-treated or never-enabled
+        comparison cohort with fewer than 5 units in an eligibility group (plus
+        one per covariate; PSUs instead of units with a survey ``psu``) is left
+        out while a larger one is there, with a warning. The compact R spellings
         ``"notyettreated"``/``"nevertreated"`` are not accepted.
     anticipation : int, default=0
         Number of periods before the enabling period in which units may
