@@ -526,6 +526,9 @@ interactions, then aggregates cohort-specific effects using interaction weights.
                     time='period', first_treat='first_treat')
    results.print_summary()
 
+If every unit is eventually treated, use ``control_group='last_cohort'``: the last-treated
+cohort is then the control group, and only the periods before its treatment are used.
+
 .. note::
 
    Running both Sun-Abraham and Callaway-Sant'Anna provides a useful robustness

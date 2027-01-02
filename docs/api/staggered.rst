@@ -229,6 +229,14 @@ aggregate cohort-specific effects into event study estimates.
 - Can be more efficient when treatment effects are homogeneous
 - Running both provides a useful robustness check
 
+**Control group.** By default, the controls are the never-treated units. If every unit is
+eventually treated, ``control_group="last_cohort"`` uses the last-treated cohort instead (Sun &
+Abraham 2021, Equation 27). Only the periods before that cohort's treatment date, less
+``anticipation``, are in the fit, so there are no effects for that cohort and none for later
+periods. ``results.control_cohort`` names it. Never-treated units, if there are any, are controls
+as well. With a survey design, every unit and every sampling unit must have a row in the periods used
+(``NotImplementedError`` otherwise).
+
 **Standard errors.** The weights of the averages are estimated cohort shares. The standard
 errors of the event-study rows and the overall ATT include their sampling variance.
 ``cohort_shares="fixed"`` treats the shares as known, as ``fixest::sunab`` does. When

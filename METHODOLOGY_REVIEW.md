@@ -447,20 +447,18 @@ and covariate-adjusted specifications.)
    covered in 73% of 300 simulated panels; it is 96% with the first term, as for
    `CallawaySantAnna`. `cohort_shares="fixed"` gives the earlier numbers.
 
+9. **Last-treated cohort as control (2027-01-01)** (`sun_abraham.py`): `control_group="last_cohort"`
+   covers panels without never-treated units (Equation 27). Checked against Equation 29 computed
+   from cell means, and by simulation (`tests/test_sun_abraham_last_cohort.py`).
+
 **Outstanding Concerns:**
-- **Inference distribution**: Cohort-level p-values use t-distribution (via
-  `LinearRegression.get_inference()`), while aggregated event study and overall ATT
-  p-values use normal distribution (via `compute_p_value()`). This is asymptotically
-  equivalent and standard for delta-method-aggregated quantities. R's fixest uses
-  t-distribution at all levels, so aggregated p-values may differ slightly for small
-  samples — this is a documented deviation.
+- **Inference distribution**: resolved. Analytical p-values of the event study and the overall ATT
+  use the t-distribution selected by `df_convention` (REGISTRY.md, SunAbraham, "Inference distribution").
 
 **Deviations from R's fixest::sunab():**
 1. **NaN for no post-treatment effects**: Python returns `(NaN, NaN)` for overall ATT/SE
    when no post-treatment effects exist. R would error.
-2. **Normal distribution for aggregated inference**: Aggregated p-values use normal
-   distribution (asymptotically equivalent). R uses t-distribution.
-3. **Cohort shares**: the default standard errors include the sampling variance of the shares;
+2. **Cohort shares**: the default standard errors include the sampling variance of the shares;
    `sunab` takes the shares as known (`cohort_shares="fixed"`).
 
 ---

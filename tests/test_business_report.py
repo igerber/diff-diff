@@ -760,6 +760,26 @@ class TestAssumptionBlockSourceFaithful:
         obj.inference_method = "analytical"
         return obj
 
+    @pytest.mark.parametrize("never", [0.0, 0.3])
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_sun_abraham_last_cohort(self, never, anticipation):
+        """Names the control cohort and the cutoff, with and without never-treated units."""
+        from diff_diff import SunAbraham, generate_staggered_data
+
+        data = generate_staggered_data(
+            n_units=90, n_periods=9, cohort_periods=[3, 5, 8], never_treated_frac=never, seed=3
+        )
+        fit = SunAbraham(control_group="last_cohort", anticipation=anticipation).fit(
+            data, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        report = BusinessReport(fit, auto_diagnostics=False).to_dict()
+        text = report["assumption"]["description"]
+        assert "last-treated cohort (8), together with any never-treated units" in text
+        assert f"Only periods before period {8 - anticipation} " in text
+        assert ("Also assumes no anticipation" in text) == (anticipation == 0)
+        assert report["assumption"]["control_group"] == "last_cohort"
+        assert report["sample"]["n_control"] == fit.n_control_units
+
     def test_continuous_did_assumption_uses_two_level_pt(self):
         br = BusinessReport(self._stub("ContinuousDiDResults"), auto_diagnostics=False)
         assumption = br.to_dict()["assumption"]

@@ -185,7 +185,7 @@ class TestSunAbraham:
         """It gave the never-treated estimates; the message names what does the comparison."""
         with pytest.raises(ValueError, match=r"CallawaySantAnna.*WooldridgeDiD"):
             SunAbraham(control_group="not_yet_treated")
-        with pytest.raises(ValueError, match="must be 'never_treated', got 'nevertreated'"):
+        with pytest.raises(ValueError, match="must be 'never_treated' or 'last_cohort', got 'nev"):
             SunAbraham(control_group="nevertreated")
         sa = SunAbraham(alpha=0.1)
         with pytest.raises(ValueError, match="not_yet_treated"):
@@ -3698,7 +3698,7 @@ class TestEstimatesOnOneCluster:
         assert not any("Without one of the" in t for t in texts)
         # A draw is missing only if it has no treated or no never-treated unit
         failed = [t for t in texts if "Bootstrap iteration" in t]
-        assert all("no treated or no never-treated" in t for t in failed)
+        assert all("no treated or no control observation" in t for t in failed)
         assert bool(failed) == bool(n_bootstrap)
 
     @pytest.mark.parametrize("covariates", [None, ["x"]])
@@ -4517,7 +4517,7 @@ class TestMissingDraws:
             data = pd.concat([data, extra], ignore_index=True)
             survey = SurveyDesign(weights="w")
         res, texts = _cluster_fit(data, survey, n_bootstrap=100, seed=1)
-        lost = sum("no treated or no never-treated" in t for t in texts)
+        lost = sum("no treated or no control observation" in t for t in texts)
         assert lost > 0
         assert np.isnan(res.bootstrap_results.bootstrap_distribution).sum() >= lost
 

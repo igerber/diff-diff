@@ -261,8 +261,8 @@ declared and assigns them to waves of the same sizes. Four things to know:
 - Only the estimators for staggered adoption apply. An estimator whose settings
   leave a wave out is refused, with the setting to change: ``StackedDiD`` when
   its event window does not fit around every wave, and
-  ``EfficientDiD(control_group="last_cohort")``, which uses the last wave as
-  controls. The same holds for several ``cohort_periods`` with units drawn at random,
+  ``EfficientDiD`` or ``SunAbraham`` with ``control_group="last_cohort"``, which uses
+  the last wave as controls. The same holds for several ``cohort_periods`` with units drawn at random,
   where ``StackedDiD`` is refused when a window runs past the panel. When a window only
   needs a period that the calendar skips, the draws it affects count as lost, and the
   estimator is refused only if none of the first five draws can be scored.

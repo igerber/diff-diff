@@ -1,0 +1,17 @@
+### Added
+- **`SunAbraham(control_group="last_cohort")`** for panels in which every unit is eventually treated.
+  The last-treated cohort is the control group, and only the periods before its treatment (less
+  `anticipation`) are used, as in Sun and Abraham (2021), Equation 27. Never-treated units, if any, are
+  controls as well. `results.control_cohort` names the cohort. `fit()` now also checks
+  `control_group` when it was assigned on the estimator directly.
+
+### Fixed
+- **`SunAbraham`: inference is withheld when the standard error is at rounding level.** When the data left
+  no sampling variance (for example an outcome without noise and the same effect in every cohort), the
+  standard error was floating-point residue, and the fit reported a finite p-value, often near 0, without
+  a warning. A positive standard error of at most `1e-12` of the outcome's largest magnitude is now NaN,
+  with its p-value and interval and one warning, as in the other estimators; the estimates stay. The
+  variance of the estimated cohort shares is not residue and is kept. This covers every variance type, the
+  bootstrap and survey designs. Fits without covariates now also remove the fixed effects with the precision
+  of fits with covariates: on unbalanced panels, standard errors can change by about 1e-10 of their size.
+  On sparse panels with an outcome in very small units, rounding error can still exceed the limit (#1083).

@@ -401,6 +401,18 @@ class TestResultTypeDispatch:
         assert made["sa_alt"].anticipation == anticipation + 1
         assert np.isfinite(made["sa_alt"].fit(data, **columns).att)
 
+    def test_sa_last_cohort(self):
+        """No refit with more anticipation: it would cut the sample one period earlier."""
+        data = generate_staggered_data(
+            n_units=90, n_periods=8, cohort_periods=[3, 5, 7], never_treated_frac=0.0, seed=3
+        )
+        columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        fit = SunAbraham(control_group="last_cohort").fit(data, **columns)
+        steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
+        assert not any("sa_alt" in s["code"] for s in steps)
+        (code,) = [s["code"] for s in steps if "alternative estimators" in s["label"]]
+        assert "no effects for the last-treated cohort" in code
+
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)
         assert len(output["next_steps"]) > 0

@@ -461,7 +461,7 @@ Sun-Abraham (2021) interaction-weighted estimator for staggered DiD.
 
 ```python
 SunAbraham(
-    control_group: str = "never_treated",        # the only value; "not_yet_treated" raises (use CallawaySantAnna or WooldridgeDiD)
+    control_group: str = "never_treated",        # or "last_cohort": the last-treated cohort (plus any never-treated units) is the control, only periods before its treatment less anticipation are used; for panels without never-treated units. "not_yet_treated" raises (use CallawaySantAnna or WooldridgeDiD)
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)
@@ -1926,7 +1926,7 @@ with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as w
 undefined survey df, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
 `EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
 `TROP` (not reliably with `method="local"`: its solver error can exceed the limit on noiseless data; a smaller `tol` helps, none is guaranteed), `ChangesInChanges` (quantile effects included),
-`TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
+`TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`, `SunAbraham`,
 `ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).
@@ -1998,9 +1998,10 @@ Returned by `SunAbraham.fit()`.
 | `cohort_weights` | `dict[int, dict]` | Interaction weights per period |
 | `groups` | `list` | Treatment cohorts |
 | `n_obs` | `int` | Number of observations |
-| `n_treated_units` | `int` | Number of ever-treated units |
-| `n_control_units` | `int` | Number of never-treated units |
+| `n_treated_units` | `int` | Number of treated units in the fit (without the last-treated cohort when it is the control) |
+| `n_control_units` | `int` | Number of control units: never-treated, plus the last-treated cohort under `control_group="last_cohort"` |
 | `control_group` | `str` | Control group type used |
+| `control_cohort` | `int | float | None` | Treatment date of the cohort that serves as control under `control_group="last_cohort"`; None otherwise |
 | `cohort_effects` | `dict` | Cohort-level effects |
 | `df_convention` | `str | None` | The configured df convention echoed onto the results ("residual" | "cluster" | "normal") |
 | `inference_df` | `float | None` | The df the overall-ATT p/CI actually used (BM contrast df / survey df / knob-resolved fallback; None under bootstrap or "normal") |
@@ -2929,7 +2930,7 @@ periods after it as the panel has, and the random-units check keeps the wave
 sizes. A rollout needs evenly spaced periods (number them 1, 2, 3, ...) and an
 estimator for staggered adoption that uses every wave: `StackedDiD` needs
 `kappa_post` at most the periods from the last wave on, minus one, and
-`EfficientDiD(control_group="last_cohort")` is refused. On the result
+`EfficientDiD` or `SunAbraham` with `control_group="last_cohort"` is refused. On the result
 `treated_units` stays one list, in adoption order, and `treated_periods` (`None`
 with one adoption period) holds the period of each entry.
 Every other unit is a control, and each period where `n_pre` earlier periods

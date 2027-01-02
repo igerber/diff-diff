@@ -1870,6 +1870,29 @@ def _describe_assumption(estimator_name: str, results: Any = None) -> Dict[str, 
                 "insensitive to machine-learning regularization bias, with " + tail
             ),
         }
+    if (
+        estimator_name == "SunAbrahamResults"
+        and getattr(results, "control_group", None) == "last_cohort"
+    ):
+        cohort = getattr(results, "control_cohort", None)
+        named = "" if cohort is None else f" ({cohort})"
+        cutoff = (
+            "that cohort's treatment"
+            if cohort is None
+            else f"period {cohort - _anticipation_periods(results)}"
+        )
+        return {
+            "parallel_trends_variant": "conditional_or_group_time",
+            "no_anticipation": True,
+            "control_group": "last_cohort",
+            "description": (
+                "Identification relies on parallel trends between each treated cohort and "
+                f"the controls: the last-treated cohort{named}, together with any never-treated "
+                f"units. Only periods before {cutoff} are used, so the estimates say nothing "
+                "about later periods or about the effect on the last-treated cohort (Sun & "
+                "Abraham 2021). Also assumes no anticipation."
+            ),
+        }
     if estimator_name in {
         "CallawaySantAnnaResults",
         "SunAbrahamResults",

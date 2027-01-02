@@ -611,18 +611,18 @@ class TestEdgeCases:
         assert new.se < 0.1 * old.se
 
     def test_large_effects_keep_the_share_variance(self):
-        """No cutoff relative to the size of the effects."""
+        """No cutoff on the share variance alone. With fixed shares the SE is rounding residue."""
         df = share_panel(120, noise=0.0)
         df["y"] = np.select([df["g"] == 3, df["g"] == 4], [1.0, 2.0], 0.0)
-        df["y"] = (1e12 + df["y"]) * ((df["g"] > 0) & (df["time"] >= df["g"]))
+        df["y"] = (1e10 + df["y"]) * ((df["g"] > 0) & (df["time"] >= df["g"]))
         res = _quiet(df, cluster=False)
         n = df["unit"].nunique()
         treated = df.drop_duplicates("unit")["g"].value_counts()
         s = treated[3] / (treated[3] + treated[4])
         expected = n / (n - 1) * s * (1 - s) / (treated[3] + treated[4])
         fixed = _quiet(df, cluster=False, cohort_shares="fixed").event_study_effects[0]["se"]
-        got = res.event_study_effects[0]["se"] ** 2 - fixed**2
-        assert got == pytest.approx(expected, rel=1e-2)
+        assert np.isnan(fixed) or fixed == 0
+        assert res.event_study_effects[0]["se"] ** 2 == pytest.approx(expected, rel=1e-2)
 
     @pytest.mark.parametrize("name", ["hc1_unit", "hc1_split", "hc2_bm_cluster", "survey_psu"])
     def test_invariances(self, panel, name):
