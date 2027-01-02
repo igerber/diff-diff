@@ -57,6 +57,18 @@ OMEGA_RIDGE_DEFAULT = 1e-6
 # ---------------------------------------------------------------------------
 
 
+def _sample_size(weights: np.ndarray, weight_type: str) -> float:
+    """Number of units behind ``weights``, for the tuning parameters that grow with it.
+
+    Frequency weights count identical units, so it is their sum: a fit then uses the tuning
+    parameters of the same data written out. Any other weight stands for one sampled unit,
+    so it is the number of rows with positive weight, whatever the scale of the weights.
+    """
+    if weight_type == "fweight":
+        return float(np.round(np.sum(weights)))
+    return int(np.sum(weights > 0))
+
+
 def estimate_outcome_regression(
     outcome_wide: np.ndarray,
     covariate_matrix: np.ndarray,
@@ -67,6 +79,7 @@ def estimate_outcome_regression(
     criterion: str = "bic",
     unit_weights: Optional[np.ndarray] = None,
     basis_cache: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+    weight_type: str = "pweight",
 ) -> np.ndarray:
     r"""Estimate conditional mean outcome change m_hat(X) via a polynomial sieve.
 
@@ -131,6 +144,8 @@ def estimate_outcome_regression(
     unit_weights : ndarray, shape (n_units,), optional
         Survey weights at the unit level.  When provided, uses WLS for the
         within-group regression and a weighted RSS in the criterion.
+    weight_type : str
+        Type of ``unit_weights``; see :func:`_sample_size`.
 
     Returns
     -------
@@ -158,10 +173,12 @@ def estimate_outcome_regression(
     # selected ``K`` and hence the DR estimate even though ``m_hat`` is unchanged.
     if w_group is not None:
         support = w_group > 0
-        n_pos = int(np.sum(support))
+        n_pos = _sample_size(w_group, weight_type)
+        max_basis = min(n_pos - 1, int(np.sum(support)))
         delta_y_pos = delta_y[support]
     else:
         n_pos = n_group
+        max_basis = n_group - 1
         delta_y_pos = delta_y
 
     # Intercept-only fallback: the unconditional within-group mean of Δy.
@@ -182,6 +199,9 @@ def estimate_outcome_regression(
     # spuriously select a high degree; ties then break on the K-penalty toward
     # the simpler order.
     support_var = float(np.var(delta_y_pos)) if n_pos > 0 else 0.0
+    if w_group is not None and weight_type == "fweight" and n_pos > 0:
+        rel_w = w_group / np.max(w_group)
+        support_var = float(np.average((delta_y - fallback_mean) ** 2, weights=rel_w))
     rss_floor = max(1e-300, 1e-12 * n_pos * support_var)
 
     best_ic = np.inf
@@ -190,8 +210,9 @@ def estimate_outcome_regression(
 
     for K in range(1, k_max + 1):
         n_basis = comb(K + d, d)
-        # Cap so basis dimension stays below the support size (overfit guard).
-        if n_basis >= n_pos:
+        # Cap so basis dimension stays below the support size (overfit guard). Frequency
+        # weights can exceed the stored rows by far, and more terms than rows are singular.
+        if n_basis > max_basis:
             break
 
         basis_all = _sieve_basis_cached(covariate_matrix, K, basis_cache)
@@ -404,6 +425,7 @@ def estimate_propensity_ratio_sieve(
     ratio_clip: float = 20.0,
     unit_weights: Optional[np.ndarray] = None,
     basis_cache: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+    weight_type: str = "pweight",
 ) -> np.ndarray:
     r"""Estimate propensity ratio via sieve convex minimization (Eq 4.1-4.2).
 
@@ -448,6 +470,8 @@ def estimate_propensity_ratio_sieve(
     unit_weights : ndarray, shape (n_units,), optional
         Survey weights at the unit level.  When provided, uses weighted
         normal equations for the sieve estimation.
+    weight_type : str
+        Type of ``unit_weights``; see :func:`_sample_size`.
 
     Returns
     -------
@@ -472,13 +496,15 @@ def estimate_propensity_ratio_sieve(
     if unit_weights is not None:
         w_g = unit_weights[mask_g]
         w_gp = unit_weights[mask_gp]
-        n_gp_pos = int(np.sum(w_gp > 0))
-        n_total_pos = int(np.sum(w_g > 0)) + n_gp_pos
+        n_gp_pos = _sample_size(w_gp, weight_type)
+        n_total_pos = _sample_size(w_g, weight_type) + n_gp_pos
+        max_basis = min(n_gp_pos - 1, int(np.sum(w_gp > 0)))
         n_total_w = float(np.sum(w_g)) + float(np.sum(w_gp))
     else:
         w_g = None
         w_gp = None
         n_gp_pos = n_gp
+        max_basis = n_gp - 1
         n_total_pos = int(np.sum(mask_g)) + n_gp
         n_total_w = float(n_total_pos)
 
@@ -500,8 +526,9 @@ def estimate_propensity_ratio_sieve(
     for K in range(1, k_max + 1):
         n_basis = comb(K + d, d)
 
-        # Cap K so basis dimension < n_gp_pos (avoid singular system)
-        if n_basis >= n_gp_pos:
+        # Cap K so basis dimension < n_gp_pos, and at most the stored rows (avoid singular
+        # system)
+        if n_basis > max_basis:
             break
 
         basis_all = _sieve_basis_cached(covariate_matrix, K, basis_cache)
@@ -607,6 +634,7 @@ def estimate_inverse_propensity_sieve(
     criterion: str = "bic",
     unit_weights: Optional[np.ndarray] = None,
     basis_cache: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+    weight_type: str = "pweight",
 ) -> np.ndarray:
     r"""Estimate s_{g'}(X) = 1/p_{g'}(X) via sieve convex minimization.
 
@@ -643,6 +671,8 @@ def estimate_inverse_propensity_sieve(
     unit_weights : ndarray, shape (n_units,), optional
         Survey weights at the unit level.  When provided, uses weighted
         normal equations for the sieve estimation.
+    weight_type : str
+        Type of ``unit_weights``; see :func:`_sample_size`.
 
     Returns
     -------
@@ -673,13 +703,15 @@ def estimate_inverse_propensity_sieve(
             return np.ones(n_units)
         n_units_w = float(np.sum(unit_weights))
         fallback_ratio = n_units_w / sum_w_group
-        n_group_pos = int(np.sum(w_group > 0))
-        n_units_pos = int(np.sum(unit_weights > 0))
+        n_group_pos = _sample_size(w_group, weight_type)
+        max_basis = min(n_group_pos - 1, int(np.sum(w_group > 0)))
+        n_units_pos = _sample_size(unit_weights, weight_type)
     else:
         w_group = None
         n_units_w = float(n_units)
         fallback_ratio = n_units / n_group
         n_group_pos = n_group
+        max_basis = n_group - 1
         n_units_pos = n_units
 
     if k_max is None:
@@ -696,7 +728,7 @@ def estimate_inverse_propensity_sieve(
 
     for K in range(1, k_max + 1):
         n_basis = comb(K + d, d)
-        if n_basis >= n_group_pos:
+        if n_basis > max_basis:
             break
 
         basis_all = _sieve_basis_cached(covariate_matrix, K, basis_cache)
@@ -770,7 +802,7 @@ def estimate_inverse_propensity_sieve(
         pct = 100.0 * n_clipped / len(counted)
         warnings.warn(
             f"Inverse propensity estimates for {n_clipped} of {len(counted)} units "
-            f"({pct:.1f}%) were outside [1, {n_units_pos}] and will be clipped. "
+            f"({pct:.1f}%) were outside [1, {s_cap:.0f}] and will be clipped. "
             f"This may indicate overlap assumption violations.",
             UserWarning,
             stacklevel=2,
@@ -883,7 +915,9 @@ def compute_generated_outcomes_cov(
 # ---------------------------------------------------------------------------
 
 
-def _silverman_bandwidth(X: np.ndarray, unit_weights: Optional[np.ndarray] = None) -> float:
+def _silverman_bandwidth(
+    X: np.ndarray, unit_weights: Optional[np.ndarray] = None, weight_type: str = "pweight"
+) -> float:
     """Silverman's rule-of-thumb bandwidth for d-dimensional X.
 
     ``h = (4 / (d + 2))^{1/(d+4)} * median_std * n^{-1/(d+4)}``
@@ -897,12 +931,14 @@ def _silverman_bandwidth(X: np.ndarray, unit_weights: Optional[np.ndarray] = Non
     population distribution the kernel-smoothed ``Omega*(X)`` targets, rather than
     the unweighted sample. The rate term ``n`` remains the positive-weight support
     count (the dispersion is weighted; the sample-size term is not — a deliberately
-    scoped refinement, not Kish ``n_eff``).
+    scoped refinement, not Kish ``n_eff``), except for frequency weights, where it is
+    their sum (:func:`_sample_size`).
 
     Invariances preserved:
 
-    - **Weight scale** (``w -> c*w``, ``c > 0``): the weighted mean/std and the
-      positive-weight count are all invariant, so the bandwidth is unchanged.
+    - **Weight scale** (``w -> c*w``, ``c > 0``; not for frequency weights, which are
+      counts): the weighted mean/std and the positive-weight count are all invariant,
+      so the bandwidth is unchanged.
     - **Zero-weight (survey-subpopulation / padded) rows**: zero-weight rows drop
       from the support, contribute nothing to the weighted moments, and do not
       change the count, so the bandwidth — and hence ``Omega*(X)`` and the
@@ -920,8 +956,10 @@ def _silverman_bandwidth(X: np.ndarray, unit_weights: Optional[np.ndarray] = Non
         if np.any(support):
             X = X[support]
             weights = unit_weights[support]
-    n, d = X.shape
+    n: float = X.shape[0]
+    d = X.shape[1]
     if weights is not None:
+        n = _sample_size(weights, weight_type)
         w_norm = weights / weights.sum()
         weighted_mean = w_norm @ X
         weighted_var = w_norm @ (X - weighted_mean) ** 2
@@ -1034,6 +1072,7 @@ def compute_omega_star_conditional(
     never_treated_val: float = np.inf,
     blocks: Optional[np.ndarray] = None,
     copies: Optional[np.ndarray] = None,
+    weight_type: str = "pweight",
 ) -> np.ndarray:
     r"""Kernel-smoothed conditional Omega\*(X_i) for each unit (Eq 3.12).
 
@@ -1071,6 +1110,8 @@ def compute_omega_star_conditional(
         Leaves the unit's own block out of its covariances (``_kernel_weights_matrix``).
     copies : ndarray, shape (n_units,), optional
         Blocks that each unit stands for (frequency weights); one of them is left out.
+    weight_type : str
+        Type of ``unit_weights``; see :func:`_sample_size`.
 
     Returns
     -------
@@ -1083,7 +1124,7 @@ def compute_omega_star_conditional(
         return np.empty((n_units, 0, 0))
 
     if bandwidth is None:
-        bandwidth = _silverman_bandwidth(covariate_matrix, unit_weights)
+        bandwidth = _silverman_bandwidth(covariate_matrix, unit_weights, weight_type)
 
     t_col = period_to_col[target_t]
     y1_col = period_1_col

@@ -968,6 +968,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # subset to unit level via _unit_first_panel_row (aligned to all_units)
             assert self._unit_resolved_survey is not None
             unit_level_weights = self._unit_resolved_survey.weights
+        weight_type = (
+            "pweight"
+            if self._unit_resolved_survey is None
+            else self._unit_resolved_survey.weight_type
+        )
         self._unit_level_weights = unit_level_weights
 
         cohort_fractions: Dict[float, float] = {}
@@ -1271,6 +1276,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                                 criterion=self.sieve_criterion,
                                 unit_weights=unit_level_weights,
                                 basis_cache=sieve_basis_cache,
+                                weight_type=weight_type,
                             )
                         # m_{g', tpre, 1}(X)
                         key_gp_tpre = (gp, tpre_col_val, effective_p1_col)
@@ -1288,6 +1294,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                                 criterion=self.sieve_criterion,
                                 unit_weights=unit_level_weights,
                                 basis_cache=sieve_basis_cache,
+                                weight_type=weight_type,
                             )
                         # r_{g, inf}(X) and r_{g, g'}(X) via sieve (Eq 4.1-4.2)
                         for comp in {np.inf, gp}:
@@ -1305,6 +1312,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                                     ratio_clip=self.ratio_clip,
                                     unit_weights=unit_level_weights,
                                     basis_cache=sieve_basis_cache,
+                                    weight_type=weight_type,
                                 )
 
                     # Inverse propensity estimation (algorithm step 4)
@@ -1324,6 +1332,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                                 criterion=self.sieve_criterion,
                                 unit_weights=unit_level_weights,
                                 basis_cache=sieve_basis_cache,
+                                weight_type=weight_type,
                             )
 
                     if self.omega_ridge > 0:
@@ -1375,6 +1384,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         s_hat_cache=s_hat_cache,
                         bandwidth=self.kernel_bandwidth,
                         unit_weights=unit_level_weights,
+                        weight_type=weight_type,
                     )
 
                     # Per-unit weights: (n_units, H)
@@ -1518,7 +1528,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             bandwidth = (
                 self.kernel_bandwidth
                 if self.kernel_bandwidth is not None
-                else _silverman_bandwidth(covariate_matrix, unit_level_weights)
+                else _silverman_bandwidth(covariate_matrix, unit_level_weights, weight_type)
             )
             cell_estimates = compute_conditional_cells_tiled(
                 _cond_cell_specs,
