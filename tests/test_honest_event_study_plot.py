@@ -243,7 +243,7 @@ class TestTarget:
         got = _drawn(dataclasses.replace(honest, event_study_bounds=bounds), backend)
         assert list(got["ticks"].values()) == MONTHS
         assert got["honest"] == {3: pytest.approx((0.5, 1.5))}
-        assert "Honest CI (M=1.00)" in got["legend"]
+        assert "Honest CI, pointwise (M=1.00)" in got["legend"]
         assert "Honest CI not finite at 1 period(s), not drawn" in got["legend"]
         got = _drawn(dataclasses.replace(honest, event_study_bounds={"x": bounds["Apr"]}), backend)
         assert got["honest"] == {}
@@ -343,4 +343,4 @@ def test_legend_of_bounds_per_period_does_not_round_m_to_zero(backend):
         import matplotlib.pyplot as plt
 
         plt.close(drawn.figure)
-    assert "Honest CI (M=0.004)" in names
+    assert "Honest CI, pointwise (M=0.004)" in names

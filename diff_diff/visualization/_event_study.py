@@ -1686,7 +1686,7 @@ def _render_honest_event_study_mpl(
         )
 
     # Plot honest CIs (thicker, foreground): per period, or once at the target
-    honest_label = f"Honest CI (M={_m_text(honest_M)})"
+    honest_label = f"Honest CI, pointwise (M={_m_text(honest_M)})"
     honest_x = x_vals
     if target is not None:
         honest_label = target["legend"]
@@ -1816,7 +1816,7 @@ def _render_honest_event_study_plotly(
         honest_ci_lower,
         honest_ci_upper,
         color=honest_color,
-        name=f"Honest CI (M={_m_text(honest_M)})",
+        name=f"Honest CI, pointwise (M={_m_text(honest_M)})",
         group="honest",
     )
 
