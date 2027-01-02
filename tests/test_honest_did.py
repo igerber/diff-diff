@@ -311,7 +311,9 @@ class TestEventStudyBounds:
 
     @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
     @pytest.mark.parametrize("M", [0.0, 0.5])
-    def test_undefined_survey_df_withholds_every_interval(self, mock_event_study_results, method, M):
+    def test_undefined_survey_df_withholds_every_interval(
+        self, mock_event_study_results, method, M
+    ):
         es = replace(mock_event_study_results, df_survey=0.0)
         got = HonestDiD(method=method, M=M).fit(es, event_study=True)
         assert list(got.event_study_bounds) == got.post_periods_used
