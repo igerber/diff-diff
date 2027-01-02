@@ -110,8 +110,11 @@ unless ``design_reconciliation=`` is passed: the
 :meth:`DesignLock.reconcile() <diff_diff.DesignLock.reconcile>` with
 ``results=``. It must have been made for the results being reported. The report
 then states whether the analysis is ``match`` or ``deviates`` against the design
-lock, names the deviating items and counts the checks that were not run; it does
-not say when the design was fixed, which a lock does not record. See
+lock, names the deviating items and counts the checks that were not run.
+``choices_status`` (estimator, settings, columns, alpha) and ``design_status``
+(the data and the realized design) tell a changed analysis from a study whose
+panel has another shape than the diagnosed one. The report does not
+say when the design was fixed, which a lock does not record. See
 :doc:`design` for the workflow and the "Design reconciliation" section of
 :doc:`/methodology/REPORTING` for the block and its wording.
 

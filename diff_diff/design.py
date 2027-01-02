@@ -67,7 +67,19 @@ import textwrap
 import warnings
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import pandas as pd
@@ -6320,7 +6332,8 @@ class DesignLock(Diagnostic):
         post : str, optional
             0/1 post-period column that goes with ``treatment``.
         estimator_kwargs : dict, optional
-            Extra ``fit()`` keywords the analysis used.
+            Extra ``fit()`` keywords the analysis used. Passing one at its
+            default is the same as leaving it out.
         data : pd.DataFrame, optional
             The analysis data. When given, the data and the realized design
             are checked too.
@@ -6421,11 +6434,20 @@ class DesignLock(Diagnostic):
         if data is not None and not isinstance(data, pd.DataFrame):
             raise TypeError("data must be a pandas DataFrame.")
 
+        # An argument that the lock fills in itself (the columns) has no default
+        # here: unit=None is then another call, not an omission.
+        name = self.estimator_name
+        bound = {*_fit_kwargs_for(name, self.outcome, self.unit, self.time, {}), *_NOT_IN_LOCK}
+        defaults = {key: v for key, v in _fit_defaults(name).items() if key not in bound}
+
         checks = [_compare("estimator_name", self.estimator_name, type(estimator).__name__)]
         checks.extend(_compare_mapping("params", self.params, estimator.get_params()))
         checks.extend(
             _compare_mapping(
-                "estimator_kwargs", self.estimator_kwargs, dict(estimator_kwargs or {})
+                "estimator_kwargs",
+                self.estimator_kwargs,
+                dict(estimator_kwargs or {}),
+                defaults,
             )
         )
         checks.append(_compare("outcome", self.outcome, outcome))
@@ -6435,13 +6457,18 @@ class DesignLock(Diagnostic):
             checks.append(_check_row("alpha", self.alpha, None, _NOT_CHECKED))
         else:
             checks.append(_compare("alpha", self.alpha, getattr(results, "alpha", _ABSENT)))
-        checks.extend(_design_checks(self, data, unit, time, first_treat, treatment, post, outcome))
+        explained: Set[str] = set()
+        checks.extend(
+            _design_checks(
+                self, data, unit, time, first_treat, treatment, post, outcome, explained=explained
+            )
+        )
         if (
             self._n_waves > 1
             and results is not None
             and type(estimator).__name__ == self.estimator_name
         ):
-            _check_fitted_waves(checks, self._n_waves, results)
+            _check_fitted_waves(checks, self._n_waves, results, explained)
 
         deviates = any(check["status"] == _DEVIATES for check in checks)
         return DesignReconciliationResults(
@@ -6451,16 +6478,20 @@ class DesignLock(Diagnostic):
             lock_sha256=self.sha256,
             results=results,
             declared=declared,
+            _explained=frozenset(explained),
         )
 
 
-def _check_fitted_waves(checks: List[Dict[str, Any]], n_waves: int, results: Any) -> None:
+def _check_fitted_waves(
+    checks: List[Dict[str, Any]], n_waves: int, results: Any, explained: Set[str]
+) -> None:
     """Make ``n_cohorts`` deviate when the fit left a wave of a rollout out.
 
     The data can hold every wave while the estimate does not: ``StackedDiD``
     trims an adoption period its event window does not fit around, and a wave
     can have no usable outcomes or no weight. A row that already deviates,
-    because the data hold another number of waves, stays as it is.
+    because the data hold another number of waves, stays as it is. The item is
+    added to ``explained``: its realized value is a text.
     """
     used = len(_waves_in_estimate(results))
     if used == n_waves:
@@ -6471,12 +6502,32 @@ def _check_fitted_waves(checks: List[Dict[str, Any]], n_waves: int, results: Any
                 f"{used} (the fit left out a wave)" if used < n_waves else f"{used} in the fit"
             )
             check["status"] = _DEVIATES
+            explained.add("n_cohorts")
 
 
 def _fmt_cell(value: Optional[float], rate: bool = False) -> str:
     if value is None:
         return "-"
     return _fmt_rate(value) if rate else _fmt_num(value)
+
+
+# The checks on what the analyst chose: these, every parameter and every
+# ``fit()`` keyword. All other checks are on the data and the realized design.
+_CHOICE_ITEMS = frozenset({"estimator_name", "outcome", "unit", "time", "alpha"})
+_COUNTED_ITEMS = frozenset(
+    {"n_units", "is_balanced", "n_treated", "n_cohorts", "n_post_by_cohort", "n_pre"}
+)
+
+
+def _is_choice(item: str) -> bool:
+    return item in _CHOICE_ITEMS or item.startswith(("params.", "estimator_kwargs."))
+
+
+def _is_count(value: Any) -> bool:
+    """An integer, a boolean, or a list of integers that is short enough to print."""
+    if isinstance(value, list):
+        return len(value) <= _ledger_report.MAX_COUNTS and all(type(v) is int for v in value)
+    return type(value) in (int, bool)
 
 
 def _check_row(item: str, locked: Any, realized: Any, status: str) -> Dict[str, Any]:
@@ -6506,16 +6557,32 @@ def _compare(item: str, locked: Any, realized: Any) -> Dict[str, Any]:
 
 
 def _compare_mapping(
-    group: str, locked: Mapping[str, Any], realized: Mapping[str, Any]
+    group: str,
+    locked: Mapping[str, Any],
+    realized: Mapping[str, Any],
+    defaults: Optional[Mapping[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+    """One check per name. A name that only one side has matches when its value
+    is the one in ``defaults``: passing a default is the same call."""
+
+    def is_default(name: str, value: Any) -> bool:
+        if defaults is None or name not in defaults:
+            return False
+        try:
+            return _same(_json_value(defaults[name], name), _json_value(value, name))
+        except ValueError:
+            return False
+
     names = list(locked) + [name for name in realized if name not in locked]
     rows = []
     for name in names:
         item = f"{group}.{name}"
         if name not in realized:
-            rows.append(_check_row(item, locked[name], _ABSENT, _DEVIATES))
+            status = _MATCH if is_default(name, locked[name]) else _DEVIATES
+            rows.append(_check_row(item, locked[name], _ABSENT, status))
         elif name not in locked:
-            rows.append(_check_row(item, _ABSENT, repr(realized[name]), _DEVIATES))
+            status = _MATCH if is_default(name, realized[name]) else _DEVIATES
+            rows.append(_check_row(item, _ABSENT, repr(realized[name]), status))
         else:
             rows.append(_compare(item, locked[name], realized[name]))
     return rows
@@ -6556,6 +6623,23 @@ def _recorded_same(locked: Any, recorded: Any) -> Optional[bool]:
     return _same(locked, recorded)
 
 
+def _fit_defaults(estimator_name: str) -> Dict[str, Any]:
+    """The defaults in the signature of an estimator's ``fit()``; none for a name
+    that is not an estimator of this version."""
+    import diff_diff
+    from diff_diff._deprecation import NOT_SUPPLIED
+
+    fit = getattr(getattr(diff_diff, estimator_name, None), "fit", None)
+    if fit is None:
+        return {}
+    return {
+        name: parameter.default
+        for name, parameter in inspect.signature(fit).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+        and parameter.default is not NOT_SUPPLIED
+    }
+
+
 def _call_differences(
     lock: DesignLock, params: Optional[Dict[str, Any]], arguments: Optional[Dict[str, Any]]
 ) -> Tuple[List[_Named], List[_Named]]:
@@ -6565,8 +6649,6 @@ def _call_differences(
     ``params`` and ``arguments`` are the entry's records. The class is the
     locked one by name. Its data and treatment columns are not compared.
     """
-    import diff_diff
-    from diff_diff._deprecation import NOT_SUPPLIED
     from diff_diff.fit_ledger import _value_record
 
     differs: List[_Named] = []
@@ -6598,13 +6680,7 @@ def _call_differences(
         unknown.append(("arguments", "not recorded"))
         return differs, unknown
 
-    signature = inspect.signature(getattr(diff_diff, lock.estimator_name).fit)
-    defaults = {
-        name: parameter.default
-        for name, parameter in signature.parameters.items()
-        if parameter.default is not inspect.Parameter.empty
-        and parameter.default is not NOT_SUPPLIED
-    }
+    defaults = _fit_defaults(lock.estimator_name)
     expected = {
         **defaults,
         **_fit_kwargs_for(
@@ -6642,8 +6718,13 @@ def _design_checks(
     treatment: Optional[str],
     post: Optional[str],
     outcome: Optional[str] = None,
+    explained: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """The checks that need the analysis data."""
+    """The checks that need the analysis data.
+
+    The items whose realized value is a text that says why they deviate are
+    added to ``explained``.
+    """
     cohorts = sorted(lock.cohort_periods)
     locked: Dict[str, Any] = {
         "data_sha256": lock.data_sha256,
@@ -6756,6 +6837,8 @@ def _design_checks(
                 if item not in realized:
                     problems.setdefault(item, f"could not be read: {exc}")
 
+    if explained is not None:
+        explained.update(problems)
     rows_out = []
     for item, value in locked.items():
         if item in problems:
@@ -7266,6 +7349,19 @@ class DesignReconciliationResults(Diagnostic):
         ``"match"`` when every check that was run matches the lock,
         otherwise ``"deviates"``. The size of a deviation is not graded, and
         checks whose inputs were not passed are ``"not_checked"``.
+        ``choices_status`` and ``design_status`` answer its two questions
+        separately.
+    choices_status : str
+        Whether the analysis is the locked one: the estimator, its
+        parameters, the ``fit()`` keywords, the outcome, unit and time
+        columns and alpha. ``"match"``, ``"deviates"`` or ``"not_checked"``
+        (when none of these checks was run).
+    design_status : str
+        Whether the data and the realized design are those that were
+        diagnosed: every other item. The same three values. A diagnosis uses
+        untreated periods, so the real analysis often has more cohorts or
+        longer post windows, and this is then ``"deviates"`` although the
+        locked analysis was run.
     checks : list of dict
         One entry per reconciled item, with keys ``item``, ``locked``,
         ``realized`` and ``status`` (``"match"``, ``"deviates"`` or
@@ -7291,6 +7387,64 @@ class DesignReconciliationResults(Diagnostic):
     lock_sha256: str
     results: Optional[Any] = field(default=None, repr=False, compare=False)
     declared: bool = True
+    # The items whose realized value is a text that says why they deviate. None
+    # when unknown: a result made by hand, or pickled by an older version.
+    _explained: Optional[FrozenSet[str]] = field(default=None, repr=False, compare=False)
+
+    def _part_status(self, choices: bool) -> str:
+        found = {check["status"] for check in self.checks if _is_choice(check["item"]) == choices}
+        if _DEVIATES in found:
+            return _DEVIATES
+        return _MATCH if _MATCH in found else _NOT_CHECKED
+
+    @property
+    def choices_status(self) -> str:
+        """Whether the analysis is the locked one (estimator, settings, columns, alpha)."""
+        return self._part_status(True)
+
+    @property
+    def design_status(self) -> str:
+        """Whether the data and the realized design are those that were diagnosed."""
+        return self._part_status(False)
+
+    def _design_differences(self) -> List[Dict[str, Any]]:
+        """One record per item of the data and the design that deviates.
+
+        Numbers stand in the record only for the counts of the design. Unit
+        names, digests and explanations, which can quote the data, never do.
+        """
+        records: List[Dict[str, Any]] = []
+        for check in self.checks:
+            item = check["item"]
+            if check["status"] != _DEVIATES or _is_choice(item):
+                continue
+            record: Dict[str, Any] = {"item": item}
+            if self._explained is None or item in self._explained:
+                record["explained"] = True
+            elif item in _COUNTED_ITEMS:
+                values = check["locked"], check["realized"]
+                if all(_is_count(value) for value in values):
+                    record["locked"], record["realized"] = copy.deepcopy(values)
+            records.append(record)
+        return records
+
+    def _ledger_record(self) -> Dict[str, Any]:
+        """What the ``lock`` key of a ``FitLedger`` entry says beside the status."""
+        return {
+            "choices": self.choices_status,
+            "design": self.design_status,
+            "differs": {
+                "choices": [
+                    check["item"]
+                    for check in self.checks
+                    if check["status"] == _DEVIATES and _is_choice(check["item"])
+                ],
+                "design": self._design_differences(),
+            },
+            "not_checked": [
+                check["item"] for check in self.checks if check["status"] == _NOT_CHECKED
+            ],
+        }
 
     def __repr__(self) -> str:
         """Concise string representation."""
@@ -7322,12 +7476,14 @@ class DesignReconciliationResults(Diagnostic):
         Returns
         -------
         Dict[str, Any]
-            The overall status, the lock reconciled against, whether the
-            configuration was declared, and every check. ``results`` is not
-            included.
+            The overall status and that of its two parts, the lock reconciled
+            against, whether the configuration was declared, and every check.
+            ``results`` is not included.
         """
         return {
             "status": self.status,
+            "choices_status": self.choices_status,
+            "design_status": self.design_status,
             "declared": self.declared,
             "label": self.label,
             "lock_sha256": self.lock_sha256,
@@ -7350,6 +7506,15 @@ class DesignReconciliationResults(Diagnostic):
             counts[check["status"]] = counts.get(check["status"], 0) + 1
         # The status is never shown without the checks that were not run.
         skipped = f" - {counts[_NOT_CHECKED]} not checked" if counts[_NOT_CHECKED] else ""
+
+        def part(status: str, choices: bool) -> str:
+            left = sum(
+                1
+                for check in self.checks
+                if check["status"] == _NOT_CHECKED and _is_choice(check["item"]) == choices
+            )
+            return f"{status} - {left} not checked" if left and status != _NOT_CHECKED else status
+
         lines = [
             "=" * width,
             "Design Reconciliation (analysis vs. design lock)".center(width),
@@ -7357,6 +7522,8 @@ class DesignReconciliationResults(Diagnostic):
             "",
             f"{'Locked estimator:':<24} {self.label}",
             f"{'Status:':<24} {self.status}{skipped}",
+            f"{'Analysis choices:':<24} {part(self.choices_status, True)}",
+            f"{'Data and design:':<24} {part(self.design_status, False)}",
             f"{'Configuration:':<24} "
             f"{'declared to reconcile()' if self.declared else 'fitted from the lock'}",
             f"{'Checks:':<24} {counts[_MATCH]} match, {counts[_DEVIATES]} deviate, "

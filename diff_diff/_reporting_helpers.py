@@ -104,6 +104,8 @@ def describe_design_reconciliation(reconciliation: Any) -> Optional[Dict[str, An
     return {
         "status": reconciliation.status,
         "declared": bool(reconciliation.declared),
+        "choices_status": reconciliation.choices_status,
+        "design_status": reconciliation.design_status,
         "label": reconciliation.label,
         "lock_sha256": reconciliation.lock_sha256,
         "n_checks": len(reconciliation.checks),
@@ -114,8 +116,84 @@ def describe_design_reconciliation(reconciliation: Any) -> Optional[Dict[str, An
             {"item": check["item"], "locked": check["locked"], "realized": check["realized"]}
             for check in by_status["deviates"]
         ],
+        "design_differences": reconciliation._design_differences(),
         "not_checked": [check["item"] for check in by_status["not_checked"]],
     }
+
+
+# Later keys of the block: one that an older version saved has none of them.
+_LATER_KEYS = ("choices_status", "design_status", "design_differences")
+
+
+def same_design_reconciliation(block: Dict[str, Any], supplied: Dict[str, Any]) -> bool:
+    """Whether two blocks describe one reconciliation.
+
+    ``supplied`` may come from a report that an older version saved, without
+    the later keys; only then are those left out of the comparison.
+    """
+    if not any(key in supplied for key in _LATER_KEYS):
+        block = {key: value for key, value in block.items() if key not in _LATER_KEYS}
+    return block == supplied
+
+
+_DESIGN_NAMES = {
+    "data_sha256": "the rows of the diagnosed periods",
+    "n_units": "units",
+    "is_balanced": "balanced panel",
+    "n_treated": "treated units",
+    "n_cohorts": "adoption cohorts",
+    "n_post_by_cohort": "post-periods by cohort",
+    "treated_units": "which units are treated",
+    "n_pre": "pre-periods",
+}
+
+
+def _listed(names: List[str], limit: Optional[int]) -> str:
+    if limit is None or len(names) <= limit:
+        return ", ".join(names)
+    return ", ".join(names[:limit]) + f" and {len(names) - limit} more"
+
+
+def design_difference_text(records: List[Dict[str, Any]], limit: Optional[int] = None) -> str:
+    """
+    Sentences on the records of ``DesignReconciliationResults._design_differences``.
+
+    The one wording that the ledger report, ``BusinessReport`` and
+    ``DiagnosticReport`` share. An item whose check ended in a text instead
+    of a value (a column that cannot be read, another calendar, a cohort that
+    the fit left out) is not called a difference of the data.
+    """
+
+    def shown(value: Any) -> str:
+        if isinstance(value, bool):
+            return "yes" if value else "no"
+        if isinstance(value, list):
+            return ", ".join(map(str, value)) or "none"
+        return str(value)
+
+    def name(record: Dict[str, Any]) -> str:
+        found = _DESIGN_NAMES.get(record["item"])
+        if found is None:
+            from diff_diff._ledger_report import code
+
+            found = code(record["item"], 300)
+        if "locked" not in record:
+            return found
+        between = ";" if isinstance(record["locked"], list) else ","
+        realized, locked = shown(record["realized"]), shown(record["locked"])
+        return f"{found} ({realized}{between} diagnosed {locked})"
+
+    differ = [name(record) for record in records if not record.get("explained")]
+    explained = [name(record) for record in records if record.get("explained")]
+    sentences = []
+    if differ:
+        sentences.append(f"Its data differ from the diagnosed panel in: {_listed(differ, limit)}.")
+    if explained:
+        sentences.append(
+            "Not matching the lock for a reason that `DesignLock.reconcile` gives: "
+            f"{_listed(explained, limit)}."
+        )
+    return " ".join(sentences)
 
 
 def render_design_reconciliation(block: Dict[str, Any]) -> str:
@@ -124,18 +202,50 @@ def render_design_reconciliation(block: Dict[str, Any]) -> str:
 
     It states the status, how many checks were run, whether the
     configuration was fitted from the lock or declared, and that the lock
-    does not record when it was made. It does not grade a deviation.
+    does not record when it was made. It does not grade a deviation. When the
+    data or the design deviate it says whether the locked analysis was run,
+    and names the differences; a block saved by an older version, which does
+    not tell the two apart, keeps the older sentence.
     """
     label = block["label"]
+    closing = ""
+    if block["n_not_checked"] == 1:
+        closing = " 1 check was not run."
+    elif block["n_not_checked"] > 1:
+        closing = f" {block['n_not_checked']} checks were not run."
+    closing += " The lock does not record when it was made."
+    differences = block.get("design_differences")
+    if differences:
+        design = {record["item"] for record in differences}
+        choices = [row["item"] for row in block["deviations"] if row["item"] not in design]
+        if choices and block["declared"]:
+            sentence = (
+                f"As declared to reconcile(), the analysis deviates from the choices of "
+                f"design lock '{label}' in: {_listed(choices, 3)}."
+            )
+        elif choices:
+            sentence = (
+                f"The analysis was fitted from design lock '{label}' but deviates from its "
+                f"choices in: {_listed(choices, 3)}."
+            )
+        elif block["declared"]:
+            sentence = (
+                f"As declared to reconcile(), the analysis uses the estimator, settings and "
+                f"columns of design lock '{label}'."
+            )
+        else:
+            sentence = (
+                f"The analysis was fitted from design lock '{label}' with the locked "
+                f"estimator, settings and columns."
+            )
+        return f"{sentence} {design_difference_text(differences, 3)}{closing}"
     n_run = block["n_match"] + block["n_deviates"]
     if block["status"] == "match":
         outcome = f"agrees with it on all {n_run} checks that were run"
         declared_outcome = f"agrees with design lock '{label}' on all {n_run} checks that were run"
     else:
         items = [deviation["item"] for deviation in block["deviations"]]
-        listed = ", ".join(items[:3])
-        if len(items) > 3:
-            listed += f" and {len(items) - 3} more"
+        listed = _listed(items, 3)
         outcome = f"deviates from it on {len(items)} of {n_run} checks that were run: {listed}"
         declared_outcome = (
             f"deviates from design lock '{label}' on {len(items)} of {n_run} checks "
@@ -145,20 +255,22 @@ def render_design_reconciliation(block: Dict[str, Any]) -> str:
         sentence = f"As declared to reconcile(), the analysis {declared_outcome}."
     else:
         sentence = f"The analysis was fitted from design lock '{label}' and {outcome}."
-    n_skipped = block["n_not_checked"]
-    if n_skipped == 1:
-        sentence += " 1 check was not run."
-    elif n_skipped > 1:
-        sentence += f" {n_skipped} checks were not run."
-    return sentence + " The lock does not record when it was made."
+    return sentence + closing
 
 
 def design_reconciliation_lines(block: Dict[str, Any]) -> List[str]:
     """The body of the ``## Design Reconciliation`` section of a full report."""
+    parts = []
+    if "choices_status" in block:
+        parts = [
+            f"- analysis choices: `{block['choices_status']}`",
+            f"- data and design: `{block['design_status']}`",
+        ]
     lines = [
         render_design_reconciliation(block),
         "",
         f"- status: `{block['status']}`",
+        *parts,
         "- configuration: "
         + ("declared to reconcile()" if block["declared"] else "fitted from the lock"),
         f"- checks: {block['n_match']} match, {block['n_deviates']} deviate, "

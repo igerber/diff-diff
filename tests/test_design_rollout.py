@@ -28,6 +28,7 @@ from diff_diff import (
     WooldridgeDiD,
     diagnose_design,
 )
+from diff_diff._reporting_helpers import design_difference_text
 from diff_diff.design import (
     _MDE_CHECK_MARGIN,
     _PRETEST_RECORD,
@@ -997,6 +998,11 @@ class TestFitAndReconcile:
         if expected:
             realized = rows(reconciliation)["n_post_by_cohort"]["realized"]
             assert realized == "consecutive periods are 2 apart, and 1 apart in the diagnosis"
+            assert reconciliation.choices_status == "match"
+            assert design_difference_text(reconciliation._design_differences()) == (
+                "Not matching the lock for a reason that `DesignLock.reconcile` gives: "
+                "post-periods by cohort, pre-periods."
+            )
 
     @pytest.mark.parametrize("missing", [(43, 44), (42,)], ids=["post", "baseline"])
     def test_a_wave_without_usable_outcomes_deviates(self, lock, missing):
@@ -1007,6 +1013,8 @@ class TestFitAndReconcile:
         reconciliation = self.fitted(lock, frame)
         assert deviating(reconciliation) == {"n_cohorts"}
         assert "left out" in rows(reconciliation)["n_cohorts"]["realized"]
+        # The data hold both waves, so no report may call this a difference of the data.
+        assert reconciliation._design_differences() == [{"item": "n_cohorts", "explained": True}]
         frame = real_frame()
         frame.loc[late & (frame["period"] == 43), "y"] = np.nan  # one of two post periods
         assert deviating(self.fitted(lock, frame)) == set()

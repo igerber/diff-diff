@@ -1,5 +1,6 @@
 """The ``design_reconciliation`` block of DiagnosticReport and BusinessReport."""
 
+import dataclasses
 import json
 import warnings
 
@@ -118,6 +119,9 @@ class TestBlock:
         n_checks = len(setup["fitted"].checks)
         assert block == {
             "status": "match",
+            "choices_status": "match",
+            "design_status": "match",
+            "design_differences": [],
             "declared": False,
             "label": "cs",
             "lock_sha256": setup["lock"].sha256,
@@ -240,8 +244,62 @@ class TestProse:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             fewer = setup["lock"].fit(frame[frame["unit"] != frame["unit"].max()], first_treat="g")
-            text = build(BusinessReport, fewer).summary()
-        assert "The analysis was fitted from design lock 'cs' and deviates from it on" in text
+            built = build(BusinessReport, fewer)
+        sentence = (
+            "The analysis was fitted from design lock 'cs' with the locked estimator, settings "
+            "and columns. Its data differ from the diagnosed panel in: the rows of the diagnosed "
+            "periods, units (19, diagnosed 20). The lock does not record when it was made."
+        )
+        assert sentence in built.summary()
+        (caveat,) = [c for c in built.caveats() if c["topic"] == "design_deviation"]
+        assert (caveat["severity"], caveat["message"]) == ("warning", sentence)
+        full = built.full_report()
+        assert "- analysis choices: `match`\n- data and design: `deviates`\n" in full
+
+    def test_sentences_when_the_design_deviates(self):
+        from diff_diff._reporting_helpers import render_design_reconciliation as render
+
+        block = {
+            "status": "deviates",
+            "declared": True,
+            "label": "cs",
+            "n_match": 9,
+            "n_deviates": 4,
+            "n_not_checked": 2,
+            "deviations": [{"item": i} for i in ("n_cohorts", "n_post_by_cohort", "n_pre")],
+            "design_differences": [
+                {"item": "n_cohorts", "locked": 2, "realized": 0},
+                {"item": "n_post_by_cohort", "locked": [2, 1], "realized": []},
+                {"item": "n_pre", "explained": True},
+            ],
+        }
+        design = (
+            " Its data differ from the diagnosed panel in: adoption cohorts (0, diagnosed 2), "
+            "post-periods by cohort (none; diagnosed 2, 1). Not matching the lock for a reason "
+            "that `DesignLock.reconcile` gives: pre-periods. 2 checks were not run. The lock "
+            "does not record when it was made."
+        )
+        assert render(block) == (
+            "As declared to reconcile(), the analysis uses the estimator, settings and columns "
+            "of design lock 'cs'." + design
+        )
+        block["deviations"] = [{"item": f"params.{n}"} for n in "abcd"] + block["deviations"]
+        assert render(block) == (
+            "As declared to reconcile(), the analysis deviates from the choices of design lock "
+            "'cs' in: params.a, params.b, params.c and 1 more." + design
+        )
+        assert render({**block, "declared": False}) == (
+            "The analysis was fitted from design lock 'cs' but deviates from its choices in: "
+            "params.a, params.b, params.c and 1 more." + design
+        )
+        block["design_differences"] = [
+            {"item": name} for name in ("treated_units", "data_sha256", "new`item", "n_pre")
+        ]
+        assert (
+            "in: which units are treated, the rows of the diagnosed periods, `new'item` "
+            in render(block)
+        )
+        assert " and 1 more. 2 checks" in render(block)
 
     def test_more_than_three_deviations_are_counted(self):
         from diff_diff._reporting_helpers import render_design_reconciliation
@@ -352,6 +410,35 @@ class TestBusinessReport:
                 declared.results, design_reconciliation=declared, diagnostics=diagnostics
             )
 
+    @staticmethod
+    def saved_diagnostics(reconciliation, without):
+        """Diagnostics whose block lacks some keys, as a saved one can."""
+        diagnostics = build(DiagnosticReport, reconciliation).run_all()
+        block = diagnostics.schema["design_reconciliation"]
+        kept = {key: value for key, value in block.items() if key not in without}
+        return dataclasses.replace(
+            diagnostics, schema={**diagnostics.schema, "design_reconciliation": kept}
+        )
+
+    LATER = ("choices_status", "design_status", "design_differences")
+
+    def test_diagnostics_of_an_older_version_are_accepted(self, setup):
+        fitted = setup["fitted"]
+        diagnostics = self.saved_diagnostics(fitted, self.LATER)
+        schema = build(BusinessReport, fitted, diagnostics=diagnostics).to_dict()
+        assert schema["design_reconciliation"]["design_status"] == "match"
+
+    @pytest.mark.parametrize("without", [("lock_sha256",), ("lock_sha256", *LATER), LATER[:1]])
+    def test_a_block_that_lacks_anything_else_is_refused(self, setup, without):
+        diagnostics = self.saved_diagnostics(setup["fitted"], without)
+        with pytest.raises(ValueError, match="describe different reconciliations"):
+            build(BusinessReport, setup["fitted"], diagnostics=diagnostics)
+
+    def test_older_diagnostics_of_another_reconciliation_are_refused(self, setup):
+        diagnostics = self.saved_diagnostics(setup["partial"], self.LATER)
+        with pytest.raises(ValueError, match="describe different reconciliations"):
+            build(BusinessReport, setup["declared"], diagnostics=diagnostics)
+
 
 class TestDeclaredTreatedUnits:
     """A lock of declared treated units goes through the same report path."""
@@ -396,5 +483,8 @@ class TestDeclaredTreatedUnits:
         assert block["status"] == "deviates"
         assert "treated_units" in {row["item"] for row in block["deviations"]}
         json.dumps(built.to_dict())
-        assert "deviates from it on 1 of" in built.summary()
-        assert "checks that were run: treated_units." in built.summary()
+        assert block["design_differences"] == [{"item": "treated_units"}]
+        assert (
+            "with the locked estimator, settings and columns. Its data differ from the diagnosed "
+            "panel in: which units are treated. The lock"
+        ) in built.summary()

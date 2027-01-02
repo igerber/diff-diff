@@ -5,6 +5,7 @@ import dataclasses
 import itertools
 import json
 import math
+import pickle
 import re
 import types
 import warnings
@@ -39,6 +40,7 @@ from diff_diff.design import (
     _encode_cell,
     _failed_cell,
     _fmt_range,
+    _is_choice,
     _is_noiseless,
     _json_value,
     _labels_from_zero,
@@ -2125,6 +2127,120 @@ class TestReconcile:
             self.reconcile(lock, "DifferenceInDifferences")
         with pytest.raises(TypeError, match="DataFrame"):
             self.reconcile(lock, DifferenceInDifferences(), data=[1, 2])
+
+    def test_the_two_parts_of_the_status(self, staggered):
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+        other = CallawaySantAnna(control_group="not_yet_treated")
+        fewer = frame[frame["unit"] != frame["unit"].max()]
+
+        def parts(estimator=None, **kwargs):
+            found = self.reconcile(lock, *([estimator] if estimator else []), **kwargs)
+            both = found.choices_status, found.design_status
+            assert (found.status == "deviates") == ("deviates" in both)
+            as_dict = found.to_dict()
+            assert (as_dict["choices_status"], as_dict["design_status"]) == both
+            return both
+
+        assert parts(first_treat="g", data=frame) == ("match", "match")
+        assert parts(other, first_treat="g", data=frame) == ("deviates", "match")
+        assert parts(first_treat="g", data=fewer) == ("match", "deviates")
+        assert parts(other, first_treat="g", data=fewer) == ("deviates", "deviates")
+        assert parts() == ("match", "not_checked")
+        text = self.reconcile(lock, data=frame).summary()
+        assert "Analysis choices:        match - 1 not checked" in text
+        assert "Data and design:         match - 3 not checked" in text
+        assert "Data and design:         not_checked\n" in self.reconcile(lock).summary()
+
+    def test_a_keyword_at_its_default_is_the_same_call(self, staggered):
+        _, lock = staggered
+
+        def check(made, kwargs):
+            found = self.reconcile(made, estimator_kwargs=kwargs)
+            (row,) = [c for c in found.checks if c["item"] == "estimator_kwargs.covariates"]
+            assert found.choices_status == found.status == row["status"]
+            return row["status"]
+
+        explicit = relock(lock, estimator_kwargs={"covariates": None})
+        adjusted = relock(lock, estimator_kwargs={"covariates": ["x"]})
+        assert check(lock, {"covariates": None}) == "match"
+        assert check(explicit, {}) == "match"
+        assert check(explicit, {"covariates": None}) == "match"
+        assert check(lock, {"covariates": ["x"]}) == "deviates"
+        assert check(adjusted, {}) == "deviates"
+        assert check(adjusted, {"covariates": None}) == "deviates"
+        # A name that fit() does not have is never a default.
+        found = self.reconcile(lock, estimator_kwargs={"nope": None})
+        assert deviating(found) == {"estimator_kwargs.nope"}
+
+    def test_a_column_that_the_lock_passes_has_no_default(self, two_group):
+        """DifferenceInDifferences.fit has unit=None, and the lock passes its unit column."""
+        frame, lock = two_group
+        declared = dict(treatment="treated", post="post", data=frame)
+        for kwargs, expected in (
+            ({"unit": None}, {"estimator_kwargs.unit"}),
+            ({"covariates": None}, set()),
+        ):
+            found = self.reconcile(
+                lock, DifferenceInDifferences(), estimator_kwargs=kwargs, **declared
+            )
+            assert deviating(found) == expected
+            assert found.choices_status == ("deviates" if expected else "match")
+
+    def test_every_item_belongs_to_one_part(self, staggered):
+        _, lock = staggered
+        design_items = {
+            "data_sha256",
+            "n_units",
+            "is_balanced",
+            "n_treated",
+            "n_cohorts",
+            "n_post_by_cohort",
+            "treated_units",
+            "n_pre",
+        }
+        lock = relock(lock, estimator_kwargs={"covariates": ["x"]})
+        items = {check["item"] for check in self.reconcile(lock).checks}
+        assert "estimator_kwargs.covariates" in items
+        chosen = {item for item in items if _is_choice(item)}
+        assert items - chosen == design_items - {"treated_units", "n_pre"}
+        assert not any(_is_choice(item) for item in design_items)
+
+    def test_design_differences(self, staggered):
+        panel, lock = staggered
+        frame = analysis_frame(panel)
+
+        def differences(data, **kwargs):
+            found = self.reconcile(lock, data=data, **kwargs)
+            return {r.pop("item"): r for r in found._design_differences()}, found
+
+        last = frame["unit"].max()
+        records, _ = differences(frame[frame["unit"] != last])
+        assert records == {
+            "data_sha256": {},
+            "n_units": {"locked": lock.n_units, "realized": lock.n_units - 1},
+        }
+        records, _ = differences(frame.drop(index=frame.index[-1]))
+        assert records["is_balanced"] == {"locked": True, "realized": False}
+        # A changed fingerprint and one that could not be read are both texts.
+        records, found = differences(frame.drop(columns="y"))
+        assert records == {"data_sha256": {"explained": True}}
+        # Without the field (a result of an older version) nothing is claimed.
+        old = pickle.loads(pickle.dumps(found))
+        del old.__dict__["_explained"]
+        assert old._design_differences() == [{"item": "data_sha256", "explained": True}]
+        records, found = differences(frame, first_treat="nope")
+        assert set(records) == {"n_treated", "n_cohorts", "n_post_by_cohort"}
+        assert all(record == {"explained": True} for record in records.values())
+        assert "nope" not in json.dumps(found._design_differences())
+
+    @pytest.mark.parametrize("n, kept", [(20, True), (21, False)])
+    def test_a_long_list_of_counts_is_named_only(self, n, kept):
+        row = {"item": "n_post_by_cohort", "locked": [1], "realized": [2] * n}
+        found = DesignReconciliationResults(
+            "deviates", [dict(row, status="deviates")], "cs", "ab", _explained=frozenset()
+        )
+        assert found._design_differences() == [row if kept else {"item": "n_post_by_cohort"}]
 
     def test_results_contract(self, staggered):
         _, lock = staggered

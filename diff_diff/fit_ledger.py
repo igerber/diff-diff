@@ -93,7 +93,7 @@ if TYPE_CHECKING:
 
 __all__ = ["FitLedger"]
 
-_SCHEMA_VERSION = "1.3"
+_SCHEMA_VERSION = "1.4"
 
 if sys.version_info >= (3, 14):
     import annotationlib
@@ -3174,13 +3174,17 @@ class _user_fit:
 
     def _add_lock(self, draft: _Draft) -> None:
         """Which design lock ran the fit, and what its checks found (None when
-        the call failed)."""
+        the call failed). Never raises: the fit has succeeded by now."""
         if self.lock_sha256 is None:
             return
-        status = None
-        if draft.body["status"] == "ok":
-            status = next((getattr(obj, "status", None) for obj in self._links), None)
-        draft.body["lock"] = {"sha256": self.lock_sha256, "status": status}
+        found = self._links[0] if self._links and draft.body["status"] == "ok" else None
+        record = {"sha256": self.lock_sha256, "status": getattr(found, "status", None)}
+        if found is not None:
+            try:
+                record.update(found._ledger_record())
+            except Exception as exc:  # noqa: BLE001
+                draft.notes.append(_note(exc, "lock: "))
+        draft.body["lock"] = record
 
     def _add_linked_coefficients(self, draft: _Draft) -> None:
         """An ``event_study()`` entry holds its inner fit's result, a scalar

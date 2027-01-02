@@ -58,6 +58,7 @@ from diff_diff._reporting_helpers import (
     is_staggered_ddd,
     render_design_reconciliation,
     results_design,
+    same_design_reconciliation,
     stacked_control_cutoff_wording,
 )
 from diff_diff.diagnostic_report import (
@@ -324,7 +325,10 @@ class BusinessReport:
                 supplied = diagnostics.schema.get("design_reconciliation")
             else:
                 supplied = describe_design_reconciliation(diagnostics._design_reconciliation)
-            if supplied is not None and supplied != self._design_reconciliation:
+            assert self._design_reconciliation is not None
+            if supplied is not None and not same_design_reconciliation(
+                self._design_reconciliation, supplied
+            ):
                 raise ValueError(
                     "design_reconciliation= and the reconciliation carried by "
                     "diagnostics= describe different reconciliations. Pass the "

@@ -1297,7 +1297,10 @@ Top-level keys emitted by `BusinessReport.to_dict()`
   `DesignReconciliationResults` from `DesignLock.fit` or
   `DesignLock.reconcile(..., results=...)`, made for the reported results).
   Fields: `status` (`"match"` | `"deviates"` - the reconcile vocabulary,
-  not a check status), `declared` (`False` when the lock fitted the
+  not a check status), `choices_status` (estimator, settings, columns,
+  alpha) and `design_status` (data and realized design), which tell a
+  changed analysis from a study whose panel has another shape than the
+  diagnosed one, `design_differences`, `declared` (`False` when the lock fitted the
   analysis itself), `label`, `lock_sha256`, `n_checks`, `n_match`,
   `n_deviates`, `n_not_checked`, `deviations` (item / locked / realized),
   `not_checked`. `match` means agreement on the checks that were run; a
