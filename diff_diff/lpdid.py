@@ -674,7 +674,7 @@ class LPDiD(BaseEstimator):
         """
         if survey_design is None or (survey_design.psu is None and self.cluster is False):
             return None
-        psu = survey_design.psu or wn["_cluster"]
+        psu = wn["_cluster"] if survey_design.psu is None else survey_design.psu
         columns = list(dict.fromkeys([*self._survey_columns(survey_design), wn["_cluster"]]))
         labels = [psu] if survey_design.strata is None else [survey_design.strata, psu]
         return panel[columns].drop_duplicates(labels)
@@ -689,7 +689,7 @@ class LPDiD(BaseEstimator):
         n = len(sample)
         rows = sample
         if psus is not None:
-            labels = [survey_design.psu or wn["_cluster"]]
+            labels = [wn["_cluster"] if survey_design.psu is None else survey_design.psu]
             if survey_design.strata is not None:
                 labels.insert(0, survey_design.strata)
             present = pd.MultiIndex.from_frame(sample[labels])

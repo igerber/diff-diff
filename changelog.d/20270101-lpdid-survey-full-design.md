@@ -4,4 +4,5 @@
   PSU, and its variance was missing from the standard error (0.356 instead of 0.497 in the example of
   the issue). Strata, PSU counts, FPC, lonely-PSU rule and degrees of freedom now come from the whole
   panel, as with `SurveyDesign.subpopulation()`. Estimates do not change, and neither do fits in which
-  every PSU has a row at every horizon.
+  every PSU has a row at every horizon. With `cluster=False` and no PSU column,
+  each row is still its own PSU and the design is the one of the rows used.
