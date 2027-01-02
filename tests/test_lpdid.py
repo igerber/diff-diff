@@ -2417,6 +2417,155 @@ class TestLPDiDSurvey:
             }
         )
 
+    # --- PSUs without a row at a horizon (#1465) ---
+    @staticmethod
+    def _panel_with_absent_psus():
+        """20 strata of 2 PSUs, 10 treated from period 5. In 12 strata the second PSU is
+        interviewed in periods 4 and 5 only, so it has no row at horizon 1."""
+        rng = np.random.default_rng(3)
+        shock = rng.normal(size=(40, 9))
+        rows = []
+        for p in range(40):
+            s = p // 2
+            for u in range(4):
+                level = rng.normal()
+                for t in range(1, 9):
+                    if p % 2 and s % 10 < 6 and t not in (4, 5):
+                        continue
+                    d = int(s < 10 and t >= 5)
+                    y = level + shock[p, t] + 2 * d + 0.3 * rng.normal()
+                    rows.append((4 * p + u, p, s, t, d, y, 1.0))
+        return pd.DataFrame(rows, columns=["unit", "psu", "stratum", "time", "treat", "y", "w"])
+
+    @pytest.mark.parametrize("lonely_psu", ["remove", "certainty", "adjust"])
+    @pytest.mark.parametrize("weights", ["w", None])
+    @pytest.mark.parametrize("nest", [False, True])
+    def test_absent_psus_stay_in_the_design(self, lonely_psu, weights, nest):
+        df = self._panel_with_absent_psus()
+        if nest:
+            df["psu"] %= 2
+        design = SurveyDesign(
+            weights=weights, strata="stratum", psu="psu", lonely_psu=lonely_psu, nest=nest
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no stratum has a single PSU
+            warnings.filterwarnings("ignore", message="Both survey_design.psu and cluster")
+            res = LPDiD(pre_window=2, post_window=2).fit(df, survey_design=design, **_FIT_KW)
+        row = res.event_study.set_index("horizon").loc[1]
+
+        # By hand: the regression of the rows at horizon 1, with a score of zero elsewhere
+        y = df.pivot(index="unit", columns="time", values="y")
+        unit = df.drop_duplicates("unit").set_index("unit")
+        stratum = unit["stratum"].reindex(y.index)
+        rows = []
+        for t in range(2, 8):
+            diff = (y[t + 1] - y[t - 1]).dropna()
+            treated = stratum.loc[diff.index] < 10
+            keep = ~treated | (t == 5)  # clean controls, and the entry of the treated
+            rows += [(u, t, float(treated[u]), diff[u]) for u in diff.index[keep]]
+        sample = pd.DataFrame(rows, columns=["unit", "t", "d", "dy"])
+        x = pd.get_dummies(sample["t"]).assign(d=sample["d"]).to_numpy(dtype=float)
+        bread = np.linalg.inv(x.T @ x)
+        beta = bread @ x.T @ sample["dy"].to_numpy()
+        score = (x @ bread)[:, -1] * (sample["dy"].to_numpy() - x @ beta)
+        by_psu = np.zeros((20, 2))
+        np.add.at(by_psu, (sample["unit"] // 8, sample["unit"] // 4 % 2), score)
+        variance = 2 * ((by_psu - by_psu.mean(axis=1, keepdims=True)) ** 2).sum()
+
+        assert row["coefficient"] == pytest.approx(beta[-1], abs=1e-10)
+        assert row["se"] == pytest.approx(np.sqrt(variance), rel=1e-10)
+        assert row["n_clusters"] == 28
+
+    def test_census_stays_a_census_without_some_of_its_psus(self):
+        """Full enumeration leaves no sampling variance, also where a PSU has no row."""
+        df = self._panel_with_absent_psus().assign(fpc=2)
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+        res = LPDiD(pre_window=2, post_window=2).fit(df, survey_design=design, **_FIT_KW)
+        rows = res.event_study.set_index("horizon")
+        np.testing.assert_allclose(rows.loc[[0, 1, 2], "se"], 0.0, atol=1e-12)
+
+    def test_absent_psus_with_strata_in_the_weight_column(self):
+        df = self._panel_with_absent_psus()
+        df["w"] = df["stratum"] + 1.0
+        fits = [
+            LPDiD(pre_window=2, post_window=2).fit(
+                df, survey_design=SurveyDesign(weights="w", strata=strata, psu="psu"), **_FIT_KW
+            )
+            for strata in ("w", "stratum")
+        ]
+        pd.testing.assert_frame_equal(fits[0].event_study, fits[1].event_study)
+
+    def test_absent_psus_with_a_period_outside_the_domain(self):
+        """Entries without a control of positive weight leave the domain, not the design."""
+        df = self._panel_with_absent_psus()
+        late = df["stratum"].eq(9) & df["time"].eq(5)
+        df.loc[late, "treat"] = 0  # stratum 9 enters in period 6
+        df.loc[df["stratum"].eq(19), "w"] = 0.0
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        never = df["stratum"].ge(10) & df["time"].eq(7)
+        rows = []
+        # The controls of period 7 that are left have weight zero, or there are none
+        for gone in (never & df["stratum"].ne(19), never):
+            with pytest.warns(UserWarning, match="no clean control"):
+                res = LPDiD(pre_window=2, post_window=2).fit(
+                    df[~gone], survey_design=design, **_FIT_KW
+                )
+            rows.append(res.to_dataframe("event_study").set_index("event_time").loc[1])
+        for column in ("att", "se", "df"):
+            assert rows[0][column] == pytest.approx(rows[1][column], rel=1e-10), column
+        assert np.isfinite(rows[0]["se"]) and rows[0]["df"] == 20
+
+    def test_labels_above_2_53_stay_apart_in_a_panel_with_gaps(self):
+        df = self._panel_with_absent_psus()
+        df = df[~(df["unit"].eq(159) & df["time"].eq(3))]  # a gap inside one unit's periods
+        fits = []
+        for offset in (0, 2**53):
+            shifted = df.assign(psu=df["psu"] + offset, stratum=df["stratum"] + offset)
+            design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+            fits.append(
+                LPDiD(pre_window=2, post_window=2).fit(shifted, survey_design=design, **_FIT_KW)
+            )
+        pd.testing.assert_frame_equal(
+            fits[0].to_dataframe("event_study"), fits[1].to_dataframe("event_study")
+        )
+        assert fits[0].se == fits[1].se
+
+    @pytest.mark.parametrize("noise", [0.0, 0.1])
+    def test_rounding_level_survey_se_is_withheld(self, noise):
+        """Without noise and effect, the standard errors are only rounding error."""
+        df = self._panel_with_absent_psus()
+        eps = np.random.default_rng(0).normal(size=len(df))
+        df["y"] = df["unit"] + df["time"] ** 2 + noise * eps
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = LPDiD(pre_window=2, post_window=2).fit(df, survey_design=design, **_FIT_KW)
+        messages = [str(w.message) for w in caught if "rounding level" in str(w.message)]
+        rows = res.event_study[res.event_study["horizon"] != -1]
+        inference = ["se", "t_stat", "p_value", "conf_low", "conf_high"]
+        for table in (rows, res.pooled):
+            if noise:
+                assert np.isfinite(table[inference].to_numpy()).all()
+            else:
+                assert np.abs(table["coefficient"]).max() < 1e-10
+                assert np.isnan(table[inference].to_numpy()).all()
+        assert len(messages) == (0 if noise else 1)
+        if not noise:
+            assert "horizon 1" in messages[0] and np.isnan(res.p_value)
+
+    def test_pooled_window_keeps_absent_psus(self):
+        df = self._panel_with_absent_psus()
+        design = dict(weights="w", strata="stratum", psu="psu")
+        fits = [
+            LPDiD(pre_window=2, post_window=2).fit(
+                df, survey_design=SurveyDesign(**design, lonely_psu=rule), **_FIT_KW
+            )
+            for rule in ("remove", "adjust")
+        ]
+        # The rule is for strata with one PSU, and the design has none
+        assert fits[0].se == fits[1].se
+        assert fits[0].n_clusters == 28
+
     # --- rejection paths ---
     def test_rejects_survey_with_reweight(self):
         # The reweight (equally-weighted / RA) path has no validated survey reference.

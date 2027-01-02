@@ -68,6 +68,7 @@ _NONABSORB_FIXTURE_AVAILABLE = NA_GOLDEN_PATH.is_file() and NA_PANEL_PATH.is_fil
 # c(estimate, SE, df, n_psu) per horizon / pooled row.
 SURVEY_GOLDEN_PATH = _DATA / "lpdid_survey_golden.json"
 SURVEY_PANEL_PATH = _DATA / "lpdid_survey_panel.csv"
+SURVEY_DOMAIN_GOLDEN_PATH = _DATA / "lpdid_survey_domain_golden.json"
 _SURVEY_FIXTURE_AVAILABLE = SURVEY_GOLDEN_PATH.is_file() and SURVEY_PANEL_PATH.is_file()
 
 # Library regression-adjustment influence-function SE per horizon (reweight=True,
@@ -417,8 +418,9 @@ class TestLPDiDSurveyParityR:
     * **covariate** — direct covariate inclusion vs ``svyglm(Dy ~ tr + x +
       factor(time), ...)`` (emits the Appendix B.2.2 homogeneity warning).
 
-    Each clean LP-DiD horizon uses a FRESH ``svydesign`` over that horizon's sample,
-    matching the library's per-sample ``survey_design.resolve(sample)``. The
+    Each clean LP-DiD horizon uses a FRESH ``svydesign`` over that horizon's sample. Every
+    PSU has rows there, so this is the design of the whole panel
+    (:class:`TestLPDiDSurveyDomainParityR` has PSUs without rows). The
     clean-sample construction is independently alexCardazzi-cross-checked inside the
     generator (the UNWEIGHTED VW event study matches to <1e-8); ``svyglm`` supplies the
     survey variance, so it is the reference (no separate survey package gate needed).
@@ -587,3 +589,33 @@ class TestLPDiDSurveyParityR:
             survey_panel, outcome="y", unit="unit", time="time", treatment="treat"
         )
         assert abs(float(res_survey.att) - float(res_unweighted.att)) > 1e-3
+
+
+class TestLPDiDSurveyDomainParityR:
+    """Horizons at which whole PSUs have no row (#1465), vs ``svyglm`` on ``subset()`` of the
+    design of the whole panel: ``Rscript benchmarks/R/generate_lpdid_survey_domain_golden.R``.
+    """
+
+    @pytest.mark.parametrize("variant", ["full", "units", "covariate"])
+    def test_event_study(self, survey_panel: pd.DataFrame, variant: str) -> None:
+        if not SURVEY_DOMAIN_GOLDEN_PATH.exists():
+            pytest.skip("run `Rscript benchmarks/R/generate_lpdid_survey_domain_golden.R`")
+        golden = json.loads(SURVEY_DOMAIN_GOLDEN_PATH.read_text())[variant]
+        few = survey_panel["psu"].isin([2, 3, 14])
+        panel = survey_panel[~few | survey_panel["time"].isin([4, 5, 6])]
+        design = {} if variant == "units" else {"strata": "stratum", "psu": "psu", "fpc": "fpc"}
+        res = TestLPDiDSurveyParityR._fit(
+            panel,
+            SurveyDesign(weights="weight", **design),
+            covariates=["x"] if variant == "covariate" else None,
+        )
+        rows = res.event_study.set_index("horizon")
+        df = res.to_dataframe("event_study").set_index("event_time")["df"]
+        n_psu = panel["unit"].nunique() if variant == "units" else 14
+        for h, (estimate, se) in golden.items():
+            row = rows.loc[int(h)]
+            assert row["coefficient"] == pytest.approx(estimate, abs=1e-9), h
+            assert row["se"] == pytest.approx(se, rel=1e-9), h
+            assert df.loc[int(h)] == n_psu - (1 if variant == "units" else 4), h
+        # The count next to the estimate is the one of the PSUs with a row
+        assert rows.loc[4, "n_clusters"] < n_psu == rows.loc[0, "n_clusters"]

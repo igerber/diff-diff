@@ -42,7 +42,9 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    Taylor-linearization standard errors with optional finite-population
    correction and lonely-PSU handling) are supported on the variance-weighted
    default path via the ``survey_design`` argument to ``fit()`` (pass a
-   :class:`~diff_diff.SurveyDesign`); ``df = n_PSU - n_strata``. The
+   :class:`~diff_diff.SurveyDesign`); ``df = n_PSU - n_strata``. PSUs without a row at
+   a horizon stay in the design there (except with ``cluster=False`` and no PSU
+   column, where each row is its own PSU). The
    reweighted / regression-adjustment path, replicate-weight designs, and
    non-pweight (fweight/aweight) types are not supported with a survey
    design. A treated entry of positive weight needs a clean control of positive

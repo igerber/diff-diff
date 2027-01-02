@@ -678,6 +678,8 @@ class RoundingScreen:
         "quantile": "the effect at quantile",
         "bad_control": "ATT_X(g,t)",
         "ring": "the spillover effect in ring",
+        "horizon": "horizon",
+        "window": "the pooled window",
     }
 
     def __init__(
