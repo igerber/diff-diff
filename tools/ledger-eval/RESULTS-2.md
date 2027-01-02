@@ -117,10 +117,11 @@ the tables below. Whether the lock came before the first real estimate is left t
 runs with an earlier fit, which were read; those decisions are archived with the runs as
 `hand-checks/by_hand.json`. All other values of sections, locks, records and the own text are the same.
 
-The harness in the commit that added this file made the tables
-(`git log --diff-filter=A -- tools/ledger-eval/RESULTS-2.md`); a later one asks for new judge
-answers. To make them again, check out that commit, put a copy of the archived set at `runs/main-2`
-and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
+The harness of commit `9457022c1bd028abe0651ab586d782b031f09335` made the tables; the one on main is
+later and asks for new judge answers. That commit is in the history of pull request 1507 and not on
+main: `git fetch origin pull/1507/head` gets it, and the archive of the runs has a copy of its harness
+(`harness-9457022c1/`). To make the tables again, check out that commit, put a copy of the archived
+set at `runs/main-2` and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
 
 | Issue | Effect on these results |
 |---|---|
