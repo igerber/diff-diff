@@ -4760,7 +4760,8 @@ the finite-dimensional `p_0` is handled by the variance correction below.
 - All-pre-treatment estimable cells: the fit survives (≥1 finite cell) but the
   simple aggregation's empty-post-treatment branch NaNs the overall ATT behind
   its own UserWarning; per-cell pre-treatment estimates stay reported.
-- Missing data: per-cell complete cases (see the weighting-split Note); the
+- Missing data: per-cell complete cases (Note "Per-cell
+  complete cases, whole-cohort weights"); the
   paper does not address missing data. A missing outcome (`NaN`, or `pd.NA`
   in a nullable column, which arrives as `NaN`) is accepted and reported by a
   `UserWarning` at entry; an infinite outcome is refused with `ValueError` at

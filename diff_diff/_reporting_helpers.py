@@ -320,7 +320,8 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             "name": "overall ATT (cohort-size-weighted average of ATT(g,t))",
             "definition": (
                 "A cohort-size-weighted average of group-time ATTs "
-                "``ATT(g, t)`` across post-treatment cells (``t >= g``). "
+                "``ATT(g, t)`` across post-treatment cells "
+                "(``t >= g - anticipation``; ``t >= g`` when anticipation is 0). "
                 "``att`` is the simple-aggregation headline regardless "
                 "of aggregation choices; event-study and group tables are "
                 "produced post-fit via "

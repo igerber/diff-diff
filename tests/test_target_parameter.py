@@ -63,6 +63,8 @@ class TestTargetParameterPerEstimator:
         assert tp["aggregation"] == "simple"
         assert tp["headline_attribute"] == "att"
         assert "ATT(g,t)" in tp["name"] or "ATT(g, t)" in tp["definition"]
+        # The headline averages the anticipation cells too.
+        assert "t >= g - anticipation" in tp["definition"]
 
     def test_sun_abraham(self):
         tp = describe_target_parameter(_minimal_result("SunAbrahamResults"))

@@ -17,3 +17,8 @@
     observations is then not their total effect.
   - Refit results of unbalanced panels that were saved with an earlier version before calling
     `aggregate()` on them: their stored estimates and jackknife replicates have the old weights.
+
+### Fixed
+- **`BusinessReport` and `DiagnosticReport` on `CallawaySantAnna` fits with `anticipation`**: the
+  description of the overall ATT named the cells `t >= g`; it averages the cells from
+  `g - anticipation` on.
