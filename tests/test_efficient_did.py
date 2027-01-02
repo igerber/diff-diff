@@ -2190,6 +2190,167 @@ class TestLastCohortControl:
         assert 7 not in result.groups
 
 
+class TestEfficientDiDLastCohortZeroWeight:
+    """Regression tests for #1511: control_group='last_cohort' must pick last_g
+    from treatment cohorts with positive survey weight."""
+
+    @staticmethod
+    def _make_panel(
+        cohorts=(0, 3, 4, 5),
+        zero_cohorts=(5,),
+        n_per_cohort=10,
+        periods=range(1, 6),
+        seed=1,
+    ):
+        rng = np.random.default_rng(seed)
+        n_units = len(cohorts) * n_per_cohort
+        units = pd.DataFrame(
+            {
+                "unit": range(n_units),
+                "g": np.repeat(list(cohorts), n_per_cohort),
+                "a": rng.normal(size=n_units),
+            }
+        )
+        units["w"] = np.where(units["g"].isin(zero_cohorts), 0, 2)
+        df = units.merge(pd.DataFrame({"time": list(periods)}), how="cross")
+        df["y"] = (
+            df["a"]
+            + rng.normal(size=len(df)) * 0.5
+            + (df["g"] > 0) * (df["time"] >= df["g"]) * df["g"]
+            + 0.3 * df["time"] * (df["g"] == 0)
+        )
+        return df
+
+    @pytest.mark.parametrize("pt_assumption", ["post", "all"])
+    def test_with_never_treated_matches_positive_weight_subset(self, pt_assumption):
+        df = self._make_panel(cohorts=(0, 3, 4, 5), zero_cohorts=(5,))
+        df_pos = df[df["w"] > 0].copy()
+
+        res_full = EfficientDiD(control_group="last_cohort", pt_assumption=pt_assumption).fit(
+            df, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+        )
+        res_pos = EfficientDiD(control_group="last_cohort", pt_assumption=pt_assumption).fit(
+            df_pos, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+        )
+
+        assert res_full.groups == [3]
+        assert res_full.time_periods == [1, 2, 3]
+        assert res_full.groups == res_pos.groups
+        assert res_full.time_periods == res_pos.time_periods
+        assert res_full.att == pytest.approx(res_pos.att, rel=1e-12, abs=1e-12)
+        assert set(res_full.group_time_effects.keys()) == set(res_pos.group_time_effects.keys())
+        for gt in res_full.group_time_effects:
+            assert res_full.group_time_effects[gt]["effect"] == pytest.approx(
+                res_pos.group_time_effects[gt]["effect"], rel=1e-12, abs=1e-12
+            )
+        # Zero-weight units stay in the survey design for variance estimation.
+        assert res_full.n_treated_units + res_full.n_control_units == 40
+        assert res_full.survey_metadata is not None
+        assert res_full.survey_metadata.df_survey == 39
+
+    @pytest.mark.parametrize("pt_assumption", ["post", "all"])
+    def test_without_never_treated_matches_positive_weight_subset(self, pt_assumption):
+        df = self._make_panel(cohorts=(3, 4, 5), zero_cohorts=(5,))
+        df_pos = df[df["w"] > 0].copy()
+
+        res_full = EfficientDiD(control_group="last_cohort", pt_assumption=pt_assumption).fit(
+            df, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+        )
+        res_pos = EfficientDiD(control_group="last_cohort", pt_assumption=pt_assumption).fit(
+            df_pos, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+        )
+
+        assert res_full.groups == [3]
+        assert res_full.time_periods == [1, 2, 3]
+        assert res_full.att == pytest.approx(res_pos.att, rel=1e-12, abs=1e-12)
+        for gt in res_full.group_time_effects:
+            assert res_full.group_time_effects[gt]["effect"] == pytest.approx(
+                res_pos.group_time_effects[gt]["effect"], rel=1e-12, abs=1e-12
+            )
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "aweight", "fweight"])
+    def test_all_weight_types_match_positive_weight_subset(self, weight_type):
+        df = self._make_panel(cohorts=(0, 3, 4, 5), zero_cohorts=(5,))
+        df_pos = df[df["w"] > 0].copy()
+
+        design = SurveyDesign(weights="w", weight_type=weight_type)
+        res_full = EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+            df, "y", "unit", "time", "g", survey_design=design
+        )
+        res_pos = EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+            df_pos, "y", "unit", "time", "g", survey_design=design
+        )
+
+        assert res_full.groups == [3]
+        assert res_full.time_periods == [1, 2, 3]
+        assert res_full.att == pytest.approx(res_pos.att, rel=1e-12, abs=1e-12)
+
+    def test_subpopulation_with_strata_and_psu_retains_design(self):
+        df = self._make_panel(cohorts=(0, 3, 4, 5), zero_cohorts=(), n_per_cohort=12)
+        # 2 strata, 6 PSUs per stratum (4 units per PSU) so each stratum spans cohorts.
+        unit_ids = np.sort(df["unit"].unique())
+        stratum_map = {u: int(u % 2) for u in unit_ids}
+        psu_map = {u: int((u % 2) * 10 + (u % 12) // 2) for u in unit_ids}
+        df["stratum"] = df["unit"].map(stratum_map)
+        df["psu"] = df["unit"].map(psu_map)
+        df["w"] = 2.0
+
+        base_design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        sub_design, df_sub = base_design.subpopulation(df, df["g"] != 5)
+        df_pos = df[df["g"] != 5].copy()
+
+        res_sub = EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+            df_sub, "y", "unit", "time", "g", survey_design=sub_design
+        )
+        res_pos = EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+            df_pos, "y", "unit", "time", "g", survey_design=base_design
+        )
+
+        assert res_sub.groups == [3]
+        assert res_sub.time_periods == [1, 2, 3]
+        assert res_sub.att == pytest.approx(res_pos.att, rel=1e-12, abs=1e-12)
+        assert res_sub.survey_metadata is not None
+        assert res_sub.survey_metadata.n_strata == 2
+        assert res_sub.survey_metadata.n_psu == 12
+        assert res_sub.survey_metadata.df_survey == 10
+
+    def test_multiple_trailing_zero_weight_cohorts_and_anticipation(self):
+        df = self._make_panel(cohorts=(0, 3, 4, 5, 6), zero_cohorts=(5, 6), periods=range(1, 7))
+        df_pos = df[df["w"] > 0].copy()
+
+        res_full = EfficientDiD(
+            control_group="last_cohort", pt_assumption="post", anticipation=1
+        ).fit(df, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w"))
+        res_pos = EfficientDiD(
+            control_group="last_cohort", pt_assumption="post", anticipation=1
+        ).fit(df_pos, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w"))
+
+        assert res_full.groups == [3]
+        assert res_full.time_periods == [1, 2]
+        assert res_full.att == pytest.approx(res_pos.att, rel=1e-12, abs=1e-12)
+
+    def test_only_one_positive_weight_treatment_cohort_raises(self):
+        df = self._make_panel(cohorts=(0, 3, 5), zero_cohorts=(5,))
+        with pytest.raises(ValueError, match="Only one treatment cohort"):
+            EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+                df, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+            )
+
+    def test_partial_positive_weight_in_latest_cohort_still_selected(self):
+        df = self._make_panel(cohorts=(0, 3, 4, 5), zero_cohorts=())
+        last_units = sorted(df.loc[df["g"] == 5, "unit"].unique())
+        # Zero out most, but not all, units in the latest cohort.
+        df.loc[df["unit"].isin(last_units[:-2]), "w"] = 0
+
+        res = EfficientDiD(control_group="last_cohort", pt_assumption="post").fit(
+            df, "y", "unit", "time", "g", survey_design=SurveyDesign(weights="w")
+        )
+
+        assert res.groups == [3, 4]
+        assert 5 not in res.groups
+        assert res.time_periods == [1, 2, 3, 4]
+
+
 class TestBalanceE:
     """Test balance_e event study balancing."""
 
