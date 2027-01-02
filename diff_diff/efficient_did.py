@@ -430,6 +430,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         cohort as pseudo-never-treated and drops periods at
         ``t >= last_g - anticipation`` so the pseudo-control's
         pre-treatment window excludes anticipation-contaminated periods.
+        With survey weights, ``last_g`` is chosen from treatment cohorts
+        with positive total survey weight; any zero-weighted cohorts at or
+        after ``last_g`` are excluded from ``treatment_groups`` while
+        remaining in the survey design for variance estimation.
         Distinct from CallawaySantAnna's ``"not_yet_treated"`` — see
         REGISTRY.md for details.
     n_bootstrap : int, default 0
@@ -844,35 +848,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         n_treated_units = int((unit_info[first_treat] > 0).sum())
         n_control_units = int(unit_info[nt_col].sum())
 
-        # Control group logic
-        if self.control_group == "last_cohort":
-            # Always reclassify last cohort as pseudo-control when requested
-            if not treatment_groups:
-                raise ValueError(
-                    "No treated cohorts found. control_group='last_cohort' requires "
-                    "at least 2 treatment cohorts."
-                )
-            last_g = max(treatment_groups)
-            treatment_groups = [g for g in treatment_groups if g != last_g]
-            if not treatment_groups:
-                raise ValueError("Only one treatment cohort; cannot use last_cohort control.")
-            effective_last = last_g - self.anticipation
-            time_periods = [t for t in time_periods if t < effective_last]
-            if len(time_periods) < 2:
-                raise ValueError(
-                    "Fewer than 2 time periods remain after trimming for last_cohort control."
-                )
-            unit_info.loc[unit_info[first_treat] == last_g, first_treat] = 0
-            unit_info.loc[unit_info[first_treat] == 0, nt_col] = True
-            n_treated_units = int((unit_info[first_treat] > 0).sum())
-            n_control_units = int(unit_info[nt_col].sum())
-        elif n_control_units == 0:
-            raise ValueError(
-                "No never-treated units found. Use control_group='last_cohort' "
-                "to use the last treatment cohort as a pseudo-control."
-            )
-
-        # ----- Prepare data -----
+        # ----- Unit alignment and survey weights -----
         all_units = sorted(df[unit].unique())
         n_units = len(all_units)
 
@@ -885,18 +861,68 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         # Build unit-level ResolvedSurveyDesign once (avoids repeated
         # construction in _compute_survey_eif_se and ensures consistent
         # unit-level df for safe_inference t-distribution).
+        unit_level_weights: Optional[np.ndarray] = None
         if resolved_survey is not None:
             self._unit_resolved_survey = resolved_survey.subset_to_units_by_row_idx(
                 self._unit_first_panel_row
             )
-            _warn_lonely_implicit_psu(self._unit_resolved_survey)
             # Use unit-level df (not panel-level) for t-distribution
             self._survey_df = self._unit_resolved_survey.df_survey
             # Re-apply replicate guard: undefined df → NaN inference
             if self._survey_df is None and self._unit_resolved_survey.uses_replicate_variance:
                 self._survey_df = 0
+            # Use the resolved survey's weights (already normalized per weight_type)
+            # subset to unit level via _unit_first_panel_row (aligned to all_units)
+            unit_level_weights = self._unit_resolved_survey.weights
         else:
             self._unit_resolved_survey = None
+        self._unit_level_weights = unit_level_weights
+
+        # Control group logic
+        if self.control_group == "last_cohort":
+            # Always reclassify last cohort as pseudo-control when requested
+            if not treatment_groups:
+                raise ValueError(
+                    "No treated cohorts found. control_group='last_cohort' requires "
+                    "at least 2 treatment cohorts."
+                )
+            if unit_level_weights is not None:
+                unit_ft = unit_info.set_index(unit).reindex(all_units)[first_treat].values
+                weighted_groups = [
+                    g
+                    for g in treatment_groups
+                    if float(np.sum(unit_level_weights[unit_ft == g])) > 0
+                ]
+            else:
+                weighted_groups = treatment_groups
+            if not weighted_groups:
+                raise ValueError(
+                    "No treated cohorts with positive survey weight found. "
+                    "control_group='last_cohort' requires at least 2 treatment cohorts."
+                )
+            if len(weighted_groups) < 2:
+                raise ValueError("Only one treatment cohort; cannot use last_cohort control.")
+            last_g = max(weighted_groups)
+            effective_last = last_g - self.anticipation
+            time_periods = [t for t in time_periods if t < effective_last]
+            if len(time_periods) < 2:
+                raise ValueError(
+                    "Fewer than 2 time periods remain after trimming for last_cohort control."
+                )
+            treatment_groups = [g for g in treatment_groups if g < last_g]
+            unit_info.loc[unit_info[first_treat] >= last_g, first_treat] = 0
+            unit_info.loc[unit_info[first_treat] == 0, nt_col] = True
+            n_treated_units = int((unit_info[first_treat] > 0).sum())
+            n_control_units = int(unit_info[nt_col].sum())
+        elif n_control_units == 0:
+            raise ValueError(
+                "No never-treated units found. Use control_group='last_cohort' "
+                "to use the last treatment cohort as a pseudo-control."
+            )
+
+        # ----- Prepare data -----
+        if self._unit_resolved_survey is not None:
+            _warn_lonely_implicit_psu(self._unit_resolved_survey)
 
         # Build cluster mapping if cluster-robust SEs requested
         if user_cluster is not None:
@@ -936,19 +962,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             cohort_masks[g] = unit_cohorts == g
         never_treated_mask = unit_cohorts == 0
         cohort_masks[np.inf] = never_treated_mask  # also keyed by inf sentinel
-
-        # ----- Unit-level survey weights -----
-        # Survey weights in the panel are at obs level (unit x time).
-        # EfficientDiD works at unit level.  Extract one weight per unit
-        # by taking the first observation per unit (balanced panel, so
-        # weights should be constant within unit).
-        unit_level_weights: Optional[np.ndarray] = None
-        if resolved_survey is not None:
-            # Use the resolved survey's weights (already normalized per weight_type)
-            # subset to unit level via _unit_first_panel_row (aligned to all_units)
-            assert self._unit_resolved_survey is not None
-            unit_level_weights = self._unit_resolved_survey.weights
-        self._unit_level_weights = unit_level_weights
 
         cohort_fractions: Dict[float, float] = {}
         if unit_level_weights is not None:
