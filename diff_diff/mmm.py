@@ -113,8 +113,8 @@ _SCALE_HINTS = {
         "results.aggregate('total') instead - its single row is the "
         "estimator-owned total incremental outcome and needs no scale; on fits "
         "it does not support it raises with the reason (repeated-cross-section, "
-        "declared survey_design, cluster-mass fits with incomplete treated "
-        "cells, or pre-upgrade results) - there, pass a numeric scale (a "
+        "declared survey_design, panel fits in which a treated unit is missing "
+        "from a cell, or pre-upgrade results) - there, pass a numeric scale (a "
         "caller-defined estimand, not the estimator-owned complete-case total)."
     ),
     "DMLDiD": (
@@ -125,8 +125,8 @@ _SCALE_HINTS = {
         "estimator-owned total incremental outcome over the per-cell "
         "complete-case treated units and needs no scale. "
         "PANEL fits support the total route (bootstrapped fits replay) except "
-        "declared-survey_design fits and bare-cluster fits whose kept cells "
-        "have incomplete treated support (both raise with the reason - the "
+        "declared-survey_design fits and fits in which a treated unit is missing "
+        "from a cell of the overall ATT (both raise with the reason - the "
         "same CS exclusions); repeated-cross-section fits "
         "(panel=False) fail aggregate('total') closed on EVERY adopter "
         "(CallawaySantAnna's RCS fits included) - estimator-owned totals need "

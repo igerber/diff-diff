@@ -4612,8 +4612,9 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   repeated-cross-section convention; `is_panel: False` kit bookkeeping) AND
   on declared-`survey_design=` fits (`is_survey_fit` kit gate, the CS/
   EfficientDiD/Imputation/TwoStage convention); panel no-design and
-  bare-`cluster=` fits keep the total route (the latter subject to the
-  shared `_cs_total_mass` complete-treated-support coincidence guard).
+  bare-`cluster=` fits keep the total route, both subject to the shared
+  `_cs_total_mass` guard: every finite cell of the overall ATT must hold all
+  treated units of its cohort.
   Per-observation IF entries make `vcov_type="hc1"` the per-SAMPLING-UNIT
   variance on RCS (rows are the sampling units).
 - **Note:** Case-2-only moment conditions — Assumption 3.2's level-outcome
@@ -4954,7 +4955,7 @@ Not the SC / S17 "parallel trends for X" estimand.
   `xt` is load-bearing for the ATT itself (`m̂` and `ω̂` are evaluated on
   `R = [xt, xb, Z]` for every unit and the score validator rejects
   non-finite entries), not only for ATT_X. The unbalanced-input warning
-  names the bad-control columns. Under bare `cluster=` a treated unit dropped
+  names the bad-control columns. With or without `cluster=`, a treated unit dropped
   for a non-finite `xt` makes `aggregate("total")` raise the existing
   "incomplete treated support" `NotImplementedError` (the `_cs_total_mass`
   coincidence guard).

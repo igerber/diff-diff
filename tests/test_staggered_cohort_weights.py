@@ -17,7 +17,7 @@ def _panel(loss):
     rng = np.random.default_rng(3)
     n, periods = 160, 6
     unit, time = np.repeat(np.arange(n), periods), np.tile(np.arange(1, periods + 1), n)
-    g = np.array([0, 3, 4, 6])[unit % 4]
+    g = np.array([0, 3, 4, 6, 0, 3, 4, 3])[unit % 8]  # 40, 60, 40 and 20 units
     x = rng.normal(size=n)[unit]
     effect = np.select([g == 3, g == 4, g == 6], [1.0, 3.0, 2.0]) * (time >= g)
     y = rng.normal(size=n)[unit] + 0.3 * x * time + effect + rng.normal(size=unit.size, scale=0.5)
@@ -63,7 +63,7 @@ def test_weights_are_cohort_sizes(loss, base_period):
     df = _panel(loss)
     res = _fit(df, loss, base_period=base_period)
     counts = {c["n_treated"] for (g, _), c in res.group_time_effects.items() if g == 3}
-    assert max(counts) < 40, "every cell of cohort 3 must miss units for this test to say anything"
+    assert max(counts) < 60, "every cell of cohort 3 must miss units for this test to say anything"
 
     att, study = _by_hand(res, df)
     assert res.att == pytest.approx(att, abs=1e-12)
