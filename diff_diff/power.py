@@ -3272,8 +3272,14 @@ def simulate_mde(
         else:
             lo = mid
 
-        # Convergence: effect range is tight or power is close enough
-        if hi - lo < max(tol * hi, 1e-6) or abs(pwr - power) < tol:
+        # Convergence: effect range is tight relative to the scale of the
+        # search, or the effect that will actually be returned already has
+        # power close to the target. Checking `pwr` alone is wrong when
+        # `pwr < power`: the search stops while `best_effect` is still far
+        # above the MDE (e.g. returning 2.0 with power 1.00 after trying
+        # 1.0 with power 0.785). Likewise, an absolute width floor stops
+        # early when outcomes are in very small units.
+        if hi - lo < tol * max(hi, sigma) or abs(best_power - power) < tol:
             break
 
     return SimulationMDEResults(

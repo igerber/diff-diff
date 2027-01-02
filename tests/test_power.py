@@ -3571,3 +3571,40 @@ class TestWithheldForAnotherReason:
                     seed=1,
                     progress=False,
                 )
+
+
+class TestSimulateMDEConvergence:
+    """Regression tests for the simulate_mde stopping rules (#1493)."""
+
+    def test_power_stop_checks_returned_effect(self):
+        """A below-target trial must not stop the search while best is far above MDE."""
+        result = simulate_mde(DifferenceInDifferences(), n_units=100, seed=3, progress=False)
+        assert 1.0 < result.mde < 1.15
+        assert abs(result.power_at_mde - result.target_power) < 0.05
+
+    def test_width_convergence_is_scale_relative(self):
+        """Small outcome units must not stop on the absolute 1e-6 width floor."""
+        from diff_diff.prep_dgp import generate_did_data
+
+        scale = 1e-7
+
+        def tiny_generator(*, treatment_effect, noise_sd, **kwargs):
+            return generate_did_data(
+                treatment_effect=treatment_effect,
+                noise_sd=noise_sd,
+                unit_fe_sd=2.0 * scale,
+                time_trend=0.5 * scale,
+                **kwargs,
+            )
+
+        result = simulate_mde(
+            DifferenceInDifferences(),
+            n_units=100,
+            sigma=scale,
+            effect_range=(0.0, 3 * scale),
+            data_generator=tiny_generator,
+            seed=7,
+            progress=False,
+        )
+        assert 0.9 * scale < result.mde < 1.3 * scale
+        assert abs(result.power_at_mde - result.target_power) <= 0.05
