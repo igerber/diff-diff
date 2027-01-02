@@ -138,6 +138,10 @@ Simulation-based power for any DiD estimator.
 
 .. autofunction:: diff_diff.simulate_power
 
+The built-in data for staggered estimators have one treated cohort. ``EfficientDiD`` and
+``SunAbraham`` with ``control_group="last_cohort"`` need at least two, and an effect before the last date. For example, pass ``n_periods=6`` and
+``data_generator_kwargs={"cohort_periods": [2, 4], "never_treated_frac": 0.0}``.
+
 simulate_mde
 ~~~~~~~~~~~~~
 

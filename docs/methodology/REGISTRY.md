@@ -354,8 +354,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   `ChangesInChanges` (ATT and quantile effects), `ImputationDiD`, `TwoStageDiD` (both with
   leads, event times and cohorts), `SpilloverDiD` (total effect, rings and event study),
   `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`,
+  `SunAbraham` (event times, headline and cohort effects, with every variance and bootstrap),
   `WooldridgeDiD` (analytical inference only: cells, headline and every aggregation),
-  `SunAbraham` (bootstrap inference only: overall ATT and event study),
   `ContinuousDiD` (overall ATT, overall ACRT, dose curves and event study),
   `HeterogeneousAdoptionDiD(design="mass_point")` on untreated units (`d̲ = 0`),
   and the public `LinearRegression` and `wild_bootstrap_se`
@@ -403,6 +403,12 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     cancel exactly or almost, only an SE well above `1e-9` of the spread is reliable: a smaller one
     can be reported as 0 or as about `1e-9`, which is above the cutoff, with finite inference and no
     warning (#1078).
+  - `SunAbraham`: the cohort effects have no p-value, so only their standard error is withheld.
+    The cutoff looks at the rows of the regression with positive weight: excluded cohorts, and with
+    `control_group="last_cohort"` the later periods, do not count. On a sparse unbalanced panel the
+    error of the fixed-effect removal can exceed the cutoff when the outcome is in very small units:
+    with 16 periods and two adjacent periods per unit, a noiseless outcome of at most `2.3e-5` kept an SE of
+    `1.1e-16`, with p = 0 and no warning; multiplied by `1e6`, it was withheld (#1083).
   - `ChangesInChanges`: see "Standard errors" in its section.
 
   Limits:
@@ -430,9 +436,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     where units overlap in a long chain of short histories many small steps can remain. On such a
     panel (31 periods, two per unit, no noise, no effect) `ImputationDiD` kept an SE of `7e-12` of
     the outcome's magnitude, with p = 7e-23 for an ATT of `7e-11` (#1083).
-  - The overall ATT of `StackedDiD` averages the post-period effects. When their errors
-    offset each other to about 1 part in `1e7`, its standard error is unreliable and is not
-    withheld (#1163).
+  - The overall ATT of `StackedDiD` and `SunAbraham` averages the post-period effects. When their
+    errors offset each other to about 1 part in `1e7`, its standard error is unreliable and is not
+    withheld (`StackedDiD`: #1163, `SunAbraham`: #1528).
   - An estimate whose inference is already NaN for another reason (undefined survey degrees
     of freedom) keeps its standard error, whatever its size, without this warning. `PreTrendsPower` refuses such an event study, except a `StackedDiD` container, which it reads with a warning.
   - A standard error of exactly 0 is not withheld, because a zero variance can be genuine
@@ -2994,8 +3000,9 @@ where `q_{g,e} = pi_g / sum_{g' in G_{trt,e}} pi_{g'}`.
 **Key implementation requirements:**
 
 *Assumption checks / warnings:*
-- Requires never-treated units as control group
-- **Note (no not-yet-treated comparison):** `control_group="not_yet_treated"` raises `ValueError`. Sun & Abraham (2021) compare with the never-treated units or, if there are none, with the last-treated cohort (Equation 27). Up to 4.5.0 the value was accepted and selected the same regression as `"never_treated"`. In that regression the pre-treatment rows of a treated cohort have coefficients of their own, except at a reference period; on panels with gaps, rows without one can contribute to the effects of other cohorts (see the per-cohort reference Note below).
+- Requires a control group: never-treated units (`control_group="never_treated"`, the default), or the last-treated cohort (`control_group="last_cohort"`)
+- **Note (last-treated cohort as control):** `control_group="last_cohort"` implements `C = {max E_i}` of Equation 27 of Sun & Abraham (2021), which the paper uses when no unit is never treated. With `g_max` the latest treatment date of a row with positive weight, the fit keeps the rows with `t < g_max - anticipation` and codes that cohort as never treated, in a working column. Everything else is the default fit, so every reported number equals that of a default fit on a panel prepared this way by hand, in which the cohort column has no second role (`cluster=`, `strata`). The bootstrap and replicate refits keep the same control cohort and periods. There are no effects for the control cohort and none from `g_max - anticipation` on. The earlier cutoff under `anticipation` keeps the control cohort's own anticipation periods out; the paper asks for control cohorts whose outcomes are free of anticipation and, for two periods of it, restricts them to `c > t + 2` (p. 187); the cutoff applies that restriction to the last cohort for any number of periods. One point goes beyond the paper: never-treated units in the panel are controls together with the last cohort, as in `EfficientDiD`, which needs parallel trends for both; where the never-treated units are unlikely to satisfy it, drop them first (the paper's advice, p. 178). `fit()` raises `ValueError` if there are fewer than two treated cohorts or two periods, if the last cohort is not observed in the periods used, or if no other cohort with a pre-treatment period is observed there at or after its treatment. Units without a row in the periods used are left out with a warning. Under `survey_design=` that would be naive subsetting, so `fit()` raises `NotImplementedError` if a unit, or a PSU of a Taylor-linearized design, loses all its rows (with `cluster=False` and no PSU every row is one). The entry checks see all rows; later checks (coordinates, covariates, units in two clusters) see the rows that are used.
+- **Note (no not-yet-treated comparison):** `control_group="not_yet_treated"` raises `ValueError`: the paper has no such comparison. Up to 4.5.0 the value was accepted and selected the same regression as `"never_treated"`. In that regression the pre-treatment rows of a treated cohort have coefficients of their own, except at a reference period; on panels with gaps, rows without one can contribute to the effects of other cohorts (see the per-cohort reference Note below).
 - Warns if treatment effects may be heterogeneous across cohorts (which the method handles)
 - Reference period: e=-1-anticipation (defaults to e=-1 when anticipation=0) for every cohort observed there; a cohort that is not falls back to its latest observed pre-treatment period (see the per-cohort reference Note below)
 
@@ -3322,22 +3329,23 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   and the draws regress on explicit unit and time dummies and the covariate as given, and a
   large level can still make the rank check drop the covariate (on the panel above, at a
   level of 2**32). Remove a large level from a covariate before fitting.
-- **Note (precision of the fixed-effect removal):** a fit with covariates repeats the
+- **Note (precision of the fixed-effect removal):** every fit, with or without covariates, repeats the
   iterative within transformation on columns rescaled to size 1, to 1e-12; see the
   rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights".
 
 *Edge cases:*
-- Single cohort: reduces to standard event study
+- Single cohort: reduces to standard event study (with `control_group="last_cohort"`: `ValueError`)
 - Cohorts with no observations at some event-times: weighted appropriately
 - Extrapolation beyond observed event-times: not estimated
 - Event-time range: no artificial cap (estimates all available relative times, matching R's `fixest::sunab()`)
-- No post-treatment effects: returns `(NaN, NaN)` for overall ATT/SE; all inference fields (t_stat, p_value, conf_int) propagate NaN via `np.isfinite()` guards
+- No post-treatment effects: `ValueError` with `control_group="last_cohort"`; otherwise returns `(NaN, NaN)` for overall ATT/SE; all inference fields (t_stat, p_value, conf_int) propagate NaN via `np.isfinite()` guards
 - `min_pre_periods`/`min_post_periods` parameters: removed (previously deprecated with `FutureWarning`; callers passing these will now get `TypeError`)
 - Variance fallback: when full weight vector cannot be constructed for overall ATT SE, uses simplified variance (ignores covariances between periods) with `UserWarning`
 - Rank-deficient design matrix (covariate collinearity):
   - Detection: Pivoted QR decomposition with tolerance `1e-07` (R's `qr()` default), with a **column-equilibration re-check** (unit 2-norm) that makes the rank *count* invariant to per-column scaling; the dropped-column selection is unchanged for well-scaled collinear designs (a scale-induced under-count instead adopts the scale-corrected equilibrated selection)
   - Handling: Warns and drops linearly dependent columns, sets NA for dropped coefficients (R-style, matches `lm()`)
   - Parameter: `rank_deficient_action` controls behavior: "warn" (default), "error", or "silent"
+  - **Note (covariate tied to the treatment):** when the rows used cannot separate a cohort-by-period effect from a covariate (a second program that started in the same cohort and period), the fit leaves one of the two columns out, and a finite estimate can include the effect of the covariate. A warning names the effects and the covariates, for every variance type; the estimates and their inference are reported (`hc2_bm`: NaN inference). With `control_group="last_cohort"` this can happen although the covariate varies separately in the later periods, which are not used. Withholding these effects, and deciding which averages are identified nevertheless, is open (#1452).
 - NaN inference for undefined statistics:
   - t_stat: Uses NaN (not 0.0) when SE is non-finite or zero
   - Analytical inference: p_value and CI also NaN when t_stat is NaN (NaN propagates through `compute_p_value` and `compute_confidence_interval`)
@@ -3375,7 +3383,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - Stata: `eventstudyinteract`
 
 **Requirements checklist:**
-- [x] Never-treated units required as controls
+- [x] Never-treated units as controls, or the last-treated cohort before its treatment
 - [x] Interaction weights sum to 1 within each relative time period
 - [x] Reference period defaults to e=-1, coefficient normalized to zero (per cohort: its latest observed pre-treatment period when it is not observed at e=-1)
 - [x] Cohorts with no pre-treatment observation excluded with a warning; unidentified cohort-by-period coefficients reported as NaN
@@ -10455,7 +10463,9 @@ unequal selection probabilities).
   change made by the second pass (`demean_by_groups(..., rescaled_pass=True)`). This runs
   in TwoWayFixedEffects (static within path and its replicate refits), the DiD `absorb=`
   path with two or more absorbed dimensions (and its replicate refits), SunAbraham
-  (within-transform path, including bootstrap draws and replicate refits), the untreated
+  (within-transform path, including bootstrap draws and replicate refits; also without
+  covariates, because on unbalanced panels the error of one pass can pass for a standard error when
+  the outcome has no noise; the second pass makes this rarer but does not exclude it, #1083), the untreated
   first stage of ImputationDiD and TwoStageDiD, and ImputationDiD's pretrends lead model
   (always, also without covariates). When the second pass runs, only it warns on non-convergence;
   with no positive weight it is skipped. WooldridgeDiD (OLS path) repeats the projections

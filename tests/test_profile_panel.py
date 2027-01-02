@@ -562,9 +562,9 @@ def test_guide_api_strings_resolve_against_public_api():
     # not rule out the supported path.
     assert 'control_group="last_cohort"' in text
 
-    # SunAbraham requires a never-treated cohort; the fit path raises a
-    # ValueError when none exists. Guard the matrix / prose contract so
-    # the guide cannot drift back to claiming SunAbraham is optional.
+    # SunAbraham needs never-treated units by default and raises a ValueError
+    # when none exist, unless control_group="last_cohort" is passed. Guard the
+    # matrix / prose contract: neither "required" nor "optional" is right.
     sun_abraham_row = next(
         line for line in text.splitlines() if "`SunAbraham`" in line and "|" in line
     )
@@ -572,8 +572,9 @@ def test_guide_api_strings_resolve_against_public_api():
     # Column order: estimator, binary_absorbing, staggered, continuous,
     # triple-diff, never-treated-required, covariate, few-treated,
     # heterogeneous-adoption, clustered-SE.
-    assert cells[5] == "✓", (
-        "SunAbraham matrix row must mark never-treated-required=✓ " f"(row: {sun_abraham_row!r})"
+    assert cells[5] == "partial", (
+        "SunAbraham matrix row must mark never-treated-required=partial "
+        f"(row: {sun_abraham_row!r})"
     )
 
     # HAD Assumption 3 is not testable per REGISTRY.md; the guide must

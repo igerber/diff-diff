@@ -24,5 +24,4 @@
   sampling weights. It now uses the sampling fraction of the rows, as the analytical standard error does.
 - **`SunAbraham` bootstrap on an outcome without noise**: a standard error that is only rounding residue
   (at most `1e-12` of the largest outcome) is now NaN with a warning, like the p-value and interval.
-  The fit could report a small p-value for an effect of 0. Analytical standard errors are still open
-  (#1079).
+  The fit could report a small p-value for an effect of 0.

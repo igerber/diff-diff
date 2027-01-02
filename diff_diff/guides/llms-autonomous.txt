@@ -121,9 +121,9 @@ view. Every field below appears as a top-level key in that dict.
 - **`has_never_treated: bool`** - at least one unit has `treatment == 0`
   in every observed non-NaN row (applies to both binary and continuous
   treatment columns; for continuous this flags zero-dose control units).
-  Required by `SyntheticDiD`, `SunAbraham`, `EfficientDiD` under both
-  `assumption="PT-All"` and `assumption="PT-Post"` (unless
-  `control_group="last_cohort"` is passed), and `ContinuousDiD`
+  Required by `SyntheticDiD`, by `SunAbraham` and `EfficientDiD` (under
+  both `assumption="PT-All"` and `assumption="PT-Post"`) unless
+  `control_group="last_cohort"` is passed, and by `ContinuousDiD`
   under its default `control_group` (`P(D=0) > 0`; when `P(D=0) = 0`
   pass `control_group="lowest_dose"` for Remark 3.1). Preferred-but-optional by
   `CallawaySantAnna` and `ChaisemartinDHaultfoeuille`. Always `False`
@@ -341,7 +341,7 @@ supported / out of scope; `warn` supported but with documented caveats;
 | `DifferenceInDifferences` | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ |
 | `TwoWayFixedEffects` | ✓ | warn | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ |
 | `CallawaySantAnna` | ✓ | ✓ | ✗ | ✗ | partial | ✓ | ✗ | ✗ | ✓ |
-| `SunAbraham` | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ |
+| `SunAbraham` | ✓ | ✓ | ✗ | ✗ | partial | ✓ | ✗ | ✗ | ✓ |
 | `ChaisemartinDHaultfoeuille` | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ |
 | `ImputationDiD` | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ |
 | `TwoStageDiD` | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✓ |
@@ -382,6 +382,10 @@ supported / out of scope; `warn` supported but with documented caveats;
   is one option; "not-yet-treated" is the other. Pick via the
   `control_group` argument. If `has_never_treated == False`, use
   `control_group="not_yet_treated"`.
+- `SunAbraham` + never-treated: the default needs never-treated units. On an
+  all-eventually-treated panel, pass `control_group="last_cohort"`: the
+  latest treatment cohort is the control, on the periods before its
+  adoption (Sun & Abraham 2021, Equation 27).
 - `EfficientDiD` + never-treated: both `assumption="PT-All"` and
   `assumption="PT-Post"` require actual never-treated units - PT-Post
   is the weaker parallel-trends assumption but still uses never-treated
@@ -586,6 +590,9 @@ When `has_never_treated == False`:
   still fit, with the donor pool shrinking over time - check the
   pre-treatment coverage of the factor-model fit in the results
   diagnostics.
+- `SunAbraham` raises by default. Pass `control_group="last_cohort"` to use
+  the latest treatment cohort as the control. There are then no effects for
+  that cohort and none from its adoption on.
 - `EfficientDiD` requires never-treated comparisons under both
   `assumption="PT-All"` and `assumption="PT-Post"`. To admit an
   all-treated panel, pass `control_group="last_cohort"` to use the
