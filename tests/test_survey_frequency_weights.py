@@ -539,12 +539,16 @@ class TestSubpopulation:
         else:
             assert_same(*fits)
 
-    def test_unusable_frequencies_outside_the_subpopulation(self):
+    @pytest.mark.parametrize("odd", [np.nan, np.inf, -np.inf, -1.0])
+    def test_unusable_frequencies_outside_the_subpopulation(self, odd):
         data = panel(np.maximum(frequencies(), 1), False)
         out = data["unit"].isin([1, 2])
-        data.loc[data["unit"] == 1, "f"] = np.nan
+        data.loc[data["unit"] == 1, "f"] = odd
         data.loc[data["unit"] == 2, "f"] = 2.5
-        with pytest.warns(UserWarning, match=r"8 row\(s\) outside the subpopulation"):
+        with (
+            np.errstate(invalid="raise"),
+            pytest.warns(UserWarning, match=r"8 row\(s\) outside the subpopulation"),
+        ):
             sub, frame = design_of("").subpopulation(data, ~out)
         got, meta = quiet(did, frame, sub)
         want, _ = quiet(

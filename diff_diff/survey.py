@@ -585,9 +585,8 @@ class SurveyDesign:
             copies = self._raw_copies(data)
             if copies is None:
                 copies = np.ones(len(data))
-            unusable = ~mask_arr & ~(
-                np.isfinite(copies) & (copies >= 0) & (np.abs(copies - np.rint(copies)) <= 1e-10)
-            )
+            finite = np.where(np.isfinite(copies), copies, -1.0)
+            unusable = ~mask_arr & ((finite < 0) | (np.abs(finite - np.rint(finite)) > 1e-10))
             if np.any(unusable):
                 warnings.warn(
                     f"{int(np.sum(unusable))} row(s) outside the subpopulation have a frequency "

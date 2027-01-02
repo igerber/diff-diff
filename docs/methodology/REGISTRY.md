@@ -10117,7 +10117,8 @@ unequal selection probabilities).
     in a cell. Where these differ, so does the estimate.
   - **Limits:** `EfficientDiD` with covariates chooses its kernel bandwidth and sieve degree
     from the number of stored units, so its estimate differs from the written-out data (issue
-    #1490). `effective_n`, `design_effect` and `cell_n_eff` treat frequencies as sampling
+    #1490). With `control_group="last_cohort"` it picks the latest cohort in the data, also when all
+    its frequencies are 0 (issue #1511). `effective_n`, `design_effect` and `cell_n_eff` treat frequencies as sampling
     weights (issue #1491).
   - **Saved fits:** a fit saved before this rule keeps counting stored rows, in its results
     and in a later `aggregate()`. Fit again to get the corrected standard errors. A
