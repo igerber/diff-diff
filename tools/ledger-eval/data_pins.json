@@ -109,8 +109,8 @@
   "sha256": "feef4d60dec4c9f06dd08a5a67f2a8993f2c3cf10523de2e9a5c9784b7f9fb74"
  },
  "wheel": {
-  "commit": "478a8e68",
-  "file": "diff_diff-4.1.0-cp314-cp314-macosx_11_0_arm64.whl",
-  "sha256": "6392de10b77be6e9d7919db2a6f255a7884fea959b7cbf3c039854f3b610b114"
+  "commit": "756ce4aed",
+  "file": "diff_diff-4.4.0-cp314-cp314-macosx_11_0_arm64.whl",
+  "sha256": "389c27e37a87b8480653e8f8968c5dc418e9069fabf4c61c5d5760ccb66faadb"
  }
 }

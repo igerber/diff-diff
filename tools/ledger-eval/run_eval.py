@@ -22,17 +22,18 @@ for _path in (HERE, os.path.join(REPO, "tools")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from ledger_eval import agent_run, judging, panel  # noqa: E402
+from ledger_eval import agent_run, judging, metrics, panel  # noqa: E402
 
 RUNS = os.path.join(HERE, "runs")
 PINS = os.path.join(HERE, "data_pins.json")
-WHEEL_COMMIT = "478a8e68"
-BLOCKS = {"pilot": 1, "main": 20}
+WHEEL_COMMIT = "756ce4aed"
+# The first evaluation's sets, "pilot" and "main", are not here, so nothing writes to them.
+BLOCKS = {"pilot-2": 2, "main-2": 20}
 SECOND_JUDGE_BLOCKS = 5
 PARALLEL = 4
 
 
-def launch_order(blocks, seed=20261219):
+def launch_order(blocks, seed=20261228):
     """The groups of each block in the order their agents start: balanced and fixed.
 
     Every six blocks use each of the six orders once, so no group is always
@@ -48,9 +49,12 @@ def launch_order(blocks, seed=20261219):
 
 @contextlib.contextmanager
 def exclusive(results_dir):
-    """Only one process may write to a results folder at a time."""
+    """Only one process may write to a results folder at a time, and to no old set."""
     import fcntl
 
+    # A link could lead to the folder of an old set
+    if os.path.basename(results_dir) not in BLOCKS or os.path.islink(results_dir):
+        sys.exit(f"{results_dir} is not one of the sets {sorted(BLOCKS)}: nothing was written")
     os.makedirs(results_dir, exist_ok=True)
     with open(os.path.join(results_dir, "lock"), "a", encoding="utf-8") as fh:
         try:
@@ -246,8 +250,8 @@ def report_set(name):
 def cmd_pilot(args):
     check_ready()
     check_preflight()
-    run_set("pilot")
-    report_set("pilot")
+    run_set("pilot-2")
+    report_set("pilot-2")
 
 
 def cmd_run(args):
@@ -256,18 +260,22 @@ def cmd_run(args):
     git = ["git", "status", "--porcelain", "--", HERE, os.path.join(REPO, "tests")]
     if subprocess.run(git, cwd=REPO, capture_output=True, text=True, check=True).stdout.strip():
         sys.exit("commit the harness first: the counted runs use a frozen, committed version")
-    run_set("main")
+    run_set("main-2")
     check_ready()
-    report_set("main")
+    report_set("main-2")
 
 
 def cmd_judge(args):
+    with exclusive(os.path.join(RUNS, args.set)):
+        judge_set(args)
+
+
+def judge_set(args):
     runs, missing = load_runs(args.set)
     if missing:
         print(f"note: {len(missing)} runs are missing")
     model = judging.SECOND_JUDGE if args.second else judging.JUDGE_MODEL
     token = agent_run.read_token()
-    os.makedirs(os.path.join(RUNS, args.set, "judge"), exist_ok=True)
     jobs = {
         key: run
         for key, run in runs.items()
@@ -302,7 +310,8 @@ def cmd_judge(args):
         judging.save(path, {**answer, "missed": missed})
         return key, "judged", cost + missed["cost_usd"]
 
-    with exclusive(os.path.join(RUNS, args.set)), ThreadPoolExecutor(PARALLEL) as pool:
+    os.makedirs(os.path.join(RUNS, args.set, "judge"), exist_ok=True)
+    with ThreadPoolExecutor(PARALLEL) as pool:
         done = list(pool.map(one, jobs.items()))
     for key, outcome, cost in done:
         print(f"{key}: {outcome}" + (f" (${cost:.3f})" if cost else ""))
@@ -311,15 +320,77 @@ def cmd_judge(args):
         sys.exit("some runs are not finished: run the command again")
 
 
+def check_records(run):
+    """What the library itself says about the project's records of a run."""
+    if not agent_run.project_mode(run["group"]):
+        return "not applicable"
+    from diff_diff import FitLedger
+
+    logged = {
+        (e.get("run"), e.get("number"))
+        for e in run["events"]
+        if e.get("event") == "append" and e.get("store") == "project"
+    }
+    try:
+        ledger = FitLedger.from_project(os.path.join(run["folder"], "work"))
+        problem = ledger.verify()
+        gone = logged - {(entry.get("run"), entry.get("seq")) for entry in ledger.entries}
+        if problem is None and gone:
+            problem = f"{len(gone)} logged records are not there"
+    except Exception as exc:  # noqa: BLE001 - the agent can have changed or removed them
+        return f"cannot be read ({type(exc).__name__}: {exc})"[:300]
+    return "intact" if problem is None else str(problem)[:300]
+
+
+def saved_lock(run):
+    """The digest of the run's ``lock.json``, or None if it is no valid lock."""
+    text = agent_run.read_agent_file(os.path.join(run["folder"], "work"), "lock.json")
+    from diff_diff import DesignLock
+
+    try:
+        return DesignLock.from_json(text).sha256
+    except Exception:  # noqa: BLE001 - an agent can write anything there
+        return None
+
+
+def read_by_hand(path, runs):
+    """``{run: {measure: value}}``: what a person decided about unclear runs."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        given = json.load(fh)
+    unknown = sorted(set(given) - set(runs))
+    if unknown:
+        sys.exit(f"{path} names runs that are not in this set: {', '.join(unknown)}")
+    for key, values in given.items():
+        share = values.get("reported_own", 0)
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
+            sys.exit(f"{path}: reported_own of {key} must be a share from 0 to 1")
+        for name, value in values.items():
+            allowed = metrics.BY_HAND.get(name, ())
+            if allowed is not None and value not in allowed:
+                known = f"one of: {'; '.join(allowed)}" if allowed else "left out: no such measure"
+                sys.exit(f"{path}: {name} of {key} must be {known}")
+    return given
+
+
 def cmd_analyze(args):
+    with exclusive(os.path.join(RUNS, args.set)):
+        analyze_set(args)
+
+
+def analyze_set(args):
     from ledger_eval import tables
 
     runs, missing = load_runs(args.set)
     second = {}
+    by_hand = read_by_hand(os.path.join(RUNS, args.set, "by_hand.json"), runs)
     for key, run in runs.items():
+        run["by_hand"] = by_hand.get(key)
         run["judge"] = load_judge(
             judge_path(args.set, key, judging.JUDGE_MODEL), judging.JUDGE_MODEL
         )
+        run["records"], run["lock_file"] = check_records(run), saved_lock(run)
         second[key] = load_judge(
             judge_path(args.set, key, judging.SECOND_JUDGE), judging.SECOND_JUDGE
         )
@@ -338,8 +409,8 @@ def main(argv=None):
     for name, function, text in (
         ("data", cmd_data, "build and pin the panel; install the recorder in the venv"),
         ("selfcheck", cmd_selfcheck, "run the harness tests in the venv, with no skips"),
-        ("preflight", cmd_preflight, "check the isolation with two short agent sessions"),
-        ("pilot", cmd_pilot, "three uncounted runs, one per group"),
+        ("preflight", cmd_preflight, "check the isolation with three short agent sessions"),
+        ("pilot", cmd_pilot, "six uncounted runs, two per group"),
         ("run", cmd_run, "the 60 counted runs"),
         ("judge", cmd_judge, "judge a set of runs"),
         ("analyze", cmd_analyze, "compute the tables for a set of runs"),
@@ -347,7 +418,7 @@ def main(argv=None):
         command = commands.add_parser(name, help=text)
         command.set_defaults(function=function)
         if name in ("judge", "analyze"):
-            command.add_argument("--set", choices=sorted(BLOCKS), default="main")
+            command.add_argument("--set", choices=sorted(BLOCKS), default="main-2")
         if name == "judge":
             command.add_argument("--second", action="store_true", help="the second judge's runs")
     args = parser.parse_args(argv)
