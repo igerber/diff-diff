@@ -107,6 +107,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         variance, so no unclustered variance exists. Column labels must be ``str``.
         Column name for cluster-robust standard errors.
         If None, clusters at the unit level by default.
+        A missing label in this column is refused, unless ``survey_design`` names a
+        ``psu``, which then sets the clusters.
     vcov_type : str, default="hc1"
         Variance estimator family. Permanently narrow to ``{"hc1"}`` per
         the IF-based variance contract (Theorem 3): analytical-sandwich
@@ -400,6 +402,14 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             raise ValueError(
                 f"Cluster column '{user_cluster}' not found in data. "
                 f"Available columns: {list(data.columns)}"
+            )
+        # Every row needs a label, also one that leaves the sample later (IC-29), unless
+        # the survey design names the PSUs: they set the clusters then.
+        named_psu = getattr(survey_design, "psu", None) is not None
+        if user_cluster is not None and not named_psu and data[user_cluster].isna().any():
+            raise ValueError(
+                f"Cluster column '{user_cluster}' contains missing values. "
+                "All observations must have valid cluster identifiers."
             )
 
         # (pretrends + replicate-weight survey: the analytical combination

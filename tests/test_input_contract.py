@@ -12,8 +12,9 @@ Clauses covered so far: IC-01 (numeric outcomes are converted to ``float64``
 exactly), IC-02 (non-numeric outcomes are refused), IC-03 (non-finite outcomes),
 IC-07 (unit labels), IC-08 (row order),
 IC-09 (duplicate unit-time rows), IC-10 (integer label widths), and IC-11 to IC-15
-and IC-19 (the values time and cohort labels may take). The last section also checks the
-convention on the units and level of a covariate (REGISTRY.md, "Numerical conventions").
+and IC-19 (the values time and cohort labels may take). Later sections check the convention on
+the units and level of a covariate (REGISTRY.md, "Numerical conventions"), IC-27, IC-28 and
+IC-29 (missing cluster labels).
 """
 
 import collections
@@ -6222,3 +6223,139 @@ class TestIC28DuplicateCovariates:
             + ".*IC-28",
         ):
             diff_diff.EfficientDiD.hausman_pretest(data, covariates=["x1", "x1"], **kw)
+
+
+# --------------------------------------------------------------------------- #
+# IC-29: a missing cluster label is refused
+# --------------------------------------------------------------------------- #
+
+# No cluster column to name: dCDH and the staggered triple difference refuse cluster=,
+# and StackedDiD takes only "unit" or "unit_subexp".
+_NO_CLUSTER_COLUMN = {
+    ("ChaisemartinDHaultfoeuille", "default"),
+    ("StackedDiD", "default"),
+    ("TripleDifference", "staggered"),
+}
+_CLUSTERED = [
+    pytest.param(name, ctor, data, kw, id=f"{name}-{label}")
+    for name in sorted(RECIPES)
+    if "cluster" in inspect.signature(getattr(diff_diff, name).__init__).parameters
+    for (label, ctor, data, kw) in RECIPES[name]
+    if (name, label) not in _NO_CLUSTER_COLUMN
+]
+_WITH_PSU = [
+    pytest.param(name, ctor, data, kw, id=f"{name}-{label}")
+    for name in sorted(RECIPES)
+    if name != "SyntheticControl"  # refuses survey_design
+    and "survey_design" in inspect.signature(getattr(diff_diff, name).fit).parameters
+    for (label, ctor, data, kw) in RECIPES[name]
+]
+
+
+def _clusters_of_two(data, kw):
+    unit = kw.get("unit") or "unit"
+    codes = pd.factorize(data[unit])[0] if unit in data else np.arange(len(data))
+    return pd.Series(codes // 2, index=data.index, dtype="float64")
+
+
+def _without_first_label(labels):
+    return labels.where(np.arange(len(labels)) > 0)
+
+
+@pytest.mark.parametrize("name, ctor, data, kw", _CLUSTERED)
+def test_ic29_missing_cluster_label_is_refused(name, ctor, data, kw):
+    bad = data.assign(cl=_without_first_label(_clusters_of_two(data, kw)))
+    with pytest.raises(ValueError, match="(?i)cluster.*(missing|NaN|must be complete)"):
+        _fit(name, dict(ctor, cluster="cl"), bad, kw)
+
+
+@pytest.mark.parametrize("name, ctor, data, kw", _WITH_PSU)
+def test_ic29_missing_psu_label_is_refused(name, ctor, data, kw):
+    bad = data.assign(cl=_without_first_label(_clusters_of_two(data, kw)), w=1.0)
+    design = diff_diff.SurveyDesign(weights="w", psu="cl")
+    with pytest.raises(ValueError, match="PSU column 'cl' contains missing values"):
+        _fit(name, ctor, bad, dict(kw, survey_design=design))
+
+
+_IMPUTATION_ESTIMATORS = pytest.mark.parametrize("name", ["ImputationDiD", "TwoStageDiD"])
+_IC29_MESSAGE = "^Cluster column 'cl' contains missing values"
+
+
+@_IMPUTATION_ESTIMATORS
+@pytest.mark.parametrize("n_bootstrap", [0, 20])
+@pytest.mark.parametrize("dtype", ["float64", "object", "string", "category", "Int64"])
+def test_ic29_imputation_estimators_by_dtype(name, dtype, n_bootstrap):
+    _, ctor, data, kw = RECIPES[name][0]
+    ctor = dict(ctor, cluster="cl", n_bootstrap=n_bootstrap, seed=1)
+    labels = _clusters_of_two(data, kw).astype("int64")
+    if dtype in ("object", "string", "category"):
+        labels = "c" + labels.astype(str)
+    complete = data.assign(cl=labels.astype(dtype))
+    assert np.isfinite(_fit(name, ctor, complete, kw).se)
+    bad = complete.assign(cl=_without_first_label(complete["cl"]))
+    assert bad["cl"].dtype == dtype and bad["cl"].isna().sum() == 1
+    with pytest.raises(ValueError, match=_IC29_MESSAGE):
+        _fit(name, ctor, bad, kw)
+
+
+@_IMPUTATION_ESTIMATORS
+def test_ic29_imputation_estimators_check_rows_left_out(name):
+    """The rows of an always-treated unit."""
+    _, ctor, data, kw = RECIPES[name][0]
+    ctor = dict(ctor, cluster="cl")
+    data = data.assign(cl=_clusters_of_two(data, kw))
+    first = data[kw["unit"]] == data[kw["unit"]].iloc[0]
+    always = data.assign(
+        **{kw["first_treat"]: data[kw["first_treat"]].mask(first, data[kw["time"]].min())}
+    )
+    assert np.isfinite(_fit(name, ctor, always, kw).se)
+    with pytest.raises(ValueError, match=_IC29_MESSAGE):
+        _fit(name, ctor, always.assign(cl=always["cl"].mask(first)), kw)
+
+
+@pytest.mark.parametrize(
+    "name, n_bootstrap",
+    [
+        ("DifferenceInDifferences", 0),
+        ("TwoWayFixedEffects", 0),
+        ("WooldridgeDiD", 0),
+        ("ImputationDiD", 0),
+        ("ImputationDiD", 20),
+        ("TwoStageDiD", 0),
+        ("TwoStageDiD", 20),
+    ],
+)
+def test_ic29_cluster_is_not_read_when_the_design_names_a_psu(name, n_bootstrap):
+    _, ctor, data, kw = RECIPES[name][0]
+    if n_bootstrap:
+        ctor = dict(ctor, n_bootstrap=n_bootstrap, seed=1)
+    labels = _clusters_of_two(data, kw)
+    data = data.assign(cl=labels, p=labels, w=1.0)
+    kw = dict(kw, survey_design=diff_diff.SurveyDesign(weights="w", psu="p"))
+    bad = data.assign(cl=_without_first_label(labels))
+    want = _fit(name, ctor, data, kw)
+    got = _fit(name, dict(ctor, cluster="cl"), bad, kw)
+    assert np.isfinite(want.se) and (got.att, got.se) == (want.att, want.se)
+
+
+def test_ic29_rows_outside_the_fit_that_need_no_label():
+    """The result is that of the complete column."""
+    rng = np.random.default_rng(0)
+    unit, time = np.repeat(np.arange(120), 6), np.tile(np.arange(1, 7), 120)
+    data = pd.DataFrame(dict(unit=unit, time=time, y=rng.normal(size=720), cl=unit // 2 * 1.0))
+    kw = dict(outcome="y", unit="unit", time="time", first_treat="g")
+
+    always = data.assign(g=np.array([0, 1, 4, 5])[unit % 4])
+    bad = always.assign(cl=always["cl"].mask(always["g"] == 1))
+    want, got = (_fit("WooldridgeDiD", dict(cluster="cl"), d, kw) for d in (always, bad))
+    assert got.se == want.se
+
+    earlier = data.assign(g=np.array([0, 3, 4])[unit % 3], cl=unit * 1.0)
+    dose = rng.uniform(0.1, 1, 120)[unit]
+    earlier["d"] = np.where((earlier["g"] > 0) & (time >= earlier["g"]), dose, 0.0)
+    bad = earlier.assign(cl=earlier["cl"].mask(earlier["g"] == 3))
+    kw["dose"] = "d"
+    want, got = (
+        _fit("HeterogeneousAdoptionDiD", dict(cluster="cl"), d, kw) for d in (earlier, bad)
+    )
+    np.testing.assert_array_equal(got.se, want.se)

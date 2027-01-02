@@ -1288,6 +1288,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         variance, so no unclustered variance exists. Column labels must be ``str``.
         Column name for cluster-robust standard errors.
         If None, clusters at the unit level by default.
+        A missing label in this column is refused, unless ``survey_design`` names a
+        ``psu``, which then sets the clusters.
     n_bootstrap : int, default=0
         Number of bootstrap iterations. If 0, uses analytical GMM
         sandwich inference.
@@ -1513,6 +1515,14 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             raise ValueError(
                 f"Cluster column '{user_cluster}' not found in data. "
                 f"Available columns: {list(data.columns)}"
+            )
+        # Every row needs a label, also one that leaves the sample later (IC-29), unless
+        # the survey design names the PSUs: they set the clusters then.
+        named_psu = getattr(survey_design, "psu", None) is not None
+        if user_cluster is not None and not named_psu and data[user_cluster].isna().any():
+            raise ValueError(
+                f"Cluster column '{user_cluster}' contains missing values. "
+                "All observations must have valid cluster identifiers."
             )
 
         # Create working copy
@@ -2233,9 +2243,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         #     dropped above at `df = df[~df[unit].isin(always_treated_units)]`,
         #     matching the post-drop `cluster_ids=df[cluster_var].values` fed to
         #     `_compute_gmm_variance`;
-        #   - `np.unique` (not `Series.nunique()`, which drops NaN) keeps the
-        #     same single NaN group the variance forms, so missing cluster IDs
-        #     cannot make the metadata undercount.
+        #   - missing labels are refused at the start of the fit.
         # `cluster_var` is `user_cluster`, or the `unit` column when
         # `cluster=None` (the Gardner sandwich always clusters at unit by
         # default), so the summary renders the unit-cluster CR0 label, not HC1.
