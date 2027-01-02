@@ -3654,11 +3654,27 @@ class TestSimulateMDEConvergence:
         below = max(effect for effect in tested if effect < result.mde)
         assert result.mde - below < 0.02 * result.mde
 
-    def test_warns_when_the_steps_run_out(self):
-        kwargs = dict(n_units=100, effect_range=(0.0, 1000.0), n_simulations=20, seed=3)
-        with pytest.warns(UserWarning, match="stopped after max_steps=3 steps") as caught:
+    @pytest.mark.parametrize("max_steps, mde", [(0, 1000.0), (3, 125.0)])
+    def test_warns_when_the_steps_run_out(self, max_steps, mde):
+        with pytest.warns(UserWarning, match=f"stopped after max_steps={max_steps} steps"):
             result = simulate_mde(
-                DifferenceInDifferences(), max_steps=3, progress=False, **kwargs
+                DifferenceInDifferences(),
+                effect_range=(0.0, 1000.0),
+                max_steps=max_steps,
+                n_simulations=20,
+                seed=3,
+                progress=False,
             )
-        assert result.mde == 125.0
-        assert sum("max_steps" in str(w.message) for w in caught) == 1
+        assert result.mde == mde
+
+    def test_target_out_of_range_gives_only_its_own_warning(self):
+        with pytest.warns(UserWarning, match="not bracketed") as caught:
+            simulate_mde(
+                DifferenceInDifferences(),
+                effect_range=(0.0, 0.1),
+                max_steps=1,
+                n_simulations=20,
+                seed=3,
+                progress=False,
+            )
+        assert not any("max_steps" in str(w.message) for w in caught)
