@@ -2345,6 +2345,8 @@ class TestOutcomeUnits:
         """Frequency weights keep their size, so the cutoff has to normalise them first."""
         design = SurveyDesign(weights="w", weight_type="fweight")
         est = {"omega_ridge": omega_ridge}
+        if covariates:  # the defaults depend on the number of units
+            est.update(kernel_bandwidth=1.0, sieve_k_max=1)
         fit = {"covariates": covariates, "survey_design": design}
         base, res = (
             self._fit(_units_panel(scale, level=1e5).assign(w=w), est, fit)[0].group_time_effects[

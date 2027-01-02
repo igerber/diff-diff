@@ -4386,3 +4386,106 @@ class TestEfficientDiDReplicateWeightScaleInvariance:
         stored = EfficientDiD().fit(df, "y", "unit", "t", "g", survey_design=design)
         expected = EfficientDiD().fit(written_out, "y", "unit", "t", "g")
         assert stored.att == pytest.approx(expected.att, rel=1e-9)
+
+
+class TestFrequencyWeightsWithCovariates:
+    """A frequency weight is a number of identical units, so the tuning parameters that grow
+    with the sample size have to be those of the data written out (#1490)."""
+
+    @pytest.mark.parametrize(
+        "options",
+        [{}, {"omega_ridge": 0.0}, {"pt_assumption": "post"}, {"sieve_criterion": "aic"}],
+        ids=["default", "no_ridge", "pt_post", "aic"],
+    )
+    def test_fit_matches_the_written_out_data(self, options):
+        rng = np.random.default_rng(3)
+        n, time = 90, np.arange(1, 6)
+        cohort = np.repeat([0, 3, 4], 30)
+        copies = rng.integers(0, 5, n)  # zero: the unit is not in the sample
+        x = rng.normal(size=n)
+        y = rng.normal(size=(n, 1)) + 0.1 * time * (1 + x + x**2)[:, None]
+        y += (cohort[:, None] > 0) & (time >= cohort[:, None])
+        y += 0.5 * rng.normal(size=(n, 5))
+
+        design = SurveyDesign(weights="copies", weight_type="fweight")
+
+        def fit(units, copies):
+            df = pd.DataFrame(
+                {
+                    "unit": np.repeat(np.arange(len(units)), 5),
+                    "time": np.tile(time, len(units)),
+                    "first_treat": np.repeat(cohort[units], 5),
+                    "x": np.repeat(x[units], 5),
+                    "copies": np.repeat(copies, 5),
+                    "y": y[units].ravel(),
+                }
+            )
+            return EfficientDiD(**options).fit(df, **_KW, covariates=["x"], survey_design=design)
+
+        stored = fit(np.arange(n), copies)
+        rows = np.repeat(np.arange(n), copies)
+        written_out = fit(rows, np.ones(len(rows), dtype=int))
+        assert stored.att == pytest.approx(written_out.att, rel=1e-7)
+        assert stored.se == pytest.approx(written_out.se, rel=1e-7)
+
+    @pytest.mark.parametrize("nuisance", ["bandwidth", "outcome", "ratio", "inverse", "cap"])
+    def test_tuning_parameters_count_every_copy(self, nuisance):
+        from diff_diff import efficient_did_covariates as cov
+
+        rng = np.random.default_rng(2)
+        n = 60
+        x = np.sort(rng.normal(size=n))[:, None]
+        group = rng.random(n) < 1 / (1 + np.exp(0.5 - 0.5 * x[:, 0] ** 2))
+        if nuisance == "cap":  # few units of the group where x is large: 1/p is above 60 there
+            group = x[:, 0] < np.quantile(x, 0.4)
+        y = np.column_stack([np.zeros(n), x[:, 0] ** 2 + 0.1 * rng.normal(size=n)])
+        copies = rng.integers(1, 5, n)
+        rows = np.repeat(np.arange(n), copies)
+
+        def estimate(units, **weights):
+            if nuisance == "bandwidth":
+                return cov._silverman_bandwidth(x[units], **weights)
+            if nuisance == "outcome":
+                return cov.estimate_outcome_regression(
+                    y[units], x[units], group[units], 1, 0, **weights
+                )
+            if nuisance == "ratio":
+                return cov.estimate_propensity_ratio_sieve(
+                    x[units], group[units], ~group[units], **weights
+                )
+            return cov.estimate_inverse_propensity_sieve(x[units], group[units], **weights)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            written_out = estimate(rows)
+            counted = estimate(np.arange(n), unit_weights=copies * 1.0, weight_type="fweight")
+            sampled = estimate(np.arange(n), unit_weights=copies * 1.0)
+        if nuisance != "bandwidth":
+            counted, sampled = counted[rows], sampled[rows]
+        np.testing.assert_allclose(counted, written_out, rtol=1e-8)
+        # The data tells the two apart: a sampling weight still stands for one unit.
+        assert not np.allclose(sampled, written_out, rtol=1e-4)
+
+    @pytest.mark.parametrize("nuisance", ["outcome", "ratio", "inverse"])
+    def test_sieve_degree_stops_at_the_stored_rows(self, nuisance, monkeypatch):
+        """The weights alone would allow degree 60; 10 rows identify at most 10 terms."""
+        from diff_diff import efficient_did_covariates as cov
+
+        degrees = []
+        basis = cov._sieve_basis_cached
+        monkeypatch.setattr(
+            cov, "_sieve_basis_cached", lambda x, K, cache: degrees.append(K) or basis(x, K, cache)
+        )
+        x = np.random.default_rng(0).normal(size=(20, 1))
+        group = np.arange(20) < 10
+        weights = {"unit_weights": np.full(20, 1e8), "weight_type": "fweight"}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if nuisance == "outcome":
+                y = np.column_stack([np.zeros(20), x[:, 0]])
+                cov.estimate_outcome_regression(y, x, group, 1, 0, **weights)
+            elif nuisance == "ratio":
+                cov.estimate_propensity_ratio_sieve(x, ~group, group, **weights)
+            else:
+                cov.estimate_inverse_propensity_sieve(x, group, **weights)
+        assert degrees == list(range(1, 10))
