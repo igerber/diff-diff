@@ -26,7 +26,11 @@ from diff_diff.aggregation import (
     absent_bootstrap_surface_message,
     build_total_relay_row,
 )
-from diff_diff.results import _format_survey_block, _get_significance_stars
+from diff_diff.results import (
+    _format_survey_block,
+    _get_significance_stars,
+    _p_value_heading,
+)
 from diff_diff.results_base import (
     BaseResults,
     _coverage_pct,
@@ -619,6 +623,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         """
         alpha = _require_fit_alpha(alpha, self.alpha)
         conf_level = _coverage_pct(alpha)
+        p_heading = _p_value_heading(percentile_bootstrap=self.bootstrap_results is not None)
 
         lines = [
             "=" * 85,
@@ -681,7 +686,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 "Overall Average Treatment Effect on the Treated".center(85),
                 "-" * 85,
                 f"{'Parameter':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                f"{'t-stat':>10} {'P>|t|':>10} {'Sig.':>6}",
+                f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
                 "-" * 85,
             ]
         )
@@ -714,7 +719,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                     "Event Study (Dynamic) Effects".center(85),
                     "-" * 85,
                     f"{'Rel. Period':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                    f"{'t-stat':>10} {'P>|t|':>10} {'Sig.':>6}",
+                    f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
                     "-" * 85,
                 ]
             )
@@ -753,7 +758,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                     "Group (Cohort) Effects".center(85),
                     "-" * 85,
                     f"{'Cohort':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                    f"{'t-stat':>10} {'P>|t|':>10} {'Sig.':>6}",
+                    f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
                     "-" * 85,
                 ]
             )
