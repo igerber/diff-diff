@@ -1169,12 +1169,14 @@ class SunAbraham(BaseEstimator):
     ----------
     control_group : str, default="never_treated"
         Which units to use as controls:
+
         - "never_treated": the never-treated units
         - "last_cohort": the last-treated cohort, for panels in which every unit
           is eventually treated (Sun & Abraham 2021, Equation 27). Only periods
           before that cohort's treatment date, less ``anticipation``, are used, so
           there are no effects from then on. Never-treated units, if any, are
           controls as well.
+
         "not_yet_treated" raises ``ValueError``.
         ``CallawaySantAnna(control_group="not_yet_treated")`` and
         ``WooldridgeDiD`` use not-yet-treated units as controls.
