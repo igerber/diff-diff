@@ -106,7 +106,10 @@ another one, or use ``cluster=`` on the city or a coarser level: the noise of th
 the score of its city. Matched pairs of one treated unit and one control per city keep their
 standard error with the default clusters too. With a ``cluster=`` that cuts across cities, such as an
 office that has the only controls of two cities, or a control of one city and treated units of
-another, it is usually withheld. A survey PSU that the design fixes, such as one in a fully enumerated stratum, is exempt.
+another, it is usually withheld.
+Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
 Projections Approach to Difference-in-Differences. *Journal of Applied

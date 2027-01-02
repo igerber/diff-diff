@@ -10,11 +10,12 @@ regression with cohort × relative-time interactions.
 """
 
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
     Any,
+    Callable,
     Dict,
     List,
     Literal,
@@ -42,6 +43,13 @@ from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
 )
+from diff_diff._lone_clusters import (
+    LEVEL_IN_VARIANCE,
+    NOT_COUNTED,
+    WHY_NOT_COUNTED,
+    LoneSides,
+    moving_outcomes,
+)
 from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff._working_names import _unused_name
 from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
@@ -59,8 +67,10 @@ from diff_diff.results_base import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
+    outcome_scale,
     pre_demean_norms,
     resolve_tail_df,
     safe_inference,
@@ -94,6 +104,8 @@ class _SaturatedFitStats(NamedTuple):
     n_clusters: Optional[int]
     covariates: Tuple[str, ...] = ()
     share_fit: Optional[_ShareFit] = None
+    #: the rows whose outcomes move each cell, in a fit with covariates
+    moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None
 
 
 def _observed_relative_times(
@@ -938,6 +950,69 @@ class _Draw(NamedTuple):
         return self.overall_att if e is None else self.event_study.get(e, np.nan)
 
 
+def _unit_level_design(
+    units: pd.Series, resolved_survey: "ResolvedSurveyDesign"
+) -> Tuple["ResolvedSurveyDesign", np.ndarray, np.ndarray]:
+    """The design of the Rao-Wu draws by unit, which units are in it, and ``fixed``.
+
+    Units are in order of first appearance. A unit gets one weight for all its periods:
+    without a PSU each row would be drawn on its own, and the periods of a unit would get
+    different weights.
+
+    With ``cluster=False`` the rows are the PSUs, so the FPC counts rows. The units drawn
+    here take the sampling fraction of their stratum's rows. Where all rows are sampled,
+    or none counts, the units are left out of the draws and keep their weights.
+
+    ``fixed`` is the part of each drawn unit's weight that the draws leave alone. The
+    generator pools units that are alone in their stratum (``lonely_psu="adjust"``) without
+    an FPC. Where such a unit stands for several sampled rows, ``fixed`` applies theirs.
+    """
+    first_row = np.flatnonzero(~units.duplicated().to_numpy())
+    drawn = np.ones(len(first_row), dtype=bool)
+    fixed = np.zeros(len(first_row))
+    fpc = resolved_survey.fpc
+    if fpc is not None and resolved_survey.psu is None:
+        stratum = np.zeros(len(units), dtype=int)
+        if resolved_survey.strata is not None:
+            stratum = np.unique(resolved_survey.strata, return_inverse=True)[1]
+        copies = resolved_survey.psu_copies
+        copies = np.ones(len(units)) if copies is None else copies
+        n_rows = np.bincount(stratum, weights=copies)[stratum]
+        n_units = np.bincount(stratum[first_row], weights=copies[first_row])[stratum]
+        census = (n_rows >= 2) & (fpc <= n_rows)
+        drawn = ~(census | (n_rows == 0))[first_row]
+        alone = (n_units == 1) & (n_rows >= 2) & ~census
+        if resolved_survey.strata is not None and resolved_survey.lonely_psu == "adjust":
+            fraction = np.where(alone, n_rows / np.where(alone, fpc, 1.0), 0.0)[first_row]
+            fixed = fraction / (1.0 + np.sqrt(1.0 - fraction))
+        fpc = fpc * n_units / np.maximum(n_rows, 1.0)
+    rows = first_row[drawn]
+
+    def by_unit(values: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        return None if values is None else np.asarray(values)[rows]
+
+    design = replace(
+        resolved_survey,
+        weights=resolved_survey.weights[rows].astype(np.float64),
+        strata=by_unit(resolved_survey.strata),
+        psu=by_unit(resolved_survey.psu),
+        fpc=by_unit(fpc),
+        psu_copies=by_unit(resolved_survey.psu_copies),
+    )
+    return design, drawn, fixed[drawn]
+
+
+def _status_in_unit_draws(units: pd.Series, resolved_survey: "ResolvedSurveyDesign") -> np.ndarray:
+    """``survey.variance_status`` by row, for the draws of :func:`_unit_level_design`."""
+    from diff_diff.survey import FIXED, rao_wu_design, variance_status
+
+    design, drawn, _ = _unit_level_design(units, resolved_survey)
+    by_unit = np.full(len(drawn), FIXED, dtype=np.int8)
+    if drawn.any():
+        by_unit[drawn] = variance_status(rao_wu_design(design))
+    return by_unit[pd.factorize(units)[0]]
+
+
 class SunAbraham(BaseEstimator):
     """
     Sun-Abraham (2021) interaction-weighted estimator for staggered DiD.
@@ -977,7 +1052,10 @@ class SunAbraham(BaseEstimator):
         be ``str``. With ``n_bootstrap > 0`` whole clusters of a named
         column are resampled, unless ``survey_design`` has its own ``psu``.
         Every unit must then stay in one cluster (``ValueError`` otherwise).
-        Naming the unit column is the same as the default. Whatever the
+        Naming the unit column is the same as the default, except under
+        frequency weights (``weight_type="fweight"``): by default each copy
+        of a unit is a cluster, while a named column holds all copies of
+        its units. Whatever the
         setting, an event time or overall ATT that cannot be computed without
         one cluster or unit keeps its estimate and has NaN inference, with a
         warning (for example when all treated observations, or all that reach
@@ -1405,6 +1483,8 @@ class SunAbraham(BaseEstimator):
             _validate_unit_constant_survey,
             _warn_lonely_implicit_psu,
             _warn_zero_survey_df,
+            rao_wu_design,
+            variance_status,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -1673,7 +1753,11 @@ class SunAbraham(BaseEstimator):
         if resolved_survey is not None and effective_cluster_ids is not None:
             from diff_diff.survey import _inject_cluster_as_psu, compute_survey_metadata
 
-            resolved_survey = _inject_cluster_as_psu(resolved_survey, effective_cluster_ids)
+            # Nobody named the units as clusters: each copy of a frequency-weighted
+            # unit is then a cluster of its own, as in the data written out.
+            resolved_survey = _inject_cluster_as_psu(
+                resolved_survey, effective_cluster_ids, keep_copies=user_cluster is None
+            )
             if resolved_survey.psu is not None and survey_metadata is not None:
                 # resolved_survey non-None implies survey_design was passed.
                 assert survey_design is not None
@@ -1683,12 +1767,11 @@ class SunAbraham(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
-        no_draws = resolved_survey is not None and (
-            resolved_survey.weight_type == "fweight" and resolved_survey.fpc is not None
-        )
-        if self.n_bootstrap == 0 or no_draws:
-            # cluster=False: the rows are the PSUs. The bootstrap draws units instead,
-            # but it does not run for frequency weights with an FPC.
+        if resolved_survey is not None and resolved_survey.psu_copies is not None:
+            # The pairs bootstrap would draw the stored units, not their copies.
+            _use_rao_wu = True
+        if self.n_bootstrap == 0:
+            # cluster=False: the rows are the PSUs. The bootstrap draws units instead.
             _warn_lonely_implicit_psu(resolved_survey)
 
         # Fit saturated regression
@@ -2232,6 +2315,10 @@ class SunAbraham(BaseEstimator):
         # survey design its PSUs count alone. Replicate weights are not checked.
         _withheld: Set[Optional[int]] = set()
         _lone_cells: Set[Tuple[Any, int]] = set()
+        _cells_by_count: Dict[str, Set[Tuple[Any, int]]] = {
+            LEVEL_IN_VARIANCE: set(),
+            NOT_COUNTED: set(),
+        }
         _withheld_reason: Optional[str] = None
         _psu = getattr(resolved_survey, "psu", None)
         if coef_index_map and not _uses_replicate_sa:
@@ -2251,31 +2338,73 @@ class SunAbraham(BaseEstimator):
             if not any(_nested(_unit_codes, codes) for codes in _named.values()) and _psu is None:
                 _named[unit] = _unit_codes
             _by_level: Dict[Any, Set[Optional[int]]] = {}
+            _estimates: Dict[Optional[int], float] = {
+                **{e: row["effect"] for e, row in event_study_effects.items()},
+                None: overall_att,
+            }
+            _cell_effects = {cell: cohort_effects[cell] for cell in coef_index_map}
+            _names = dict(unit=unit, time=time, first_treat=first_treat, rel_col=rel_col)
             for _level, _blocks in _named.items():
-                _by_level[_level], _cells_lost = self._rest_on_one_cluster(
-                    df_reg,
-                    _blocks,
-                    resolved_survey,
-                    survey_weights,
-                    {cell: cohort_effects[cell] for cell in coef_index_map},
-                    {
-                        **{e: row["effect"] for e, row in event_study_effects.items()},
-                        None: overall_att,
-                    },
-                    outcome=outcome,
-                    unit=unit,
-                    time=time,
-                    first_treat=first_treat,
-                    treatment_groups=treatment_groups,
-                    rel_periods_to_estimate=rel_periods_to_estimate,
-                    covariates=list(_sa_fit_stats.covariates),
-                    rel_col=rel_col,
-                )
-                _withheld |= _by_level[_level]
-                _lone_cells |= _cells_lost
-            self._warn_one_cluster(_by_level, len(_lone_cells))
+                # The cells keep analytical standard errors in a bootstrap fit too
+                _statuses = [None if resolved_survey is None else variance_status(resolved_survey)]
+                if resolved_survey is not None and self.n_bootstrap > 0:
+                    if _psu is None:  # the draws resample units
+                        _statuses.append(_status_in_unit_draws(df_reg[unit], resolved_survey))
+                    else:
+                        _draws = rao_wu_design(resolved_survey)
+                        if _draws is not resolved_survey:
+                            _statuses.append(variance_status(_draws))
+                for _status in _statuses:
+                    _lost, _cells_lost, _few, _few_cells = self._rest_on_one_cluster(
+                        df_reg,
+                        _blocks,
+                        _status,
+                        survey_weights,
+                        _cell_effects,
+                        _estimates,
+                        outcome=outcome,
+                        treatment_groups=treatment_groups,
+                        rel_periods_to_estimate=rel_periods_to_estimate,
+                        covariates=list(_sa_fit_stats.covariates),
+                        **_names,
+                    )
+                    _by_count: Dict[str, Set[Optional[int]]] = {LEVEL_IN_VARIANCE: _few}
+                    _more_cells = {LEVEL_IN_VARIANCE: _few_cells}
+                    if _status is not None:
+                        for _why, _few, _few_cells in self._too_few_psus(
+                            df_reg,
+                            _blocks,
+                            _status,
+                            survey_weights,
+                            _cell_effects,
+                            _estimates,
+                            _sa_fit_stats.moves,
+                            **_names,
+                        ):
+                            _by_count[_why] = _by_count.get(_why, set()) | _few
+                            _more_cells[_why] = _more_cells.get(_why, set()) | _few_cells
+                    if _status is _statuses[0]:
+                        _lone_cells |= _cells_lost
+                        for _why, _few_cells in _more_cells.items():
+                            _cells_by_count[_why] |= _few_cells
+                _by_level[_level] = _lost
+                _withheld |= _lost
+                for _why, _few in _by_count.items():
+                    if _few - _lost:
+                        _by_level[_why] = _few - _lost
+                    _withheld |= _few
+            _n_by_count = {}
+            _n_lone = len(_lone_cells)
+            for _why, _few_cells in _cells_by_count.items():
+                _n_by_count[_why] = len(_few_cells - _lone_cells)
+                _lone_cells |= _few_cells
+            self._warn_one_cluster(_by_level, _n_lone, _n_by_count)
             _headline_level = next((k for k, lost in _by_level.items() if None in lost), None)
-            if _headline_level is not None:
+            if _headline_level == LEVEL_IN_VARIANCE:
+                _withheld_reason = f"one side of it rests on a single {LEVEL_IN_VARIANCE}"
+            elif _headline_level == NOT_COUNTED:
+                _withheld_reason = f"its PSUs could not be counted: {WHY_NOT_COUNTED}"
+            elif _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
         if _withheld_reason is None and None in _negative_variance:
             _withheld_reason = _NEGATIVE_VARIANCE_REASON
@@ -2983,7 +3112,13 @@ class SunAbraham(BaseEstimator):
         else:
             bm_artifacts = None
 
+        def moves() -> Dict[Tuple[Any, int], np.ndarray]:
+            keys = [key for key in coef_index_map if np.isfinite(cohort_effects[key])]
+            at = [coef_offset + coef_index_map[key] for key in keys]
+            return dict(zip(keys, moving_outcomes(X, at, coefficients, survey_weights).T))
+
         fit_stats = _SaturatedFitStats(
+            moves=moves if covariates and not nan_if_confounded else None,
             df_residual=df_residual,
             n_clusters=n_clusters,
             covariates=tuple(
@@ -3337,8 +3472,14 @@ class SunAbraham(BaseEstimator):
         )
 
     @staticmethod
-    def _warn_one_cluster(by_level: Dict[Any, Set[Optional[int]]], n_cells: int) -> None:
-        """One warning for the event times and overall ATT (by cluster column) and the cells."""
+    def _warn_one_cluster(
+        by_level: Dict[Any, Set[Optional[int]]], n_cells: int, n_by_count: Dict[str, int]
+    ) -> None:
+        """One warning for the event times and overall ATT (by cluster column) and the cells.
+
+        ``n_cells`` cannot be estimated without some cluster, and ``n_by_count`` others have a
+        side with fewer than two PSUs that the variance uses, or that could not be counted.
+        """
         parts = []
         told: Set[Optional[int]] = set()
         for level, lost in by_level.items():
@@ -3348,7 +3489,19 @@ class SunAbraham(BaseEstimator):
             named = [f"event time(s) {periods}"] if periods else []
             if None in withheld:
                 named.append("the overall ATT")
-            if named:
+            if named and level == LEVEL_IN_VARIANCE:
+                parts.append(
+                    f"One side of {' and '.join(named)} rests on a single {level}, so the data do "
+                    "not show how that side varies. The standard errors, p-values and "
+                    "confidence intervals are NaN; the estimates are unaffected."
+                )
+            elif named and level == NOT_COUNTED:
+                parts.append(
+                    f"The PSUs on the sides of {' and '.join(named)} could not be counted, because "
+                    f"{WHY_NOT_COUNTED}. The standard errors, p-values and confidence intervals "
+                    "are NaN; the estimates are unaffected."
+                )
+            elif named:
                 parts.append(
                     f"Without one of the {level!r} clusters, {' and '.join(named)} cannot be "
                     "estimated, so the data do not show how that part of the comparison varies "
@@ -3360,6 +3513,16 @@ class SunAbraham(BaseEstimator):
                 f"The standard errors of {n_cells} cohort_effects cell(s) are NaN because the "
                 "cell cannot be estimated without one cluster or unit."
             )
+        reasons = {
+            LEVEL_IN_VARIANCE: f"one side of the cell rests on a single {LEVEL_IN_VARIANCE}",
+            NOT_COUNTED: f"its PSUs could not be counted ({WHY_NOT_COUNTED})",
+        }
+        for level, n in n_by_count.items():
+            if n:
+                parts.append(
+                    f"The standard errors of {n} cohort_effects cell(s) are NaN because "
+                    f"{reasons[level]}."
+                )
         if parts:
             warnings.warn(
                 " ".join(parts),
@@ -3371,7 +3534,7 @@ class SunAbraham(BaseEstimator):
         self,
         df: pd.DataFrame,
         clusters: np.ndarray,
-        resolved_survey: Optional["ResolvedSurveyDesign"],
+        status: Optional[np.ndarray],
         weights: Optional[np.ndarray],
         cells: Dict[Tuple[Any, int], float],
         original: Dict[Optional[int], float],
@@ -3381,31 +3544,46 @@ class SunAbraham(BaseEstimator):
         first_treat: str,
         covariates: List[str],
         rel_col: str,
+        drop_left_out: bool = False,
         **refit: Any,
-    ) -> Tuple[Set[Optional[int]], Set[Tuple[Any, int]]]:
+    ) -> Tuple[Set[Optional[int]], Set[Tuple[Any, int]], Set[Optional[int]], Set[Tuple[Any, int]]]:
         """Event times (``None``: the overall ATT) and cells that need some cluster.
 
         The data then do not show how that side of the comparison varies between
         clusters, whatever the variance estimator: the regression fits what the cluster
-        alone identifies exactly. A cluster that the survey design fixes does not count.
+        alone identifies exactly. In a survey fit a cluster without sampling variance does
+        not count. The search runs twice if the variance leaves out others
+        (``status``, ``survey.variance_status``): with them, and (``drop_left_out``) without them.
+        What only the second search finds comes last: the variance uses a single cluster for
+        it, or none, but the data would identify it without that one.
         ``clusters`` are codes 0, 1, ... by row, ``cells`` holds the coefficient of each
         (cohort, event time) pair, and ``original`` the pooled estimates. Only
         rows with a positive weight count. A cohort may leave with a cluster: the pooled
         estimate then rests on the other cohorts.
         """
         used = np.ones(len(df), dtype=bool) if weights is None else np.asarray(weights) > 0
+        lost: Set[Optional[int]] = set()
+        lost_cells: Set[Tuple[Any, int]] = set()
+        from diff_diff.survey import LEFT_OUT, SAMPLED
+
+        status = np.full(len(df), SAMPLED) if status is None else status
+        left_out = used & (status == LEFT_OUT)
+        if drop_left_out:
+            used = used & ~left_out
         rows = df[used]
-        keys = pd.MultiIndex.from_arrays([rows[first_treat], rows[rel_col]])
-        needed = _clusters_an_estimate_may_need(
-            pd.factorize(rows[unit])[0],
-            pd.factorize(rows[time], sort=True)[0],
-            pd.MultiIndex.from_tuples(list(cells)).get_indexer(keys),
-            clusters[used],
-            rows[covariates].to_numpy(dtype=float) if covariates else None,
-        )
         # Without never-treated (or treated) units there is no estimate, even where
         # untreated rows of later cohorts would keep every coefficient.
         treated = rows[first_treat].to_numpy() > 0
+        needed: List[int] = []
+        if treated.any() and not treated.all():
+            keys = pd.MultiIndex.from_arrays([rows[first_treat], rows[rel_col]])
+            needed = _clusters_an_estimate_may_need(
+                pd.factorize(rows[unit])[0],
+                pd.factorize(rows[time], sort=True)[0],
+                pd.MultiIndex.from_tuples(list(cells)).get_indexer(keys),
+                clusters[used],
+                rows[covariates].to_numpy(dtype=float) if covariates else None,
+            )
         for arm in (treated, ~treated):
             alone = np.unique(clusters[used][arm])
             if len(alone) == 1:
@@ -3414,19 +3592,11 @@ class SunAbraham(BaseEstimator):
         if weights is not None:
             wt_name = _unused_name("_weight", df)
             rows = rows.assign(**{wt_name: np.asarray(weights, dtype=float)[used]})
-        if needed and resolved_survey is not None:
-            from diff_diff.survey import varying_clusters
-
-            # The cells keep analytical standard errors in a bootstrap fit too.
-            # A unit is in one stratum throughout: fit() refuses a strata or fpc column that
-            # varies within units. So all rows of a unit are sampled, or none is.
-            for_cells = varying_clusters(resolved_survey, clusters, needed, False)
-            needed = varying_clusters(resolved_survey, clusters, needed, self.n_bootstrap > 0)
-        else:
-            for_cells = needed
-        lost: Set[Optional[int]] = set()
-        lost_cells: Set[Tuple[Any, int]] = set()
-        for k in sorted({*needed, *for_cells}):
+        sampled = np.bincount(clusters[used], weights=status[used] == SAMPLED) > 0
+        needed = [k for k in needed if sampled[k]]
+        if drop_left_out:
+            needed.append(-1)  # without only those that the variance leaves out
+        for k in needed:
             try:
                 without = self._refit_draw(
                     rows[clusters[used] != k].reset_index(drop=True),
@@ -3442,19 +3612,103 @@ class SunAbraham(BaseEstimator):
                 )
             except _NothingToEstimate:
                 without = _Draw()
-            if k in needed:
-                lost |= {
-                    e
-                    for e, effect in original.items()
-                    if np.isfinite(effect) and not np.isfinite(without.value(e))
-                }
-            if k in for_cells:
-                lost_cells |= {
-                    cell
-                    for cell, effect in cells.items()
-                    if np.isfinite(effect) and not np.isfinite(without.cells.get(cell, np.nan))
-                }
-        return lost, lost_cells
+            lost |= {
+                e
+                for e, effect in original.items()
+                if np.isfinite(effect) and not np.isfinite(without.value(e))
+            }
+            lost_cells |= {
+                cell
+                for cell, effect in cells.items()
+                if np.isfinite(effect) and not np.isfinite(without.cells.get(cell, np.nan))
+            }
+        if left_out.any() and not drop_left_out:
+            more, more_cells, _, _ = self._rest_on_one_cluster(
+                df,
+                clusters,
+                status,
+                weights,
+                cells,
+                original,
+                unit=unit,
+                time=time,
+                first_treat=first_treat,
+                covariates=covariates,
+                rel_col=rel_col,
+                drop_left_out=True,
+                **refit,
+            )
+            return lost, lost_cells, more - lost, more_cells - lost_cells
+        return lost, lost_cells, set(), set()
+
+    @staticmethod
+    def _too_few_psus(
+        df: pd.DataFrame,
+        clusters: np.ndarray,
+        status: np.ndarray,
+        weights: Optional[np.ndarray],
+        cells: Dict[Tuple[Any, int], float],
+        original: Dict[Optional[int], float],
+        moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None,
+        *,
+        unit: str,
+        time: str,
+        first_treat: str,
+        rel_col: str,
+    ) -> List[Tuple[str, Set[Optional[int]], Set[Tuple[Any, int]]]]:
+        """The estimates, and the cells, with fewer than two PSUs on a side that the variance
+        uses (``LEVEL_IN_VARIANCE``), and those of which the PSUs are ``NOT_COUNTED``.
+
+        The other PSUs of the side identify the estimate, so no refit shows it.
+        """
+        sides = LoneSides(
+            df[first_treat].to_numpy() > 0,
+            {"sampled cluster (PSU)": clusters},
+            weights=weights,
+            unit_effects=df[unit].to_numpy(),
+            status=status,
+        )
+        if sides.counts_all:
+            return []
+        cohort, when = df[first_treat].to_numpy(), df[time].to_numpy()
+        names = list(cells)
+        of_cell = pd.MultiIndex.from_tuples(names).get_indexer(
+            pd.MultiIndex.from_arrays([cohort, df[rel_col].to_numpy()])
+        )
+        # Within a cohort the event time says the period
+        used = sides.used & (of_cell >= 0)
+        cell_of_row, period_of_row = of_cell[used], when[used]
+        period = {
+            names[cell]: period_of_row[row]
+            for cell, row in zip(*np.unique(cell_of_row, return_index=True))
+            if np.isfinite(cells[names[cell]])
+        }
+        by_cell = None if moves is None else moves()
+        counts = sides.saturated(
+            cohort,
+            when,
+            of_cell >= 0,
+            None if by_cell is None else {(g, period[g, e]): by_cell[g, e] for g, e in period},
+        )
+
+        def level_of(members: List[Tuple[Any, int]]) -> Optional[str]:
+            side = counts.side_of([(g, period[g, e]) for g, e in members]) if members else None
+            return None if side is None else side.level
+
+        of_estimates = {
+            of: level_of([(g, e) for g, e in period if (e >= 0 if of is None else e == of)])
+            for of, effect in original.items()
+            if np.isfinite(effect)
+        }
+        of_cells = {cell: level_of([cell]) for cell in period}
+        return [
+            (
+                level,
+                {of for of, found in of_estimates.items() if found == level},
+                {cell for cell, found in of_cells.items() if found == level},
+            )
+            for level in (LEVEL_IN_VARIANCE, NOT_COUNTED)
+        ]
 
     def _summarize_draws(
         self,
@@ -3463,8 +3717,14 @@ class SunAbraham(BaseEstimator):
         original_overall_att: float,
         weight_type: str,
         withheld: AbstractSet[Optional[int]],
+        outcomes: np.ndarray,
     ) -> SABootstrapResults:
-        """Bootstrap inference from the draws, NaN for the estimates in ``withheld``."""
+        """Bootstrap inference from the draws, NaN for the estimates in ``withheld``.
+
+        Also NaN, with a warning, where the standard error is at the rounding level of
+        ``outcomes``, those of the rows with a positive weight.
+        """
+        screen = RoundingScreen(outcome_scale([outcomes]))
         stats: Dict[Optional[int], Tuple[float, Tuple[float, float], float]] = {}
         distributions: Dict[Optional[int], np.ndarray] = {}
         rel_periods = sorted(original_event_study)
@@ -3480,7 +3740,10 @@ class SunAbraham(BaseEstimator):
                     values,
                     alpha=self.alpha,
                     context="overall ATT" if e is None else f"event study e={e}",
+                    screen=screen,
+                    label=("overall", None) if e is None else ("event", e),
                 )
+        screen.warn("SunAbraham", ("overall", "event"))
         return SABootstrapResults(
             n_bootstrap=self.n_bootstrap,
             weight_type=weight_type,
@@ -3519,7 +3782,8 @@ class SunAbraham(BaseEstimator):
         """
         Run bootstrap for inference.
 
-        When use_rao_wu is True (survey design with explicit strata/PSU/FPC),
+        When use_rao_wu is True (survey design with explicit strata/PSU/FPC, or
+        frequency weights whose copies are sampled one by one),
         uses Rao-Wu rescaled bootstrap (weight perturbation). Otherwise, uses
         pairs bootstrap (resampling units, or the clusters the caller named,
         with replacement). The estimates in ``withheld`` (event times, ``None`` for the
@@ -3534,38 +3798,6 @@ class SunAbraham(BaseEstimator):
             )
 
         rng = np.random.default_rng(self.seed)
-
-        if (
-            use_rao_wu
-            and resolved_survey is not None
-            and resolved_survey.weight_type == "fweight"
-            and resolved_survey.fpc is not None
-        ):
-            # The draws would count the stored units, not the population the
-            # frequency weights expand to, so a census can look partially sampled.
-            warnings.warn(
-                "The survey bootstrap does not support frequency weights "
-                "(weight_type='fweight') together with fpc: its draws would count the "
-                "stored units rather than the units the frequency weights stand for. "
-                "Bootstrap standard errors, p-values and confidence intervals are NaN; "
-                "the estimates are unaffected.",
-                UserWarning,
-                stacklevel=3,
-            )
-            rel_periods = sorted(original_event_study)
-            nan_ci = (np.nan, np.nan)
-            return SABootstrapResults(
-                n_bootstrap=self.n_bootstrap,
-                weight_type="rao_wu",
-                alpha=self.alpha,
-                overall_att_se=np.nan,
-                overall_att_ci=nan_ci,
-                overall_att_p_value=np.nan,
-                event_study_ses={e: np.nan for e in rel_periods},
-                event_study_cis={e: nan_ci for e in rel_periods},
-                event_study_p_values={e: np.nan for e in rel_periods},
-                bootstrap_distribution=np.full(self.n_bootstrap, np.nan),
-            )
 
         if use_rao_wu:
             return self._run_rao_wu_bootstrap(
@@ -3638,6 +3870,7 @@ class SunAbraham(BaseEstimator):
             original_overall_att,
             "pairs",
             withheld,
+            df[outcome].to_numpy()[... if survey_weights is None else survey_weights > 0],
         )
 
     def _run_rao_wu_bootstrap(
@@ -3667,70 +3900,17 @@ class SunAbraham(BaseEstimator):
         The rescaled weights feed into the existing WLS regression path.
         """
         from diff_diff.bootstrap_utils import generate_rao_wu_weights
-        from diff_diff.survey import ResolvedSurveyDesign, _warn_lonely_implicit_psu
+        from diff_diff.survey import _warn_lonely_implicit_psu
 
         # Column name for rescaled weights in the bootstrap DataFrame
         _rw_col = _unused_name("__rw_boot_weight", df)
 
-        # Collapse survey design to unit level so Rao-Wu respects panel
-        # structure: each unit gets one set of weights regardless of how
-        # many time periods it has.  Without this, when there is no
-        # explicit PSU, generate_rao_wu_weights treats each observation as
-        # its own PSU and different obs of the same unit can get different
-        # weights, breaking panel semantics.
         all_units = df[unit].unique()
-
-        weights_unit = (
-            pd.Series(resolved_survey.weights, index=df.index)
-            .groupby(df[unit])
-            .first()
-            .reindex(all_units)
-            .values.astype(np.float64)
-        )
-
-        strata_unit = None
-        if resolved_survey.strata is not None:
-            strata_unit = (
-                pd.Series(resolved_survey.strata, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        psu_unit = None
-        if resolved_survey.psu is not None:
-            psu_unit = (
-                pd.Series(resolved_survey.psu, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        fpc_unit = None
-        if resolved_survey.fpc is not None:
-            fpc_unit = (
-                pd.Series(resolved_survey.fpc, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        unit_resolved = ResolvedSurveyDesign(
-            weights=weights_unit,
-            weight_type=resolved_survey.weight_type,
-            strata=strata_unit,
-            psu=psu_unit,
-            fpc=fpc_unit,
-            n_strata=resolved_survey.n_strata,
-            n_psu=resolved_survey.n_psu,
-            lonely_psu=resolved_survey.lonely_psu,
-            stratum_labels=resolved_survey.stratum_labels,
-        )
+        unit_resolved, drawn, fixed = _unit_level_design(df[unit], resolved_survey)
+        unit_weights = resolved_survey.weights[~df[unit].duplicated().to_numpy()].astype(np.float64)
         # user -> fit -> _run_bootstrap -> this method
-        _warn_lonely_implicit_psu(unit_resolved, stacklevel=6)
+        if drawn.any():
+            _warn_lonely_implicit_psu(unit_resolved, stacklevel=6)
 
         # Build unit -> row indices mapping for expanding unit-level weights
         # Row POSITIONS (see the pairs path): `boot_weights[idx]` is positional.
@@ -3774,7 +3954,11 @@ class SunAbraham(BaseEstimator):
         for b in range(self.n_bootstrap):
             try:
                 # Generate Rao-Wu rescaled weights at unit level
-                unit_boot_weights = generate_rao_wu_weights(unit_resolved, rng)
+                unit_boot_weights = unit_weights.copy()
+                if drawn.any():
+                    resampled = generate_rao_wu_weights(unit_resolved, rng)
+                    unit_boot_weights[drawn] *= fixed
+                    unit_boot_weights[drawn] += (1.0 - fixed) * resampled
                 estimates.append(estimate(unit_boot_weights))
             except (ValueError, np.linalg.LinAlgError) as exc:
                 estimates.append(_Draw())
@@ -3786,6 +3970,7 @@ class SunAbraham(BaseEstimator):
             original_overall_att,
             "rao_wu",
             withheld,
+            df[outcome].to_numpy()[resolved_survey.weights > 0],
         )
 
     # get_params/set_params come from BaseEstimator.

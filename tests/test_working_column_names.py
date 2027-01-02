@@ -204,6 +204,7 @@ def _recipes():
         "DurationDiD": _base("DurationDiD"),
         "EfficientDiD": _base("EfficientDiD")
         + [Recipe("cov", {}, PANEL, dict(SA, covariates=["x1", "x2"]))],
+        "ForecastedTreatmentEffects": _base("ForecastedTreatmentEffects"),
         "HeterogeneousAdoptionDiD": _base("HeterogeneousAdoptionDiD"),
         "ImputationDiD": _base("ImputationDiD")
         + [
@@ -419,6 +420,7 @@ KNOWN_WORKING_NAMES: Dict[str, Tuple[str, ...]] = {
     "DifferenceInDifferences": ("_treat_time", "outcome_demeaned", "const"),
     "DurationDiD": (),
     "EfficientDiD": ("_never_treated",),
+    "ForecastedTreatmentEffects": (),
     "HeterogeneousAdoptionDiD": (),
     "ImputationDiD": ("_never_treated", "_treated", "_rel_time", "_lead_-2", "tau_hat", "weight"),
     "LPDiD": ("horizon",),

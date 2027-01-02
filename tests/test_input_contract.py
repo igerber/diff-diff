@@ -335,6 +335,7 @@ DOCUMENTED = {
     "DifferenceInDifferences",
     "DurationDiD",
     "EfficientDiD",
+    "ForecastedTreatmentEffects",
     "HeterogeneousAdoptionDiD",
     "ImputationDiD",
     "LPDiD",
@@ -528,6 +529,14 @@ def _recipes():
             )
         ],
         "EfficientDiD": [("default", {}, panel, sa_kw)],
+        "ForecastedTreatmentEffects": [
+            (
+                "default",
+                dict(forecast_window=3, variance_method="cross_sectional"),
+                panel[panel["first_treat"] == 4].reset_index(drop=True),
+                sa_kw,
+            )
+        ],
         "HeterogeneousAdoptionDiD": [
             (
                 "default",
@@ -2097,6 +2106,7 @@ UNIT_TIME = {
     ("DMLDiD", "default"): ("unit", "time"),
     ("DurationDiD", "default"): ("unit", "time"),
     ("EfficientDiD", "default"): ("unit", "time"),
+    ("ForecastedTreatmentEffects", "default"): ("unit", "time"),
     ("HeterogeneousAdoptionDiD", "default"): ("unit", "period"),
     ("HeterogeneousAdoptionDiD", "event_study"): ("unit", "period"),
     ("LPDiD", "default"): ("unit", "time"),
@@ -2124,6 +2134,7 @@ LABELS = {
     ("DMLDiD", "rcs"): _TF,
     ("DurationDiD", "default"): ("time",),
     ("EfficientDiD", "default"): _TF,
+    ("ForecastedTreatmentEffects", "default"): _TF,
     ("HeterogeneousAdoptionDiD", "event_study"): ("period",),
     ("ImputationDiD", "default"): _TF,
     ("LPDiD", "default"): ("time",),
@@ -2145,6 +2156,7 @@ LABELS = {
 LABEL_EXEMPT = {
     "BaconDecomposition": ("IC-14",),
     "DurationDiD": ("IC-11", "IC-12", "IC-13", "IC-14", "IC-19"),
+    "ForecastedTreatmentEffects": ("IC-14",),
     "HeterogeneousAdoptionDiD": ("IC-12", "IC-13"),
     "LPDiD": ("IC-14",),
     "LWDiD": ("IC-12", "IC-13", "IC-15"),

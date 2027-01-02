@@ -8,7 +8,19 @@ estimators)", Note "one cluster or unit on a side", states the rule and its limi
 import warnings
 from dataclasses import dataclass
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 import pandas as pd
@@ -17,6 +29,8 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsmr
 
 from diff_diff._imputation_rounding import clear_bootstrap
+from diff_diff.linalg import _LSTSQ_CUTOFF
+from diff_diff.survey import FIXED, LEFT_OUT, SAMPLED, variance_status
 from diff_diff.utils import stacklevel_outside_package
 
 if TYPE_CHECKING:
@@ -26,6 +40,19 @@ if TYPE_CHECKING:
 ONE_TREATED_UNIT = (
     " Methods built for one treated unit: SyntheticControl (placebo tests), "
     "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical', n_bootstrap=0)."
+)
+
+#: What a side with fewer than two sampling units rests on when the design has other PSUs.
+LEVEL_IN_VARIANCE = (
+    "unit or PSU, or on none, that the variance uses (census or certainty PSUs and "
+    "those left out by lonely_psu='remove' do not count)"
+)
+
+#: The level of a side whose PSUs could not be counted (:func:`_moves` found no solution).
+NOT_COUNTED = "number of PSUs that is not known"
+WHY_NOT_COUNTED = (
+    "the solve that tells whose outcomes are in the estimate did not converge, and the panel "
+    "is too large for a direct one"
 )
 
 #: What it adds when other cells have more treated clusters (CallawaySantAnna and ChainedDiD).
@@ -62,6 +89,8 @@ class LoneSide:
     @property
     def reason(self) -> str:
         """Why the estimate has no inference, as a clause."""
+        if self.level == NOT_COUNTED:
+            return f"the PSUs on its {self.side} side could not be counted: {WHY_NOT_COUNTED}"
         return f"the {self.side} side rests on {self.on}"
 
 
@@ -78,9 +107,7 @@ def enough_rows(
     """
     columns = [_codes(column) for column in labels]
     if design is not None:
-        from diff_diff.survey import rows_that_vary
-
-        columns.append(rows_that_vary(design).astype(np.int64))
+        columns.append(variance_status(design).astype(np.int64))
     kind_of_row = pd.DataFrame(dict(enumerate(columns))).groupby(list(range(len(columns))))
     units = _codes(unit)
     rows = pd.Series(kind_of_row.ngroup().to_numpy()).sort_values(kind="stable")
@@ -102,6 +129,153 @@ def _present(codes: np.ndarray, rows: np.ndarray) -> np.ndarray:
     return np.bincount(codes[rows], minlength=int(codes.max(initial=-1)) + 1) > 0
 
 
+def _lone_level(name: str, labels: np.ndarray, status: Optional[np.ndarray]) -> Optional[str]:
+    """What a side rests on if fewer than two of its labels show how it varies, else ``None``.
+
+    ``status`` (``survey.variance_status``, by row) for a survey fit: only PSUs that the
+    variance uses count, except that a side in PSUs without sampling variance is exempt.
+    """
+    if len(labels) == 0:
+        return None
+    if status is not None:
+        if (status == FIXED).all():
+            return None
+        others = labels[status != SAMPLED]
+        labels = labels[status == SAMPLED]
+        if len(labels) == 0 or (len(others) and (labels == labels[0]).all()):
+            return name if len(labels) and (others == labels[0]).all() else LEVEL_IN_VARIANCE
+    return name if (labels == labels[0]).all() else None
+
+
+def _places(columns: Sequence[np.ndarray]) -> np.ndarray:
+    """One code by row for what the rows have in all these columns of codes."""
+    place = columns[0]
+    for column in columns[1:]:
+        place = _codes(place * (int(column.max(initial=0)) + 1) + column)
+    return place
+
+
+def _alike(unit: np.ndarray, place: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """By row: a number that units share if they have the same places with proportional weights.
+
+    The sets are compared by two sums of random numbers, which are exact in floating point.
+    """
+    total = pd.Series(weights).groupby([unit, place]).transform("sum")
+    share = (total / total.groupby(unit).transform("max")).to_numpy()
+    place = _places([place, _codes(np.round(share, 12))])
+    numbers = np.random.default_rng(0).integers(1, 2**40, size=(2, int(place.max(initial=0)) + 1))
+    first = ~pd.DataFrame({"unit": unit, "place": place}).duplicated().to_numpy()
+    sums = [np.bincount(unit[first], n[place[first]]) for n in numbers.astype(float)]
+    return pd.DataFrame(dict(enumerate(sums))).groupby([0, 1]).ngroup().to_numpy()[unit]
+
+
+def _standardized(x: np.ndarray, used: Any = slice(None)) -> np.ndarray:
+    """The columns with mean 0 and size 1 in the rows ``used`` (their mean is one of the fixed
+    effects). Other rows do not enter: a code like 1e12 there would hide a small column."""
+    x = x - x[used].mean(axis=0)
+    size = np.abs(x[used]).max(axis=0, initial=0.0)
+    return np.asarray(x / np.where(size > 0, size, 1.0))
+
+
+def _moves(
+    effects: Sequence[np.ndarray],
+    indicator: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+    covariates: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """By row: whether the outcome of the row moves the coefficient of ``indicator``.
+
+    The regression has a dummy for every code of each of the ``effects``, and ``covariates``.
+    The weight of an outcome in the coefficient is proportional to the row's residual in the
+    regression of the indicator on these dummies. It is zero for a row that its own effect
+    absorbs, for example. ``None`` if the solve did not converge and a direct one is too large:
+    the residuals then say nothing, so callers that need the count withhold the inference.
+    """
+    columns = [_codes(c) for c in (*effects, indicator)]
+    w = np.ones(len(indicator)) if weights is None else np.asarray(weights, dtype=float)
+    # Rows that agree in everything, and then units (the first effect) with the same rows and
+    # proportional weights, have the same residual, so one of each stands for all.
+    x = np.zeros((len(w), 0)) if covariates is None else _standardized(covariates)
+    place = _places([*columns[1:], *(_codes(c) for c in x.T)])
+    kind = _alike(columns[0], place, w)
+    rows = pd.DataFrame({"kind": kind, "place": place, "w": w})
+    group = rows.groupby(["kind", "place"], sort=False)
+    of_row, root = group.ngroup().to_numpy(), np.sqrt(group["w"].sum().to_numpy())
+    one = np.zeros(len(root), dtype=np.int64)
+    one[of_row[::-1]] = np.arange(len(of_row))[::-1]
+    n = len(one)
+    dummies = [
+        sparse.csr_matrix((root, (np.arange(n), pd.factorize(column[one])[0])))
+        for column in (kind, *columns[1:-1])
+    ]
+    design = sparse.hstack([*dummies, x[one] * root[:, None]]).tocsr()
+    target = root * np.asarray(indicator, dtype=float)[one]
+    # The second pass takes out what rounding left of the design in the first residual. With
+    # weights of very different size that looked like a weight of outcomes that have none.
+    # Many periods that only their neighbours link need several iterations for each column.
+    residual = target
+    for _ in range(2):
+        solved = lsmr(
+            design,
+            residual,
+            atol=1e-13,
+            btol=1e-13,
+            conlim=0,
+            maxiter=max(5000, 20 * design.shape[1]),
+        )
+        residual = residual - design @ solved[0]
+    if solved[1] == 7:  # stopped early
+        n_kinds = dummies[0].shape[1]
+        if n * (design.shape[1] - n_kinds) > _DENSE:
+            return None
+        residual = _rest_within(pd.factorize(kind[one])[0], root, design[:, n_kinds:], target)
+    residual = np.abs(residual)
+    if residual.max(initial=0.0) <= 1e-9 * target.max(initial=0.0):
+        return np.zeros(len(w), dtype=bool)
+    parts = w * (residual / np.where(root > 0, root, 1.0))[of_row]  # in the units of the outcomes
+    return np.asarray(parts > 1e-7 * parts.max())
+
+
+def _rest_within(
+    group: np.ndarray, root: np.ndarray, columns: sparse.csr_matrix, target: np.ndarray
+) -> np.ndarray:
+    """The residual of ``target`` on dummies of ``group`` and ``columns``, by a direct solve.
+
+    Rows are multiplied by ``root``, the square root of their weight.
+    """
+    z = np.column_stack([columns.toarray(), target]) / root[:, None]
+    mass = np.bincount(group, root**2)
+    z -= np.column_stack([np.bincount(group, root**2 * c) / mass for c in z.T])[group]
+    z *= root[:, None]
+    size = np.linalg.norm(z, axis=0)
+    z, rest = z[:, :-1] / np.where(size > 0, size, 1.0)[:-1], z[:, -1]
+    for _ in range(2):
+        rest = rest - z @ np.linalg.lstsq(z, rest, rcond=1e-12)[0]
+    return np.asarray(rest)
+
+
+def moving_outcomes(
+    X: np.ndarray,
+    columns: Sequence[int],
+    coefficients: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """By row and effect: whether the outcome of the row moves the coefficient of the column.
+
+    ``X`` is the design that the fit solved and ``coefficients`` its solution, NaN for the
+    columns left out. As in :func:`_moves`, but with everything the regression holds, so
+    covariates count too: a dummy of one cluster can take its outcomes out of the effect.
+    """
+    kept = np.flatnonzero(~np.isnan(coefficients))
+    rows = X[:, kept] if weights is None else X[:, kept] * np.sqrt(weights)[:, None]
+    size = np.linalg.norm(rows, axis=0)
+    q, r = np.linalg.qr(rows / np.where(size > 0, size, 1.0))
+    parts = np.abs(q @ np.linalg.solve(r.T, np.eye(len(kept))[:, np.searchsorted(kept, columns)]))
+    if weights is not None:  # in the units of the outcomes
+        parts *= np.sqrt(weights)[:, None]
+    return np.asarray(parts > 1e-7 * parts.max(axis=0))
+
+
 class LoneSides:
     """Finds the estimates of one fit that rest on a single cluster or unit.
 
@@ -119,11 +293,13 @@ class LoneSides:
         both a target and a baseline row; otherwise its own effect absorbs it. Labels of a
         coarser effect (a state) work too: one with rows of both sides always counts.
     design : ResolvedSurveyDesign, optional
-        A cluster that this design fixes (a fully enumerated stratum, for example)
-        withholds nothing.
+        Only the PSUs that its variance uses count. A side in PSUs without sampling
+        variance (a fully enumerated stratum, for example) withholds nothing.
     rows : np.ndarray, optional
         Positions of the rows to look at (:func:`enough_rows`). The arguments above still
         cover the whole sample; the masks given to the checks cover only these rows.
+    status : np.ndarray, optional
+        ``survey.variance_status`` of the design by row, if it is known already.
     """
 
     def __init__(
@@ -135,6 +311,7 @@ class LoneSides:
         unit_effects: Optional[Any] = None,
         design: Optional["ResolvedSurveyDesign"] = None,
         rows: Optional[np.ndarray] = None,
+        status: Optional[np.ndarray] = None,
     ) -> None:
         looked_at = slice(None) if rows is None else rows
         self._treated = np.asarray(treated, dtype=bool)[looked_at]
@@ -144,6 +321,7 @@ class LoneSides:
             if weights is None
             else np.asarray(weights, dtype=float)[looked_at] > 0
         )
+        self._weights = None if weights is None else np.asarray(weights, dtype=float)[looked_at]
         self._levels: Dict[str, np.ndarray] = {
             name: _codes(np.asarray(labels)[looked_at]) for name, labels in levels.items()
         } or {"row": np.arange(n)}
@@ -156,7 +334,7 @@ class LoneSides:
             self._effects = (codes, arms[0] & arms[1])
         self._design = design
         self._looked_at = looked_at
-        self._varies: Optional[np.ndarray] = None  # by row, once a side needs it
+        self._status = status  # by row, once a side needs it
         self.withheld: Dict[Any, LoneSide] = {}
 
     def check(
@@ -241,29 +419,54 @@ class LoneSides:
         elsewhere = _present(codes, rows & ~reference) | mixed
         return [at_target & both[codes], rows & reference & elsewhere[codes]]
 
-    def _is_fixed(self, rows: np.ndarray) -> bool:
-        """Whether the survey design fixes all of these rows (mask or positions)."""
-        return self._design is not None and not self._rows_that_vary(self._design)[rows].any()
+    @property
+    def status(self) -> Optional[np.ndarray]:
+        """``survey.variance_status`` by row; ``None`` without a survey design."""
+        if self._status is None and self._design is not None:
+            self._status = variance_status(self._design)[self._looked_at]
+        return self._status
 
-    def _rows_that_vary(self, design: "ResolvedSurveyDesign") -> np.ndarray:
-        if self._varies is None:
-            from diff_diff.survey import rows_that_vary
+    @property
+    def used(self) -> np.ndarray:
+        """By row: whether its weight is positive."""
+        return self._used
 
-            self._varies = rows_that_vary(design)[self._looked_at]
-        return self._varies
+    @property
+    def counts_all(self) -> bool:
+        """Whether the variance uses every PSU of the sample (always so without a design)."""
+        return self.status is None or bool((self.status[self._used] == SAMPLED).all())
 
     def _single(self, rows: np.ndarray) -> Optional[str]:
-        """The name of a level on which these rows (mask or positions) have one label.
+        """What these rows (mask or positions) rest on (:func:`_lone_level`), if on one."""
+        status = None if self.status is None else self.status[rows]
+        found = (_lone_level(name, codes[rows], status) for name, codes in self._levels.items())
+        return next((level for level in found if level is not None), None)
 
-        ``None`` if there is no such level, or if the survey design fixes that label.
+    def saturated(
+        self,
+        cohort: np.ndarray,
+        period: np.ndarray,
+        cells: np.ndarray,
+        moves: Optional[Mapping[Tuple[Any, Any], np.ndarray]] = None,
+    ) -> "Cells":
+        """The checks by count for a fit with an effect for every cell of cohort and period.
+
+        ``cells`` is boolean by row: the row belongs to such a cell. ``moves`` holds the rows
+        of :func:`moving_outcomes` by cell, for a fit with covariates.
         """
-        for name, codes in self._levels.items():
-            of_rows = codes[rows]
-            if len(of_rows) == 0 or (of_rows != of_rows[0]).any():
-                continue
-            if not self._is_fixed(rows):
-                return name
-        return None
+        assert self._effects is not None and self.status is not None
+        used = self._used
+        weights = np.ones(len(used)) if self._weights is None else self._weights
+        return Cells(
+            unit=self._effects[0][used],
+            cohort=cohort[used],
+            period=period[used],
+            cell=cells[used],
+            label=next(iter(self._levels.values()))[used],
+            status=self.status[used],
+            weights=weights[used],
+            moves=None if moves is None else {cell: by[used] for cell, by in moves.items()},
+        )
 
     def links(self, means: np.ndarray, own: np.ndarray, n_means: int) -> "Links":
         """What the rows of a saturated fit compare with each other, and what they no longer
@@ -272,7 +475,10 @@ class LoneSides:
         ``means`` holds a code by row: which period or cell effect the row has next to its
         ``unit_effects``. ``own`` is the cohort by row: for an effect on a cohort its own rows
         are the treated side and all others the comparison side, and each is left out on its
-        own. Rows that the survey design fixes always stay.
+        own. Rows without sampling variance in the survey design always stay, and those that
+        the variance leaves out go with every label. An effect that the data do not identify
+        without these is lost on the side whose rows lose it, so there each side is left out
+        while the left-out rows of the other one stay (``one_side``).
         """
         assert self._effects is not None
         at = np.flatnonzero(self._used)
@@ -281,23 +487,38 @@ class LoneSides:
         found = Links(_linked(group, mean, n))
         for level, codes in self._levels.items():
             label = codes[at]
-            if self._design is not None:
-                label = np.where(
-                    self._rows_that_vary(self._design)[at], label, codes.max(initial=-1) + 1
-                )
-            set_of, labels, open_rows = _linking(group, mean, label, n)
+            out = np.zeros(len(at), dtype=bool)
+            if self.status is not None:
+                label = np.where(self.status[at] != FIXED, label, codes.max(initial=-1) + 1)
+                out = self.status[at] == LEFT_OUT
+            by_side = False
+            if out.any():
+                found.rest = _linked(group[~out], mean[~out], n)
+                by_side = not _same_sets(found.rest, found.all)
+            set_of, labels, open_rows = _linking(group[~out], mean[~out], label[~out], n)
+            if out.any():
+                level, labels = LEVEL_IN_VARIANCE, [*labels, _ALWAYS_IN]
+                if by_side:  # where left-out rows stay, groups with such rows can link more
+                    mixed = ~out & _present(group, out)[group]
+                    labels = sorted({*labels, *np.unique(label[mixed]).tolist()})
+                in_rest, open_rows = open_rows, np.ones(len(at), dtype=bool)
+                open_rows[~out] = in_rest
             for one in labels:
                 if one > codes.max(initial=-1):
                     continue  # the rows that always stay
-                rows = label == one
+                rows = (label == one) | out
                 whole = _linked(group[open_rows & ~rows], set_of[mean[open_rows & ~rows]], n)
                 found.whole.append((level, one, whole[set_of]))
                 members = np.unique(cohort[rows])
                 for g in members if len(members) > 1 else ():
                     for side, gone in (("treated", cohort == g), ("comparison", cohort != g)):
-                        left = open_rows & ~(rows & gone)
-                        linked = _linked(group[left], set_of[mean[left]], n)[set_of]
-                        found.part[side, len(found.whole) - 1, g] = linked
+                        key = side, len(found.whole) - 1, g
+                        kept = ~(rows & gone)
+                        left = open_rows & kept & ~out
+                        found.part[key] = _linked(group[left], set_of[mean[left]], n)[set_of]
+                        if by_side:
+                            linked = _linked(group[kept], set_of[mean[kept]], n)[set_of]
+                            found.one_side[key] = linked
                 found.cohorts.append(set(members))
         return found
 
@@ -306,23 +527,29 @@ class LoneSides:
     ) -> bool:
         """Whether an effect of ``treated * post`` rests on one cluster or unit once these
         fixed effects (labels by row) are taken out: without it the data do not identify the
-        effect, although both sides may have several. Rows that the survey design fixes
-        always stay."""
+        effect, although both sides may have several. Rows without sampling variance in the
+        survey design always stay, and those that the variance leaves out never do."""
         switched_on = np.asarray(treated, dtype=float) != 0
         interaction = switched_on & (np.asarray(post, dtype=float) != 0)
         columns = [_codes(c) for c in (post, *effects)]
         if (switched_on & ~interaction)[self._used].any():
             columns.append(_codes(switched_on))  # otherwise it is the effect itself
         fixed = np.zeros(len(interaction), dtype=bool)
-        if self._design is not None:
-            fixed = ~self._rows_that_vary(self._design)
+        used = self._used
+        if self.status is not None:
+            fixed, used = self.status == FIXED, used & (self.status != LEFT_OUT)
         for name, codes in self._levels.items():
             rows = pd.DataFrame(
                 dict(enumerate([np.where(fixed, _ALWAYS_IN, codes), interaction, *columns]))
             )
-            rows = rows[self._used].drop_duplicates()
-            for code in _needed(rows):
-                of_code = self._used & ~fixed & (codes == code)
+            if (used != self._used).any():
+                name = LEVEL_IN_VARIANCE
+                if not _identified(rows[used].drop_duplicates()):
+                    side = "comparison" if interaction[used].any() else "treated"
+                    self.withheld[label] = LoneSide(side, name, net_of_effects=True)
+                    return True
+            for code in _needed(rows[used].drop_duplicates()):
+                of_code = used & ~fixed & (codes == code)
                 side = "treated" if interaction[of_code].any() else "comparison"
                 self.withheld[label] = LoneSide(side, name, net_of_effects=True)
                 return True
@@ -331,6 +558,141 @@ class LoneSides:
     def warn(self, estimator: str, names: Mapping[Any, str]) -> None:
         """:func:`warn_lone_sides` for the estimates withheld here."""
         warn_lone_sides(estimator, self.withheld, names)
+
+
+class Cells:
+    """Counts the PSUs on each side of effects of cells of cohort and period.
+
+    For survey designs with PSUs that the variance does not use: the other PSUs of a side may
+    then be too few although all together identify the estimate. A PSU counts on a side if its
+    outcomes there, in the period of the cell, move the estimate (:func:`_moves`).
+
+    ``cell`` marks the rows with an effect of their own cell; the other ones are untreated.
+    ``unit`` holds the unit effects. ``imputed``: the fit takes the unit and period effects from
+    the untreated rows alone, so other cells tell nothing about the effect of one.
+    """
+
+    def __init__(
+        self,
+        *,
+        unit: np.ndarray,
+        cohort: np.ndarray,
+        period: np.ndarray,
+        cell: np.ndarray,
+        label: np.ndarray,
+        status: np.ndarray,
+        weights: np.ndarray,
+        imputed: bool = False,
+        moves: Optional[Mapping[Tuple[Any, Any], np.ndarray]] = None,
+    ) -> None:
+        columns = [_codes(c) for c in (unit, cohort, period, label, status)]
+        cell = np.asarray(cell, dtype=bool)
+        # Units with the same rows, PSU and proportional weights are one unit with their sum
+        place = _places([cell.astype(np.int64), *columns[1:]])
+        rows = pd.DataFrame(
+            {
+                "unit": _alike(columns[0], place, np.asarray(weights, dtype=float)),
+                "place": place,
+                "cohort": np.asarray(cohort),
+                "period": np.asarray(period),
+                "cell": cell,
+                "label": columns[3],
+                "status": np.asarray(status),
+                "weight": np.asarray(weights, dtype=float),
+            }
+        ).groupby(["unit", "place"], sort=False)
+        self._weight = rows["weight"].sum().to_numpy()
+        table = rows.first()
+        self._unit = table.index.get_level_values("unit").to_numpy()
+        self._cohort, self._period = table["cohort"].to_numpy(), table["period"].to_numpy()
+        self._cell, self._label = table["cell"].to_numpy(), table["label"].to_numpy()
+        self._status = table["status"].to_numpy()
+        self._of_cell = _codes(
+            pd.MultiIndex.from_arrays([self._cohort, self._period]).factorize()[0]
+        )
+        self._imputed = imputed
+        self._found: Dict[Tuple[Any, Any], Tuple[np.ndarray, np.ndarray]] = {}
+        #: By cell: the sides of which ``_found`` may hold only a part of the rows that count
+        self._not_counted: Dict[Tuple[Any, Any], Tuple[bool, bool]] = {}
+        if moves is not None:  # known for every row, so none stands for others
+            self._label, self._status = columns[3], np.asarray(status)
+            for (g, t), by_row in moves.items():
+                at = by_row & (np.asarray(period) == t)
+                own = np.asarray(cohort) == g
+                others = at & ~own & ~cell
+                self._found[g, t] = (np.flatnonzero(at & own & cell), np.flatnonzero(others))
+
+    def _sides(self, g: Any, t: Any) -> Tuple[np.ndarray, np.ndarray]:
+        """Rows (positions) of the treated and of the comparison side of a cell that count."""
+        if (g, t) in self._found:
+            return self._found[g, t]
+        at = self._period == t
+        treated = at & (self._cohort == g) & self._cell
+        others = at & (self._cohort != g) & ~self._cell
+
+        def also_at(side: np.ndarray, periods: np.ndarray) -> np.ndarray:
+            """The rows of units that have untreated rows in these periods too."""
+            units = self._unit[~self._cell & np.isin(self._period, periods)]
+            return side & np.isin(self._unit, units)
+
+        def before(side: np.ndarray) -> np.ndarray:
+            return self._period[~self._cell & ~at & np.isin(self._unit, self._unit[side])]
+
+        # Two units that are both seen in the period and in an earlier one compare directly
+        direct = also_at(treated, before(others)), also_at(others, before(treated))
+        if any(
+            (all_rows & ~plain).any() and not self._enough(np.flatnonzero(plain))
+            for all_rows, plain in zip((treated, others), direct)
+        ):  # The other units may be linked with them by a longer chain, or tell nothing
+            keep = ~self._cell | treated if self._imputed else np.ones(len(at), dtype=bool)
+            own_effect = np.where(self._cell & ~treated, self._of_cell + 1, 0)
+            found = _moves(
+                [self._unit[keep], self._period[keep], own_effect[keep]],
+                treated[keep],
+                self._weight[keep],
+            )
+            if found is None:
+                self._not_counted[g, t] = self._varies(treated), self._varies(others)
+            else:
+                moves = np.zeros(len(at), dtype=bool)
+                moves[keep] = found
+                direct = treated & moves, others & moves
+        self._found[g, t] = (np.flatnonzero(direct[0]), np.flatnonzero(direct[1]))
+        return self._found[g, t]
+
+    def _level(self, members: Sequence[Tuple[Any, Any]], side: int) -> Optional[str]:
+        """What the treated (0) or comparison (1) side of these cells rests on, if on too few."""
+        rows = np.concatenate([self._sides(g, t)[side] for g, t in members])
+        if self._enough(rows):
+            return None
+        if any(self._not_counted.get(cell, (False, False))[side] for cell in members):
+            return NOT_COUNTED
+        level = _lone_level("", self._label[rows], self._status[rows])
+        return None if level is None else LEVEL_IN_VARIANCE
+
+    def _varies(self, rows: np.ndarray) -> bool:
+        return bool((self._status[rows] != FIXED).any())
+
+    def _enough(self, rows: np.ndarray) -> bool:
+        return len(np.unique(self._label[rows][self._status[rows] == SAMPLED])) > 1
+
+    def lone_comparison(self, g: Any, t: Any) -> Optional[str]:
+        """What the comparison side of a cell rests on, if on too few PSUs."""
+        return self._level([(g, t)], 1)
+
+    def side_of(self, members: Sequence[Tuple[Any, Any]]) -> Optional[LoneSide]:
+        """The lone side of an average over these cells (cohort, period), if any.
+
+        The treated side is pooled over the cells; the comparison side is judged for each.
+        """
+        level = self._level(members, 0)
+        if level is not None:
+            return LoneSide("treated", level)
+        found = [self.lone_comparison(g, t) for g, t in members]
+        for level in (LEVEL_IN_VARIANCE, NOT_COUNTED):
+            if level in found:
+                return LoneSide("comparison", level, "" if set(found) == {level} else "period")
+        return None
 
 
 class Links:
@@ -343,11 +705,15 @@ class Links:
     """
 
     def __init__(self, linked: np.ndarray) -> None:
-        self._linked = linked  #: by mean: the number of the set that is linked with it
+        self.all = linked  #: by mean: the number of the set that is linked with it
+        #: the same without the rows that the variance leaves out, if there are any
+        self.rest = linked
         self.whole: List[Tuple[str, int, np.ndarray]] = []  #: level, label, sets without it
         self.cohorts: List[Set[Any]] = []  #: the cohorts of each of these labels
         #: side, label, cohort: the sets without its rows on this side of the cohort's effects
         self.part: Dict[Tuple[str, int, Any], np.ndarray] = {}
+        #: the same with the left-out rows of the other side, for effects that need left-out rows
+        self.one_side: Dict[Tuple[str, int, Any], np.ndarray] = {}
 
     def needed(self, side: str, cell: int, period: int, cohort: Any) -> Set[Tuple[str, int]]:
         """Level and label of all without whose rows on this side the effect is lost.
@@ -356,15 +722,16 @@ class Links:
         side alone is needed, but one of the two is.
         """
         found: Set[Tuple[str, int]] = set()
-        if self._linked[cell] != self._linked[period]:
-            return found  # not identified in the first place
+        if not self.identified(cell, period):
+            return found
+        part = self.part if self.rest[cell] == self.rest[period] else self.one_side
         for i, (level, label, linked) in enumerate(self.whole):
             if side == "treated and comparison":
-                parts = [self.part.get((one, i, cohort)) for one in ("treated", "comparison")]
+                parts = [part.get((one, i, cohort)) for one in ("treated", "comparison")]
                 if any(p is None or p[cell] != p[period] for p in parts):
                     continue
-            elif (side, i, cohort) in self.part:
-                linked = self.part[side, i, cohort]
+            elif (side, i, cohort) in part:
+                linked = part[side, i, cohort]
             elif (cohort in self.cohorts[i]) != (side == "treated"):
                 continue  # no row on this side
             if linked[cell] != linked[period]:
@@ -372,7 +739,7 @@ class Links:
         return found
 
     def identified(self, cell: int, period: int) -> bool:
-        return bool(self._linked[cell] == self._linked[period])
+        return bool(self.all[cell] == self.all[period])
 
 
 def _linked(group: np.ndarray, mean: np.ndarray, n_means: int) -> np.ndarray:
@@ -555,8 +922,10 @@ class ImputedSides:
         Boolean by row: the row is treated and has a finite imputed effect.
     levels, weights
         As in :class:`LoneSides`.
-    varies : np.ndarray, optional
-        Boolean by row, for a survey fit: ``survey.rows_that_vary``.
+    status : np.ndarray, optional
+        By row, for a survey fit: ``survey.variance_status``.
+    covariates : np.ndarray, optional
+        The covariates of the first step (a matrix), to tell which untreated outcomes count.
     """
 
     def __init__(
@@ -569,9 +938,13 @@ class ImputedSides:
         imputed: np.ndarray,
         levels: Mapping[str, Any],
         weights: Optional[np.ndarray] = None,
-        varies: Optional[np.ndarray] = None,
+        status: Optional[np.ndarray] = None,
+        covariates: Optional[np.ndarray] = None,
     ) -> None:
+        self._x = covariates
+        self._within: Optional[Tuple[np.ndarray, ...]] = None
         used = np.ones(len(untreated), dtype=bool) if weights is None else np.asarray(weights) > 0
+        self._weights = np.ones(len(used)) if weights is None else np.asarray(weights, dtype=float)
         self._imputed = np.asarray(imputed, dtype=bool) & used
         self._untreated = np.asarray(untreated, dtype=bool)
         #: positions in the untreated rows of those with a positive weight
@@ -581,7 +954,9 @@ class ImputedSides:
         # Never-treated units (missing cohort) are one group here
         self._cohort = pd.factorize(np.asarray(cohort))[0]
         self._levels = {name: _codes(labels) for name, labels in levels.items()}
-        self._varies = np.ones(len(used), dtype=bool) if varies is None else np.asarray(varies)
+        self._status = status
+        self._varies = np.ones(len(used), dtype=bool) if status is None else status == SAMPLED
+        self._left_out = np.zeros(len(used), dtype=bool) if status is None else status == LEFT_OUT
         self._lost: List[Tuple[str, np.ndarray]] = []
         self._search = self._lost_links()
         self._parts: Dict[str, np.ndarray] = {}
@@ -598,9 +973,11 @@ class ImputedSides:
         if not rows.any():
             return False
         for name, codes in self._levels.items():
-            labels = codes[rows]
-            if (labels == labels[0]).all() and self._varies[rows].any():
-                self.withheld[label] = LoneSide("treated", name)
+            level = _lone_level(
+                name, codes[rows], None if self._status is None else self._status[rows]
+            )
+            if level is not None:
+                self.withheld[label] = LoneSide("treated", level)
                 return True
             part = self._needed_by_all(name, rows)
             if part is not None:
@@ -670,10 +1047,20 @@ class ImputedSides:
         """For each cluster or unit that some imputed effect needs: its level, and the rows
         (positions) of these effects."""
         unit, period = self._at(self._unit), self._at(self._period)
-        varies = self._at(self._varies)
+        varies, stays = self._at(self._varies), ~self._at(self._left_out)
         n_periods = int(self._period.max(initial=-1)) + 1
-        everything = _linked(unit, period, n_periods)
         at = np.flatnonzero(self._imputed)
+        if not varies.all():  # the PSUs that the variance uses may be too few by count
+            found = self._few_comparisons(at)
+            for level in (LEVEL_IN_VARIANCE, NOT_COUNTED):
+                lost = at[found == level]
+                if len(lost):
+                    yield level, lost
+        if not stays.all():
+            lost = at[~self._linked(at, stays, np.ones(len(unit), dtype=bool))]
+            if len(lost):
+                yield LEVEL_IN_VARIANCE, lost
+        everything = _linked(unit[stays], period[stays], n_periods)
         # The effects compare these periods: theirs, and those in which their units have rows
         compared = np.zeros(n_periods, dtype=bool)
         compared[self._period[at]] = True
@@ -681,10 +1068,11 @@ class ImputedSides:
 
         for name, codes in self._levels.items():
             label = self._at(codes)
-            few = self._few(name)
+            few = self._few(name) & stays
             if not _same_sets(_linked(unit[few], period[few], n_periods), everything):
-                few = np.ones(len(unit), dtype=bool)
-            # Rows that the design fixes stay in: they get a label that is never left out
+                few = stays
+            # Rows that the design fixes stay in: they get a label that is never left out.
+            # Those that the variance leaves out go with every label.
             labels = np.where(varies, label, _ALWAYS_IN)
             some_units, some_labels = _codes(unit[few]), _codes(labels[few])
             names = pd.unique(labels[few])  # in the order of these codes
@@ -700,9 +1088,70 @@ class ImputedSides:
                     _linked(some_units[left], means[left], n_periods)[set_of], everything
                 ):
                     continue
-                lost = at[~self._linked(at, labels != names[one], np.ones(len(unit), dtype=bool))]
+                keep = stays & (labels != names[one])
+                lost = at[~self._linked(at, keep, np.ones(len(unit), dtype=bool))]
                 if len(lost):
-                    yield name, lost
+                    yield name if stays.all() else LEVEL_IN_VARIANCE, lost
+
+    def _few_comparisons(self, at: np.ndarray) -> np.ndarray:
+        """For each imputed effect in ``at``: what its comparison side rests on by count, if
+        on too few PSUs."""
+        assert self._status is not None
+        cohort = self._cohort + 1  # never-treated units are a cohort here
+        cells = cohort[at] * (int(self._period.max()) + 1) + self._period[at]
+        kinds, of_row = np.unique(cells, return_inverse=True)
+        pairs = [divmod(int(kind), int(self._period.max()) + 1) for kind in kinds]
+        rows = np.concatenate([self._first_rows, np.flatnonzero(self._imputed)])
+        moves = None
+        if self._x is not None:
+            moves = {pair: self._imputing(cells, k)[rows] for pair, k in zip(pairs, kinds)}
+        counts = Cells(
+            unit=self._unit[rows],
+            cohort=cohort[rows],
+            period=self._period[rows],
+            cell=self._imputed[rows],
+            label=next(iter(self._levels.values()))[rows],
+            status=self._status[rows],
+            weights=self._weights[rows],
+            imputed=True,
+            moves=moves,
+        )
+        return np.array([counts.lone_comparison(*pair) for pair in pairs], dtype=object)[of_row]
+
+    def _imputing(self, cell_of_imputed: np.ndarray, cell: int) -> np.ndarray:
+        """By row: whether its outcome is part of what the fit with covariates imputes for a
+        cell on average. The weights are the smallest that give the means of its columns."""
+        assert self._x is not None
+        first, unit = self._first_rows, self._unit
+        root = np.sqrt(self._weights[first])
+        if self._within is None:  # periods and covariates net of the unit effects
+            periods = self._period[:, None] == np.arange(self._period.max() + 1)
+            z = np.column_stack([periods, _standardized(self._x, first)])
+            raw = np.linalg.norm(z[first] * root[:, None], axis=0)
+            mass = np.bincount(unit[first], root**2, minlength=unit.max() + 1)
+            mass[mass == 0] = 1.0
+            z -= np.column_stack(
+                [
+                    np.bincount(unit[first], root**2 * c, minlength=len(mass)) / mass
+                    for c in z[first].T
+                ]
+            )[unit]
+            rows = z[first] * root[:, None]
+            size = np.linalg.norm(rows, axis=0)
+            absorbed = size <= 1e-10 * raw
+            size[absorbed], rows[:, absorbed], z[:, absorbed] = 1.0, 0.0, 0.0
+            q, r = np.linalg.qr(rows / size)
+            # The cutoff of the fit, so that a covariate it leaves out is left out here too
+            self._within = z / size, mass, q, np.linalg.pinv(r, rcond=_LSTSQ_CUTOFF)
+        z, mass, q, inverse = self._within
+        at = np.flatnonzero(self._imputed)[cell_of_imputed == cell]
+        share = self._weights[at] / self._weights[at].sum()
+        own = np.bincount(unit[at], share, minlength=len(mass)) / mass
+        parts = root * np.abs(root * own[unit[first]] + q @ (share @ z[at] @ inverse))
+        moves = np.zeros(len(unit), dtype=bool)
+        moves[first] = parts > 1e-7 * parts.max(initial=0.0)
+        moves[at] = True
+        return moves
 
     def _few(self, level: str) -> np.ndarray:
         """A small part of the units, as a mask over the rows of the first step.
@@ -750,7 +1199,7 @@ class ImputedSides:
         columns = [unit, period]
         if others is not None:
             columns.append(_codes(np.asarray(others)[self._first_step]))
-        varies = self._at(self._varies)
+        varies, stays = self._at(self._varies), ~self._at(self._left_out)
         of_lead = np.isin(unit, unit[lead])
 
         # Units with rows in the same places say the same, so one of each kind is enough
@@ -772,14 +1221,37 @@ class ImputedSides:
                     if absorbed:
                         self.absorbed[label] = "absorbed by the unit and period effects"
                     return absorbed
+            if not varies.all():
+                assert self._status is not None
+                status, codes_at = self._at(self._status), self._at(codes)
+                x = None if self._x is None else self._at(self._x)
+                moves = _moves(columns, lead, self._at(self._weights), x)
+                if moves is None:
+                    moves = np.isin(period, period[lead])  # all rows that may count
+                    if (status[moves] != FIXED).any():
+                        self.withheld[label] = LoneSide("treated and comparison", NOT_COUNTED)
+                        return True
+                # By row: another cohort compares in one period and has this lead in another
+                others_at = moves & ~lead & np.isin(period, period[moves & lead])
+                for side, rows in (("treated", moves & lead), ("comparison", others_at)):
+                    level = _lone_level(name, codes_at[rows], status[rows])
+                    if level is not None:
+                        self.withheld[label] = LoneSide(side, level)
+                        return True
+            if not stays.all():
+                name = LEVEL_IN_VARIANCE
+                if not identified(stays):
+                    self.withheld[label] = LoneSide("treated and comparison", name)
+                    return True
+                few = few & stays if identified(few & stays) else stays
             for one in _needed(_distinct([cluster, lead, *columns], few)):
-                rows = cluster == one
+                rows = (cluster == one) | ~stays
                 if identified(~rows):
                     continue
                 side = "treated and comparison"
-                if not identified(~(rows & of_lead)):
+                if not identified(stays & ~(rows & of_lead)):
                     side = "treated"
-                elif not identified(~(rows & ~of_lead)):
+                elif not identified(stays & ~(rows & ~of_lead)):
                     side = "comparison"
                 self.withheld[label] = LoneSide(side, name)
                 return True
@@ -864,15 +1336,16 @@ def imputed_sides(
     if fit.get("lone_levels") is None:
         return None
     df, columns = fit["df"], fit.get("working_cols") or default_cols
-    varies = None
+    status = None
     if fit["resolved_survey"] is not None:
-        from diff_diff.survey import rows_that_vary
-
-        varies = rows_that_vary(fit["resolved_survey"])
+        status = variance_status(fit["resolved_survey"])
         if fit.get("keep_mask") is not None:
-            varies = varies[fit["keep_mask"].to_numpy(dtype=bool)]
+            status = status[fit["keep_mask"].to_numpy(dtype=bool)]
     untreated = fit["omega_0_mask"].to_numpy(dtype=bool)
     never = df[columns["never_treated"]].to_numpy(dtype=bool)
+    covariates = list(fit.get("covariates") or [])
+    if covariates and fit.get("kept_cov_mask") is not None:  # those the fit kept
+        covariates = [c for c, kept in zip(covariates, fit["kept_cov_mask"]) if kept]
     return ImputedSides(
         unit=df[fit["unit"]].to_numpy(),
         period=df[fit["time"]].to_numpy(),
@@ -881,7 +1354,8 @@ def imputed_sides(
         imputed=~untreated & np.isfinite(df[columns[effect]].to_numpy(dtype=float)),
         levels={name: df[column].to_numpy() for name, column in fit["lone_levels"].items()},
         weights=fit["survey_weights"],
-        varies=varies,
+        status=status,
+        covariates=df[covariates].to_numpy(dtype=float) if covariates else None,
     )
 
 
@@ -925,21 +1399,33 @@ def warn_lone_sides(
     by_reason: Dict[LoneSide, List[str]] = {}
     for label, found in withheld.items():
         by_reason.setdefault(found, []).append(names[label])
-    parts = []
+    parts, not_counted = [], []
     for found, labels in by_reason.items():
         shown = ", ".join(labels[:5])
         if len(labels) > 5:
             shown += f" and {len(labels) - 5} more"
-        parts.append(f"the {found.side} side of {shown} rests on {found.on}")
+        if found.level == NOT_COUNTED:
+            not_counted.append(f"the {found.side} side of {shown}")
+        else:
+            parts.append(f"the {found.side} side of {shown} rests on {found.on}")
+    clauses = []
+    if parts:
+        clauses.append(f"{'; '.join(parts)}, so the data do not show how that side varies")
+    if not_counted:
+        clauses.append(
+            f"the PSUs on {' and '.join(not_counted)} could not be counted, because "
+            f"{WHY_NOT_COUNTED}"
+        )
+    if also:
+        clauses.append(also)
     text = (
-        f"{estimator}: {'; '.join(parts)}, so the data do not show how that side "
-        f"varies{'; ' + also if also else ''}. "
+        f"{estimator}: {'; '.join(clauses)}. "
         "Standard errors, t-statistics, p-values and confidence intervals are NaN; the "
         "estimates are unaffected."
     )
     if advice is not None:
         text += advice
-    elif any(found.side == "treated" for found in by_reason):
+    elif any(found.side == "treated" and found.level != NOT_COUNTED for found in by_reason):
         text += ONE_TREATED_UNIT
     if any(found.covariates for found in by_reason):
         text += (
@@ -982,6 +1468,7 @@ def two_by_two(
     unit_effects: Optional[Any] = None,
     effects: Sequence[Any] = (),
     design: Optional["ResolvedSurveyDesign"] = None,
+    moves: Optional[Callable[[], np.ndarray]] = None,
 ) -> LoneSides:
     """The check of a single treated-by-post effect, under the label ``"overall"``.
 
@@ -989,7 +1476,8 @@ def two_by_two(
     well as a group indicator: with unit effects its treated side is then every unit that is
     ever treated. ``post`` may
     have any two values; the lower one is the baseline. ``effects`` are the fixed effects of a
-    fit whose user chooses them (:meth:`LoneSides.check_effects`).
+    fit whose user chooses them (:meth:`LoneSides.check_effects`). ``moves`` gives the
+    :func:`moving_outcomes` of the effect: next to PSUs that do not count, only these do.
     """
     target = np.asarray(post) != np.min(post)
     effect = (np.asarray(treated, dtype=float) != 0) & target
@@ -999,7 +1487,10 @@ def two_by_two(
         codes = _codes(unit_effects)
         side = _present(codes, effect & used)[codes]
     lone = LoneSides(side, levels, weights=weights, unit_effects=unit_effects, design=design)
-    if not lone.check("overall", target, ~target) and effects:
+    count = np.ones(len(effect), dtype=bool)
+    if moves is not None and not lone.counts_all:
+        count = moves()
+    if not lone.check("overall", target & count, ~target & count) and effects:
         lone.check_effects("overall", side, target, effects)
     return lone
 

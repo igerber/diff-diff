@@ -57,7 +57,8 @@ pytestmark = pytest.mark.skipif(
 
 THIS_TEST_REF = "tests/test_v4_diagnostic_family_docs.py"
 
-# The 23 cut estimators of spec section 3.1, plus estimators added since (ChainedDiD, 4.2).
+# The 23 cut estimators of spec section 3.1, plus estimators added since (ChainedDiD, 4.2;
+# ForecastedTreatmentEffects, 4.6).
 ESTIMATOR_ROSTER = {
     "DifferenceInDifferences",
     "TwoWayFixedEffects",
@@ -82,6 +83,7 @@ ESTIMATOR_ROSTER = {
     "LWDiD",
     "DMLDiD",
     "DurationDiD",
+    "ForecastedTreatmentEffects",
     "RegressionDiscontinuity",
 }
 
@@ -279,13 +281,12 @@ def test_homepage_diagnostics_table_lists_the_family_entry_points():
         assert f":func:`~diff_diff.{func}`" in body, f"missing :func: row for {func}"
 
 
-def test_homepage_key_features_estimator_bullet_no_longer_mentions_bacon():
-    lines = [
-        line for line in HOMEPAGE.read_text().split("\n") if line.startswith("- **20+ Estimators**")
-    ]
-    assert len(lines) == 1
-    assert "Bacon" not in lines[0]
-    assert lines[0].rstrip().endswith("Regression Discontinuity")
+def test_homepage_files_bacon_under_checks_not_designs():
+    body = _section_body(HOMEPAGE.read_text(), "What is in the library")
+    entries = dict(re.findall(r"^(\S[^\n]*)\n((?:   [^\n]*\n)+)", body, re.M))
+    assert "Bacon" not in entries["Designs"]
+    assert "regression discontinuity" in entries["Designs"]
+    assert "Bacon" in entries["Checks"]
 
 
 # ---------------------------------------------------------------------------

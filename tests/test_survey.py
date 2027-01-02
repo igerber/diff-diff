@@ -571,6 +571,99 @@ class TestConsistencyInvariance:
         expected_deff = n * np.sum(raw_weights**2) / np.sum(raw_weights) ** 2
         np.testing.assert_allclose(meta.design_effect, expected_deff, atol=1e-12)
 
+    def test_fweight_effective_n_and_design_effect(self):
+        """fweight metadata reports effective_n = sum(w) and design_effect = 1.0."""
+        raw_weights = np.array([1.0, 2.0, 3.0, 4.0])
+        resolved_fw = ResolvedSurveyDesign(
+            weights=raw_weights.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_fw = compute_survey_metadata(resolved_fw, raw_weights)
+        assert meta_fw.effective_n == pytest.approx(10.0)
+        assert meta_fw.design_effect == pytest.approx(1.0)
+
+        # Zero-weight subpopulation rows contribute 0 to effective_n
+        raw_subpop = np.array([1.0, 0.0, 3.0, 4.0])
+        resolved_subpop = ResolvedSurveyDesign(
+            weights=raw_subpop.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_subpop = compute_survey_metadata(resolved_subpop, raw_subpop)
+        assert meta_subpop.effective_n == pytest.approx(8.0)
+        assert meta_subpop.design_effect == pytest.approx(1.0)
+
+        # All-zero weights: effective_n = 0.0, design_effect = 1.0
+        raw_zero = np.zeros(3)
+        resolved_zero = ResolvedSurveyDesign(
+            weights=raw_zero.copy(),
+            weight_type="fweight",
+            strata=None,
+            psu=None,
+            fpc=None,
+            n_strata=0,
+            n_psu=0,
+            lonely_psu="remove",
+        )
+        meta_zero = compute_survey_metadata(resolved_zero, raw_zero)
+        assert meta_zero.effective_n == pytest.approx(0.0)
+        assert meta_zero.design_effect == pytest.approx(1.0)
+
+        # pweight and aweight continue to use Kish's formula
+        expected_kish = np.sum(raw_weights) ** 2 / np.sum(raw_weights**2)
+        expected_deff = len(raw_weights) / expected_kish
+        for wt in ("pweight", "aweight"):
+            resolved_other = ResolvedSurveyDesign(
+                weights=raw_weights * (len(raw_weights) / np.sum(raw_weights)),
+                weight_type=wt,
+                strata=None,
+                psu=None,
+                fpc=None,
+                n_strata=0,
+                n_psu=0,
+                lonely_psu="remove",
+            )
+            meta_other = compute_survey_metadata(resolved_other, raw_weights)
+            np.testing.assert_allclose(meta_other.effective_n, expected_kish, atol=1e-12)
+            np.testing.assert_allclose(meta_other.design_effect, expected_deff, atol=1e-12)
+
+    def test_did_fweight_survey_metadata_matches_expanded(self):
+        """DiD survey_metadata under fweight matches frequency-expanded data."""
+        stored = pd.DataFrame(
+            {
+                "treated": [0, 0, 1, 1, 0, 0, 1, 1],
+                "post": [0, 1, 0, 1, 0, 1, 0, 1],
+                "y": [1.0, 2.0, 3.0, 6.0, 1.5, 2.5, 3.5, 6.5],
+                "f": [1, 2, 3, 4, 2, 1, 4, 3],
+            }
+        )
+        expanded = stored.loc[stored.index.repeat(stored["f"])].assign(f=1).reset_index(drop=True)
+        sd = SurveyDesign(weights="f", weight_type="fweight")
+        res_stored = DifferenceInDifferences().fit(stored, "y", "treated", "post", survey_design=sd)
+        res_exp = DifferenceInDifferences().fit(expanded, "y", "treated", "post", survey_design=sd)
+
+        assert res_stored.att == pytest.approx(res_exp.att, abs=1e-12)
+        assert res_stored.survey_metadata.sum_weights == pytest.approx(
+            res_exp.survey_metadata.sum_weights
+        )
+        assert res_stored.survey_metadata.effective_n == pytest.approx(
+            res_exp.survey_metadata.effective_n
+        )
+        assert res_stored.survey_metadata.effective_n == pytest.approx(20.0)
+        assert res_stored.survey_metadata.design_effect == pytest.approx(1.0)
+        assert res_exp.survey_metadata.design_effect == pytest.approx(1.0)
+
 
 # =============================================================================
 # Tier 4: Integration Tests
@@ -1218,22 +1311,23 @@ class TestIntegration:
         expected = {(self._LONE_STRATUM_MESSAGE, __file__)} if warns else set()
         assert {(str(x.message), x.filename) for x in caught} == expected
 
-    def test_lonely_psu_warning_when_the_bootstrap_does_not_run(self):
-        """With frequency weights and an FPC, SunAbraham keeps only the row-level cohort SEs."""
+    @pytest.mark.parametrize("frequency", [1, 2])
+    def test_lonely_psu_warning_counts_the_copies(self, frequency):
+        """A row of frequency 2 is two PSUs, so it is not alone in its stratum."""
         from diff_diff import SunAbraham
 
-        df = self._lone_stratum_panel().assign(w=2, fpc=10_000)
+        df = self._lone_stratum_panel()
+        df = df.assign(w=np.where(df["s"] == "c", frequency, 2), fpc=10_000)
         df = df[(df["s"] != "c") | (df["time"] == 0)].reset_index(drop=True)
         design = SurveyDesign(weights="w", weight_type="fweight", strata="s", fpc="fpc")
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            res = SunAbraham(cluster=False, n_bootstrap=20, seed=1).fit(
+            res = SunAbraham(cluster=False).fit(
                 df, outcome="y", survey_design=design, **self._COHORTS
             )
-        assert np.isnan(res.se)
-        assert all(np.isfinite(c["se"]) for c in res.cohort_effects.values())
+        assert np.isfinite(res.se) and res.se > 0
         caught = [str(x.message) for x in w if "has only" in str(x.message)]
-        assert caught == [self._LONE_STRATUM_MESSAGE]
+        assert caught == ([self._LONE_STRATUM_MESSAGE] if frequency == 1 else [])
 
     @pytest.mark.parametrize("lonely_psu, warns", [("remove", True), ("adjust", False)])
     def test_lonely_psu_warning_from_aggregate_survey(self, lonely_psu, warns):
@@ -1700,7 +1794,7 @@ class TestWeightedRankDeficiency:
             assert np.isfinite(vcov[i, i]) and vcov[i, i] > 0
 
     def test_fweight_survey_oracle(self):
-        """fweight SurveyDesign: survey vcov uses implicit-PSU TSL."""
+        """fweight SurveyDesign: each of the copies of a row is a PSU."""
         np.random.seed(55)
         n = 30
         X_base = np.column_stack([np.ones(n), np.random.randn(n)])
@@ -1709,26 +1803,19 @@ class TestWeightedRankDeficiency:
 
         # WLS with fweights via survey
         coef_fw, resid_fw, _ = solve_ols(X_base, y_base, weights=freq, weight_type="fweight")
-        resolved = ResolvedSurveyDesign(
-            weights=freq,
-            weight_type="fweight",
-            strata=None,
-            psu=None,
-            fpc=None,
-            n_strata=0,
-            n_psu=0,
-            lonely_psu="remove",
-        )
+        design = SurveyDesign(weights="f", weight_type="fweight")
+        resolved = design.resolve(pd.DataFrame({"f": freq}))
         survey_vcov = compute_survey_vcov(X_base, resid_fw, resolved)
 
-        # Oracle: TSL with implicit per-observation PSUs
-        # scores = w_i * X_i * e_i, meat = n/(n-1) * (scores - mean)' (scores - mean)
+        # Oracle: TSL of the rows written out, N = sum(w) PSUs with scores X_i * e_i
+        # meat = N/(N-1) * (scores - mean)' (scores - mean)
         XtWX = X_base.T @ (X_base * freq[:, np.newaxis])
         XtWX_inv = np.linalg.inv(XtWX)
-        scores = X_base * (freq * resid_fw)[:, np.newaxis]
+        copies = np.repeat(np.arange(n), freq.astype(int))
+        scores = (X_base * resid_fw[:, np.newaxis])[copies]
         scores_mean = scores.mean(axis=0, keepdims=True)
         centered = scores - scores_mean
-        adjustment = n / (n - 1)
+        adjustment = len(copies) / (len(copies) - 1)
         meat = adjustment * (centered.T @ centered)
         oracle_vcov = XtWX_inv @ meat @ XtWX_inv
 

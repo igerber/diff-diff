@@ -198,6 +198,20 @@ The documentation site's information architecture is machine-enforced; a red
    autosummary entry in `docs/api/index.rst`, else `:class:` cross-references
    to it render as dead text.
 
+The chart at the top of the homepage is `docs/_homepage/chart.html` (markup),
+`docs/_static/homepage.js` and `docs/_static/homepage.css`, loaded on that page only
+(`docs/conf.py`). The markup holds a generated static copy of the first picture for
+visitors without JavaScript. After a change to the script's defaults, texts or
+drawing, regenerate it (the docs workflow fails on a stale copy):
+
+```bash
+npm ci --prefix .github/scripts --ignore-scripts
+node .github/scripts/homepage_chart.mjs --write
+```
+
+`tests/test_homepage_chart.py` checks the numbers shown against
+`DifferenceInDifferences`, and the example's output against what it prints.
+
 Published `.rst` pages describe current behaviour only: no plan ledger ids,
 milestone or PR names, pointers to unpublished files (`TODO.md`, `DEFERRED.md`,
 paper reviews) or "queued / follow-up" promises; version history a reader needs

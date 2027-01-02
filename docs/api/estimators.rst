@@ -52,8 +52,9 @@ how that side varies and a standard error would be several times too small. The 
 kept; its standard error, t-statistic, p-value and confidence interval are NaN, and one
 ``UserWarning`` names it. This holds for every variance option, the wild cluster
 bootstrap included, except replicate weights: those fits are not checked, and their standard
-error is then far too small. A survey PSU that the design fixes, such as one in a fully
-enumerated stratum, is exempt. When all data are in one cluster, a
+error is then far too small. Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt. When all data are in one cluster, a
 cluster-robust fit raises ``ValueError``.
 ``DifferenceInDifferences`` knows the units only when ``unit=``,
 ``cluster=`` or the PSU of a survey design names them. If you pass ``unit=`` and the column
