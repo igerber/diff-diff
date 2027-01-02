@@ -6,3 +6,7 @@
   panel, as with `SurveyDesign.subpopulation()`. Estimates do not change, and neither do fits in which
   every PSU has a row at every horizon. With `cluster=False` and no PSU column,
   each row is still its own PSU and the design is the one of the rows used.
+- **`LPDiD` with `survey_design=` withholds standard errors that are only rounding error**, as the
+  other estimators do. On outcomes without noise it could report a p-value near 0 for an effect of
+  zero. The standard error, p-value and interval are now NaN, with a warning. Fits without a survey
+  design are not covered yet (#1080).

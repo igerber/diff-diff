@@ -2530,6 +2530,29 @@ class TestLPDiDSurvey:
         )
         assert fits[0].se == fits[1].se
 
+    @pytest.mark.parametrize("noise", [0.0, 0.1])
+    def test_rounding_level_survey_se_is_withheld(self, noise):
+        """Without noise and effect, the standard errors are only rounding error."""
+        df = self._panel_with_absent_psus()
+        eps = np.random.default_rng(0).normal(size=len(df))
+        df["y"] = df["unit"] + df["time"] ** 2 + noise * eps
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = LPDiD(pre_window=2, post_window=2).fit(df, survey_design=design, **_FIT_KW)
+        messages = [str(w.message) for w in caught if "rounding level" in str(w.message)]
+        rows = res.event_study[res.event_study["horizon"] != -1]
+        inference = ["se", "t_stat", "p_value", "conf_low", "conf_high"]
+        for table in (rows, res.pooled):
+            if noise:
+                assert np.isfinite(table[inference].to_numpy()).all()
+            else:
+                assert np.abs(table["coefficient"]).max() < 1e-10
+                assert np.isnan(table[inference].to_numpy()).all()
+        assert len(messages) == (0 if noise else 1)
+        if not noise:
+            assert "horizon 1" in messages[0] and np.isnan(res.p_value)
+
     def test_pooled_window_keeps_absent_psus(self):
         df = self._panel_with_absent_psus()
         design = dict(weights="w", strata="stratum", psu="psu")

@@ -349,6 +349,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   `WooldridgeDiD` (analytical inference only: cells, headline and every aggregation),
   `SunAbraham` (bootstrap inference only: overall ATT and event study),
   `ContinuousDiD` (overall ATT, overall ACRT, dose curves and event study),
+  `LPDiD` (with `survey_design=` only: horizons and pooled windows),
   `HeterogeneousAdoptionDiD(design="mass_point")` on untreated units (`d̲ = 0`),
   and the public `LinearRegression` and `wild_bootstrap_se`
   (`RoundingScreen` in `diff_diff/utils.py`); the other estimators are under the known
@@ -385,6 +386,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     the model is fitted on them; treated units with zero weight, and treated cells `TROP`
     cannot estimate, do not.
   - `EfficientDiD.hausman_pretest()`: see its Note.
+  - `LPDiD` with a survey design: the cutoff looks at every outcome of the units that have
+    positive weight in the regression of a reported horizon or window.
   - `ImputationDiD` and `TwoStageDiD`: the cutoff looks at the untreated rows and at the treated
     rows with an imputed effect. The leads of `ImputationDiD` (and `pretrend_test()`) come from a
     regression on the untreated rows alone and are judged by those.

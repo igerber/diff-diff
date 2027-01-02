@@ -32,8 +32,10 @@ from diff_diff.linalg import (
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     absorbed_fe_rank,
     cluster_nested_fe_dims,
+    outcome_scale,
     resolve_tail_df,
     safe_inference,
     validate_cluster,
@@ -1449,6 +1451,28 @@ class LPDiD(BaseEstimator):
         }
         return self._withhold_lone_side(estimate, sample, by_period=self.reweight, wn=wn)
 
+    @staticmethod
+    def _withhold_rounding_level(estimates, panel, *, outcome, unit):
+        """Withhold inference from survey standard errors that are only rounding error.
+
+        ``estimates`` are changed in place. They have one cutoff, from the outcomes of the
+        units behind any of them (REGISTRY, "standard errors at rounding level"). Returns the
+        screen; only survey estimates carry their ``units``, so for others it does nothing.
+        """
+        used = [u for u in (e.pop("units", None) for e in estimates.values()) if u is not None]
+        if not used:
+            return RoundingScreen(None)
+        rows = panel[unit].isin(np.concatenate(used))
+        screen = RoundingScreen(outcome_scale([panel.loc[rows, outcome]]))
+        for (kind, key), estimate in estimates.items():
+            if not np.isfinite(estimate["p_value"]):
+                continue
+            if np.isnan(screen.se([estimate["se"]], [(kind, key)])[0]):
+                estimate.update(
+                    {k: np.nan for k in ("se", "t_stat", "p_value", "conf_low", "conf_high", "df")}
+                )
+        return screen
+
     def _estimate_survey_sample(
         self, sample, design, response, column_names, n_obs, survey_design, survey_psus, *, wn
     ):
@@ -1552,6 +1576,7 @@ class LPDiD(BaseEstimator):
             # governed a t-reference (finite, > 0; the df<=0 sentinel and
             # None both yield non-t inference).
             "df": (float(df) if df is not None and np.isfinite(df) and df > 0 else np.nan),
+            "units": pd.unique(sample[wn["_unit"]].to_numpy()[weights > 0]),
         }
         return self._withhold_lone_side(
             estimate,
@@ -2106,8 +2131,8 @@ class LPDiD(BaseEstimator):
 
         event_study_df: Optional[Dict[int, float]] = None
         pooled_df: Optional[Dict[str, float]] = None
+        estimates: Dict[Tuple[str, Any], Dict[str, Any]] = {}
         if not only_pooled:
-            event_rows = []
             event_study_df = {}
             for horizon in range(-self.pre_window, self.post_window + 1):
                 if horizon == -1:
@@ -2134,25 +2159,7 @@ class LPDiD(BaseEstimator):
                         survey_design=survey_design,
                         wn=wn,
                     )
-                # Pop the df provenance BEFORE building the frame row so the
-                # native event_study schema is unchanged; the synthetic
-                # horizon == -1 base row carries no df key and gets no entry.
-                _lone = estimate.pop("lone_side", None)
-                if _lone is not None:
-                    lone_sides[horizon] = _lone
-                _names = estimate.pop("uncovered", None)
-                if _names is not None:
-                    uncovered.append((f"horizon {horizon}", _names))
-                _df_h = estimate.pop("df", None)
-                if _df_h is not None:
-                    event_study_df[horizon] = float(_df_h)
-                event_rows.append(
-                    {
-                        "horizon": horizon,
-                        **estimate,
-                    }
-                )
-            event_study = pd.DataFrame(event_rows)
+                estimates["horizon", horizon] = estimate
 
         if not only_event:
             pre_estimate = self._estimate_window(
@@ -2183,6 +2190,37 @@ class LPDiD(BaseEstimator):
                 survey_design=survey_design,
                 wn=wn,
             )
+            estimates["window", "pre"] = pre_estimate
+            estimates["window", "post"] = post_estimate
+
+        screen = self._withhold_rounding_level(estimates, panel, outcome=outcome, unit=unit)
+
+        if event_study_df is not None:
+            event_rows = []
+            for (kind, horizon), estimate in estimates.items():
+                if kind != "horizon":
+                    continue
+                # Pop the df provenance BEFORE building the frame row so the
+                # native event_study schema is unchanged; the synthetic
+                # horizon == -1 base row carries no df key and gets no entry.
+                _lone = estimate.pop("lone_side", None)
+                if _lone is not None:
+                    lone_sides[horizon] = _lone
+                _names = estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"horizon {horizon}", _names))
+                _df_h = estimate.pop("df", None)
+                if _df_h is not None:
+                    event_study_df[horizon] = float(_df_h)
+                event_rows.append(
+                    {
+                        "horizon": horizon,
+                        **estimate,
+                    }
+                )
+            event_study = pd.DataFrame(event_rows)
+
+        if not only_event:
             # Capture the pooled windows' df provenance BEFORE building the
             # frame so the native pooled schema stays unchanged (it feeds
             # summary()'s table). Each value is the df that window's
@@ -2228,6 +2266,8 @@ class LPDiD(BaseEstimator):
                 for key in lone_sides
             },
         )
+
+        screen.warn(type(self).__name__, ["horizon", "window"])
 
         # Headline G = realized clusters in the pooled-post (headline ATT) sample
         # when computed; otherwise the panel-level cluster count. Per-horizon rows
@@ -2286,6 +2326,8 @@ class LPDiD(BaseEstimator):
             n_strata=survey_n_strata,
             n_psu=survey_n_psu,
         )
+        if ("window", "post") in screen.withheld:
+            self.results_._headline_se_withheld = True
         if "post" in lone_sides:
             self.results_._headline_se_withheld = True
             self.results_._inference_withheld_reason = lone_sides["post"].reason
