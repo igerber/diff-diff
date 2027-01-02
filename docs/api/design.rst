@@ -534,7 +534,7 @@ often a 5% test finds an effect that is not there:
 We then tested the steadier half on data that the first comparison had not used: recent claims, business applications
 and grocery sales by state, and recent spirits sales in Iowa. Among lists that pass both size checks, on launch dates where both draws
 had such a list, and compared with a draw from all markets, it cut the lift you'd need by 15% on average with 5 markets and by 14% with 10, and it helped in all four. With 20 it gained nothing on average.
-Leaving out launch dates with a sudden local event, such as a hurricane, hardly changed this. In the recent
+Leaving out launch dates at which some market moved unusually far from the others, as after a hurricane, hardly changed this. In the recent
 claims, though, a 5% test found an effect that is not there 9% of the time with 10 markets from the steadier half, against
 5% with a draw from all states. We tested only 5, 10 and 20 markets, and counted every week before a launch as known,
 while real figures often arrive later.

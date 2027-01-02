@@ -84,6 +84,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -189,6 +190,11 @@ def load_tables(folder, names, pool):
     return {name: out[name] for name in names}
 
 
+def checksum(table):
+    """SHA-256 of one table of weekly totals, to tell a later release from the scored one."""
+    return hashlib.sha256(table.round(2).to_csv().encode()).hexdigest()
+
+
 def filled_logs(table):
     """Logs; a gap or a zero takes the previous week, never a later one."""
     if isinstance(table.index, pd.DatetimeIndex):
@@ -292,6 +298,8 @@ def draw_lists(history, k, always, rng):
     ranked = others[np.argsort(study.unsteadiness(changes)[others], kind="stable")]
     lists = {}
     for draw, source in zip(DRAWS, (others, ranked[: len(ranked) // 2])):
+        if len(source) < k - 2:
+            raise ValueError(f"{len(source)} markets cannot fill {k - 2} open places ({draw})")
         free = rng.permuted(np.tile(source, (LISTS, 1)), axis=1)[:, : k - 2]
         lists[draw] = np.hstack([np.tile(always, (LISTS, 1)), free]).astype(int)
     return lists, changes
@@ -507,6 +515,14 @@ def build_tasks(panels):
     return [(*task, i % 50 == 0) for i, task in enumerate(tasks)]
 
 
+def validation_sample(tasks):
+    """About 24 campaigns, and every panel and size that has any at least once."""
+    first = {}
+    for task in tasks:
+        first.setdefault((task[0], task[2]), task)
+    return tasks[:: max(1, len(tasks) // 24)] + list(first.values())
+
+
 def print_events(tables, panels):
     """Errors and flagged dates, before any method is scored."""
     for name, panel in panels.items():
@@ -516,6 +532,8 @@ def print_events(tables, panels):
             f"\n{name}: {len(weeks)} weeks ({week_name(weeks[0])} to {week_name(weeks[-1])}), {len(markets)} markets, "
             f"{len(launches)} launch dates, {panel['filled']} values filled"
         )
+        if not len(launches):
+            continue
         for week, market in np.argwhere(panel["errors"]):
             now = tables[name].iloc[week - 1 : week + 2, market].tolist()
             print(f"  reporting error: {markets[market]} {week_name(weeks[week])}: {now}")
@@ -569,10 +587,8 @@ def main():
     tasks = build_tasks(panels)
     cases, gap = {}, 0.0
     with Pool(args.processes, initializer=set_panels, initargs=(panels,)) as pool:
-        sample = tasks[:: max(1, len(tasks) // 24)]
-        for name in names:  # every panel and size at least once
-            sample += [next(t for t in tasks if t[0] == name and t[2] == k) for k in COUNTS]
-        difference = max(pool.map(compare_with_library, sample, chunksize=1))
+        sample = validation_sample(tasks)
+        difference = max(pool.map(compare_with_library, sample, chunksize=1), default=0.0)
         print(f"\ndiagnose_design: {len(sample)} runs, largest difference {difference:.1e}")
         if difference > 1e-9:
             raise SystemExit("The closed form does not reproduce diagnose_design.")
@@ -624,6 +640,7 @@ def main():
                 launch_dates=len(panels[name]["launches"]),
                 values_filled=panels[name]["filled"],
                 reporting_errors=int(panels[name]["errors"].sum()),
+                sha256=checksum(table),
             )
             for name, table in tables.items()
         },

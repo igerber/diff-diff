@@ -16,7 +16,8 @@
     "markets": 50,
     "launch_dates": 75,
     "values_filled": 0,
-    "reporting_errors": 1
+    "reporting_errors": 1,
+    "sha256": "58e661b4d215ea7abb02d1428b1bdaa80c34aa4f0b791e23d6a6c215e0bdcf89"
    },
    "applications": {
     "weeks": 1090,
@@ -25,7 +26,8 @@
     "markets": 50,
     "launch_dates": 164,
     "values_filled": 0,
-    "reporting_errors": 0
+    "reporting_errors": 0,
+    "sha256": "e614606589e71edfbd19029280c85b71ceff213494b1fa3a642f10737c94e1f9"
    },
    "groceries": {
     "weeks": 188,
@@ -34,7 +36,8 @@
     "markets": 43,
     "launch_dates": 41,
     "values_filled": 0,
-    "reporting_errors": 0
+    "reporting_errors": 0,
+    "sha256": "141b36a0363e7e5f152854be336cca071330fe9df478acfc0129cfaca5c4fa79"
    },
    "iowa": {
     "weeks": 256,
@@ -43,7 +46,8 @@
     "markets": 97,
     "launch_dates": 75,
     "values_filled": 94,
-    "reporting_errors": 0
+    "reporting_errors": 0,
+    "sha256": "aea6bad5008e032bc47c2d8d17f92cede4fa0e32dcc3cccd2836f15c7cee659c"
    },
    "claims_old": {
     "weeks": 1565,
@@ -52,7 +56,8 @@
     "markets": 50,
     "launch_dates": 162,
     "values_filled": 0,
-    "reporting_errors": 0
+    "reporting_errors": 0,
+    "sha256": "1963a2314cea34aa8c1011c479e7db7d1ad4a5a52b4b9b790fbd8fb40ea9252d"
    },
    "iowa_old": {
     "weeks": 312,
@@ -61,7 +66,8 @@
     "markets": 76,
     "launch_dates": 103,
     "values_filled": 224,
-    "reporting_errors": 0
+    "reporting_errors": 0,
+    "sha256": "0efb621f4969908dfadd7425056b106560519de61f12c4875fd4f34bfca57a51"
    }
   }
  },

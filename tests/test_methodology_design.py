@@ -1790,7 +1790,7 @@ class TestSteadierHalfEvidence:
 
     def test_table_and_figures(self, study):
         text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
-        labels = dict(all_dates="all launch dates", without_flagged="without flagged dates")
+        labels = dict(all_dates="all eligible dates", without_flagged="without flagged dates")
         keys = ("cut", "power", "false_effects", "false_effects_all")
         for size in (5, 10, 20):
             for scoring, label in labels.items():
@@ -1827,3 +1827,28 @@ class TestSteadierHalfEvidence:
             f"{100 * cell['false_effects']:.0f}% of the time with 10 markets from the steadier half, "
             f"against {100 * cell['false_effects_all']:.0f}% with a draw from all states" in words
         )
+
+    def test_a_source_without_launch_dates_leaves_the_others_scored(self, script, capsys):
+        rng = np.random.default_rng(10)
+        weeks = pd.date_range("2022-01-01", periods=150, freq="7D")
+        names = ["CA", "NY", *(f"S{i}" for i in range(40))]
+        full = pd.DataFrame(np.exp(rng.normal(size=(150, 42))), index=weeks, columns=names)
+        tables = {"claims": full, "groceries": full[:107]}  # one week short of a launch date
+        panels = {name: script.prepare(name, table) for name, table in tables.items()}
+        script.print_events(tables, panels)
+        assert "42 markets, 0 launch dates" in capsys.readouterr().out
+        tasks = script.build_tasks(panels)
+        sample = script.validation_sample(tasks)
+        assert {task[0] for task in tasks} == {"claims"}
+        assert {task[2] for task in sample} == set(script.COUNTS)
+        script.set_panels(panels)
+        cell, cuts = script.summarize("groceries", 5, {})
+        assert cuts == {} and not any(cell[scoring]["counts"] for scoring in script.SCORINGS)
+        assert script.validation_sample([]) == []
+
+    def test_every_list_has_the_requested_size(self, script):
+        history = np.random.default_rng(11).normal(size=(104, 38))
+        lists, _ = script.draw_lists(history, 20, [0, 1], np.random.default_rng(12))
+        assert {found.shape for found in lists.values()} == {(script.LISTS, 20)}
+        with pytest.raises(ValueError, match="17 markets cannot fill 18 open places"):
+            script.draw_lists(history[:, :37], 20, [0, 1], np.random.default_rng(12))
