@@ -4605,8 +4605,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         + propensity and the DRDID doubly-robust per-unit IF). Missing/non-finite
         covariate values raise ``ValueError`` (fail-closed; ``fit()`` also rejects
         them up front — a per-cell fallback would mix conditional and
-        unconditional estimands). ``reg`` and ``dr`` share the same OLS outcome
-        regression on controls; ``dr`` adds a propensity model and a scalar
+        unconditional estimands). Fewer control units than regression parameters
+        also raise ``ValueError`` naming the cell. ``reg`` and ``dr`` share the
+        same OLS outcome regression on controls; ``dr`` adds a propensity model and a scalar
         augmentation ``eta_cont`` (a level term).
 
         Treated units outside the exact row space of the controls'
@@ -4643,6 +4644,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Xc = np.column_stack([np.ones(n_c), X_control_c])
 
         # Outcome regression on controls (OLS) — shared by reg and dr.
+        if n_c < Xc.shape[1]:
+            raise ValueError(
+                f"ContinuousDiD covariate adjustment for cell (g={g}, t={t}): "
+                f"{n_c} control units for {Xc.shape[1]} parameters (including the intercept). "
+                "Cannot fit the control outcome regression with fewer control units than parameters."
+            )
         gamma, _, _ = solve_ols(
             Xc,
             delta_y_control,
