@@ -23,6 +23,9 @@ Deciding panels (logs of weekly totals)
 ``claims_old`` (1990-2019) and ``iowa_old`` (2014-2019) cover the years of
 ``market_search_comparison.py``. They are reported and do not decide.
 
+The figures are those published today, and every week before the launch counts as
+known. A planner would have had the last week or two later, and revised since.
+
 Campaigns. 104 weeks of history, 12 weeks before and 4 after the launch, 5, 10
 or 20 treated markets, ``TwoWayFixedEffects`` clustered by market
 (``vcov_type="hc2_bm"`` for 5 and 10). Always treated: California and New York,
@@ -41,12 +44,18 @@ when both draws have such a list; each date has equal weight.
   false_effects  share of campaigns without an effect that a 5% test calls real
   power          share of campaigns that find the promised effect
 
+``cut_resampled`` holds the middle 95% of cuts when 26-week blocks of launch dates
+are redrawn, separately per panel. It shows how much the cut depends on single
+periods. It is not a confidence interval: panels share states and calendar weeks,
+and launch dates in different blocks share history.
+
 For ``iowa`` they are computed per set of counties and averaged over the sets.
 
 Sudden local events. A launch date is flagged when a market's change (4 weeks
 against the 12 before) minus the median market's change is more than 5 robust
 standard deviations (1.4826 x median absolute deviation) from that market's
-median over all launch weeks. Everything is scored on all dates and without the
+median over all launch weeks. A market whose scale is zero cannot be flagged; the
+list of events names it, and the panels here have none. Everything is scored on all dates and without the
 flagged ones. Slow changes are not caught.
 
 Reporting errors (panels of states). A week below a tenth, or above ten times, both neighbouring
@@ -454,7 +463,7 @@ def summarize(name, k, cases):
                 cell["cut_10th_90th_set"] = spread.tolist()
             rng = np.random.default_rng([SEED, [*NEW, *OLD].index(name), k])
             cuts[scoring] = resampled_cuts(scored, list(panel["launches"]), rng)
-            cell["cut_interval"] = np.nanquantile(cuts[scoring], [0.025, 0.975]).tolist()
+            cell["cut_resampled"] = np.nanquantile(cuts[scoring], [0.025, 0.975]).tolist()
         out[scoring] = cell
     return out, cuts
 
@@ -594,7 +603,7 @@ def main():
             used = [found[n][1][scoring] for n in NEW if found[n][0][scoring]["counts"]]
             if used:
                 mean = np.mean(used, axis=0)
-                decision[f"K{k}"][scoring]["cut_interval"] = np.nanquantile(
+                decision[f"K{k}"][scoring]["cut_resampled"] = np.nanquantile(
                     mean, [0.025, 0.975]
                 ).tolist()
     meta = dict(
