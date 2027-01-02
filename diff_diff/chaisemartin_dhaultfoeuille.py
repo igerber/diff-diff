@@ -6315,7 +6315,8 @@ class _VarianceForm(NamedTuple):
     def vanishes(self, totals: np.ndarray, sizes: np.ndarray) -> bool:
         """Whether the variance of ``totals``, sums of terms with the absolute sum
         ``sizes``, is zero up to rounding error. False when it is unknown."""
-        return self.standard_error(totals) <= 1e-13 * self.rounding_spread(sizes)
+        top = float(np.max(sizes, initial=0.0)) or 1.0  # the squares of large totals overflow
+        return self.standard_error(totals / top) <= 1e-13 * self.rounding_spread(sizes / top)
 
     @classmethod
     def identity(cls, n_units: int) -> "_VarianceForm":

@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import SurveyDesign
+from diff_diff.chaisemartin_dhaultfoeuille import _VarianceForm
 from tests.conftest import assert_nan_inference
 from tests.test_dcdh_few_groups import _fit, _panel
 from tests.test_dcdh_lone_groups import LATE, _effects
@@ -242,6 +243,16 @@ def test_fully_observed_strata_do_not_hide_the_variance_of_others(L_max, census_
     )
     assert analytical.se > 0
     assert bootstrap.se == pytest.approx(analytical.se, rel=TOLERANCE)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e154, 1e-170])
+def test_zero_variance_check_does_not_depend_on_the_scale(scale):
+    """The check uses totals before the division by the number of switchers, whose squares
+    can overflow although the effect is in the range of the inputs."""
+    form = _VarianceForm.identity(3)
+    totals = scale * np.array([1.0, -3.0, 2.0])
+    assert not form.vanishes(totals, np.abs(totals))
+    assert form.vanishes(1e-15 * totals, np.abs(totals))
 
 
 def test_lonely_psus_keep_their_variance_in_a_census():
