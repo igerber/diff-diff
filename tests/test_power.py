@@ -3608,3 +3608,27 @@ class TestSimulateMDEConvergence:
         )
         assert 0.9 * scale < result.mde < 1.3 * scale
         assert abs(result.power_at_mde - result.target_power) <= 0.05
+
+    def test_width_convergence_does_not_depend_on_sigma(self):
+        """A generator with its own noise ignores sigma, which is then far above the effect."""
+        from diff_diff.prep_dgp import generate_did_data
+
+        def rate_generator(*, treatment_effect, noise_sd, **kwargs):
+            return generate_did_data(
+                treatment_effect=treatment_effect,
+                noise_sd=0.01,
+                unit_fe_sd=0.02,
+                time_trend=0.005,
+                **kwargs,
+            )
+
+        result = simulate_mde(
+            DifferenceInDifferences(),
+            n_units=100,
+            effect_range=(0.0, 0.05),
+            data_generator=rate_generator,
+            n_simulations=100,
+            seed=0,
+            progress=False,
+        )
+        assert 0.0100 < result.mde < 0.0115  # 0.0125 (power 0.95) with a width relative to sigma
