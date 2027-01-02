@@ -752,7 +752,8 @@ class TestSmallComparisonCohorts:
         np.testing.assert_allclose([res.att, res.se], [without.att, without.se], rtol=1e-12)
 
     def test_rounding_screen_covers_a_cohort_with_weight_zero(self):
-        """Cohort 0 has no noise, so cohort 7 gets 0 or 1e-16, depending on the unit order."""
+        """Cohort 0 has no noise, so cohort 7 gets 0 or 1e-16, depending on the unit order
+        and the platform. The result must not depend on which."""
         data = _cohort_panel({5: (20, 20), 7: (20, 20), 0: (20, 20)}, periods=6)
         is_7 = data["cohort"] == 7
         # Cohort 7 has no cells of its own: x1 is not covered by its ineligible units
@@ -764,9 +765,9 @@ class TestSmallComparisonCohorts:
             labels = dict(zip(units, np.random.default_rng(seed).permutation(len(units))))
             relabeled = data.assign(unit=data["unit"].map(labels))
             res, _ = _fit_cohorts(relabeled, ["x1"], estimation_method="reg")
-            weights.update(abs(cell[7]) > 0 for cell in res.gmm_weights.values() if 7 in cell)
+            weights.update(cell[7] for cell in res.gmm_weights.values() if 7 in cell)
             assert np.isnan(res.se) and np.isnan(res.group_time_effects[(5, 6)]["se"])
-        assert weights == {True, False}
+        assert weights and max(map(abs, weights)) < 1e-9
 
     def test_epv_of_a_left_out_cohort_is_not_reported(self):
         data = _cohort_panel({5: (20, 20), 7: (4, 4), 0: (25, 25)})

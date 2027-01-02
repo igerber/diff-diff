@@ -6000,8 +6000,8 @@ functions across comparison groups. Minimizes asymptotic variance subject to `su
     keeps it with weight 1, and warns per cell if an eligibility group has fewer than 5 units
     (units, also with a `psu`).
   - *Reported.* `gmm_weights` has 0 for a cohort left out (the solve can also give 0 to a
-    cohort in use); `comparison_group_counts`, `n_control` and the EPV diagnostics cover the
-    cohorts used. One warning per fit names the cohorts left out or weighted by size.
+    cohort in use); `comparison_group_counts`, `n_control` (units whose influence on the
+    cell is not 0) and the EPV diagnostics cover the cohorts used. One warning per fit names the cohorts left out or weighted by size.
   - *Source of the 5.* It is the threshold of the small-cell warning, kept as a library rule
     and checked in simulations, not derived. Without covariates 3, 4 and 5 can hardly be told
     apart; 8 and 10 gave no gain.
