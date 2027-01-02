@@ -972,6 +972,9 @@ class LeaveOutScores:
     ):
         self._n_units, self._n_periods = outcome_wide.shape
         self._counts = weight_type == "fweight"
+        if unit_weights is not None and not self._counts:
+            # Only ratios of the weights matter: none of their squares overflows
+            unit_weights = unit_weights / (np.max(unit_weights, initial=0.0) or 1.0)
         self._groups: Dict[float, Dict[str, Any]] = {}
         self._parts: Dict[Tuple[int, float], Tuple[np.ndarray, np.ndarray]] = {}
         alone = np.bincount(blocks)[blocks] == 1

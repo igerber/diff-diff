@@ -514,6 +514,76 @@ class TestSamplingBlocks:
         one_cohort = dataclasses.replace(kit, cohorts=np.zeros(44))
         assert one_cohort.df(psi, [(4, 5)], np.inf) == pytest.approx(by_stratum, rel=1e-8)
 
+    @pytest.mark.parametrize("position", [0, 20, 44])
+    def test_jkn_replicate_without_weight_names_no_stratum(self, position):
+        """An empty replicate has no term in the variance, wherever its column is."""
+        y, cohorts = _panel(((0, 44), (4, 44)))
+        psu = np.arange(88) % 44
+        stratum = (psu >= 4).astype(int)
+        y = y * np.where(stratum == 0, 40.0, 1.0)[:, None]
+        sizes = np.array([4, 40])
+        of_column = np.repeat([0, 1], sizes)
+        n_h = sizes[of_column]
+        same = stratum[:, None] == of_column
+        replicates = np.where(same, (psu[:, None] != np.arange(44)) * n_h / (n_h - 1.0), 1.0)
+        fits = []
+        for empty in (False, True):
+            columns, strata, scales = replicates, of_column, (n_h - 1) / n_h
+            if empty:
+                columns = np.insert(columns, position, 0.0, axis=1)
+                strata, scales = np.insert(strata, position, 1), np.insert(scales, position, 0.0)
+            names = [f"r{k}" for k in range(columns.shape[1])]
+            design = SurveyDesign(
+                weights="w",
+                replicate_weights=names,
+                replicate_method="JKn",
+                replicate_strata=list(strata),
+                replicate_rscales=list(scales),
+            )
+            df = _frame(y, cohorts, w=np.ones(88), **dict(zip(names, columns.T)))
+            fits.append(_fit(df, survey_design=design))
+        without, added = fits
+        assert without.df_inference < 4
+        assert added.se == pytest.approx(without.se, rel=1e-8)
+        # n_h counts the empty column, which moves the df a little
+        assert added.df_inference == pytest.approx(without.df_inference, rel=0.02)
+
+    def test_fay_replicate_on_another_scale_keeps_the_psus(self):
+        """One calibrated replicate: its rescaled perturbations are far below -1."""
+        from scipy.linalg import hadamard
+
+        y, cohorts = _panel(((0, 72), (4, 72)))
+        psu = np.arange(144) // 3
+        on = (hadamard(32)[:, 1:25][:, psu // 2].T > 0) == (psu[:, None] % 2 == 0)
+        replicates = np.where(on, 1.1, 0.9)
+        replicates[:, 5] *= 0.75
+        names = [f"r{k}" for k in range(32)]
+        design = SurveyDesign(
+            weights="w", replicate_weights=names, replicate_method="Fay", fay_rho=0.9
+        )
+        df = _frame(y, cohorts, w=np.ones(144), p=psu, **dict(zip(names, replicates.T)))
+        res, clustered = _fit(df, survey_design=design), _fit(df, cluster="p")
+        blocks = res._aggregation_kit.bookkeeping["estimated_weights"].blocks
+        assert np.array_equal(blocks[:, None] == blocks, psu[:, None] == psu)
+        for cell, psi in clustered.influence_functions.items():
+            np.testing.assert_allclose(res.influence_functions[cell], psi, rtol=1e-7, atol=1e-9)
+
+    def test_unit_of_the_replicate_weights(self):
+        """Weights near the end of the supported range: their squares overflow."""
+        y, cohorts = _panel(((0, 48), (4, 48)))
+        factors = _jackknife(np.arange(96), 96)
+        names = [f"r{k}" for k in range(96)]
+        design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
+        fits = []
+        for unit in (1.0, 1e110):
+            columns = dict(zip(names, unit * factors.T))
+            df = _frame(1e100 * y, cohorts, w=np.full(96, unit), **columns)
+            fits.append(_fit(df, survey_design=design))
+        a, b = fits
+        assert np.isfinite(a.se)
+        for name in ("att", "se", "df_inference", "p_value"):
+            assert getattr(b, name) == pytest.approx(getattr(a, name), rel=1e-8)
+
     @pytest.mark.parametrize("method", ["JK1", "JKn"])
     def test_units_that_no_replicate_moves_do_not_count(self, method):
         """Four sampled treated units and sixteen drawn with certainty."""
@@ -870,6 +940,22 @@ class TestEdgeCases:
         assert len(told) == int(warned)
         if warned:
             assert "20 treated units in cohort 21" in told[0] and "10 event times" in told[0]
+
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-20])
+    @pytest.mark.parametrize("share", [0.0, 0.5])
+    def test_covariance_singular_only_without_one_unit(self, share, omega_ridge):
+        """With covariates as without: the direction that one unit alone gives is kept."""
+        rng = np.random.default_rng(4)
+        y, cohorts = rng.normal(size=(40, 3)), np.repeat([0, 3], 20)
+        # One moment of ATT(3, 3) is a multiple of the other one, but for one unit
+        y[:, 1] = (1 - share) * y[:, 0] + share * y[:, 2]
+        y[7, 1] += 4.0
+        df = _frame(y, cohorts, x=rng.normal(size=40))
+        options = dict(covariates=["x"], sieve_k_max=1, kernel_bandwidth=1.0)
+        small, reference = (_fit(df, omega_ridge=r, **options) for r in (omega_ridge, 1e-10))
+        assert small.att == pytest.approx(reference.att, rel=1e-6)
+        assert small.se == pytest.approx(reference.se, rel=1e-4)
+        assert small.p_value == pytest.approx(reference.p_value, rel=1e-3)
 
     def test_zero_omega_keeps_uniform_weights(self):
         y, cohorts = np.zeros((20, 6)), np.repeat([0, 4], 10)

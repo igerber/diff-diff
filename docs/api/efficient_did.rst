@@ -71,7 +71,8 @@ comparison side with a single unit still withholds every estimate. This assumpti
 parallel trends only from the last untreated period on. ``hausman_pretest`` is inconclusive when a compared cohort or the
 comparison side is a single cluster or unit; that supports neither assumption. With many
 periods and few units per cohort it rejects far too often (29% to 48% at the 5% level with 20
-units per cohort and 30 periods), without a warning. Under a survey design only the PSUs that the variance uses count.
+units per cohort and 30 periods), and warns when a compared cohort has fewer than five units
+(or clusters) per tested event time. Under a survey design only the PSUs that the variance uses count.
 Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
 certainty or full-census PSUs, except that a side in such PSUs only is exempt.
 Replicate weights are not checked.

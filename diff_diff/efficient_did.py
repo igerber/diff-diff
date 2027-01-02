@@ -65,6 +65,7 @@ from diff_diff.efficient_did_covariates import (
     estimate_inverse_propensity_sieve,
     estimate_outcome_regression,
     estimate_propensity_ratio_sieve,
+    leave_out_ridge,
     treated_scale_vector,
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
@@ -1388,7 +1389,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                             else 0.0
                         ),
                     )
-                    per_unit_w = _unit_weights(_omega_cond())
+                    omega_x = _omega_cond()
+                    per_unit_w = _unit_weights(omega_x)
 
                     # ATT = (survey-)weighted mean of per-unit DR scores
                     if per_unit_w.shape[1] > 0:
@@ -1403,10 +1405,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     center = att_gt
                     if estimated_weights is not None and len(pairs) > 1:
                         estimated_weights.cells.add((g, t))
+                        ridge = leave_out_ridge(omega_x, self.omega_ridge)
+                        del omega_x  # (units, H, H): not needed next to the second one
                         per_unit_w = _unit_weights(
                             _omega_cond(
                                 blocks=estimated_weights.blocks, copies=estimated_weights.copies
-                            )
+                            ),
+                            ridge=ridge,
                         )
                         center = float(
                             np.average(

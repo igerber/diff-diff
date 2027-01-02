@@ -253,10 +253,14 @@ def sampling_blocks(
         compared = design
         if design.replicate_method == "Fay":
             # With rho near 1 all factors are near 1: compare the perturbations, as for BRR.
-            # They are added to 2, not to 1, where the low factor would be 0 up to rounding.
+            # The comparison is relative, so a constant keeps them all at 1 or above.
             full, replicates = _full_and_replicates(design)
+            full = np.where(design.weights[:, None] > 0, full, 0.0)
             moves = (replicates - full) / (1.0 - design.fay_rho)
-            compared = dataclasses.replace(design, replicate_weights=2.0 * full + moves)
+            lowest = np.min(moves[full[:, 0] > 0] / full[full[:, 0] > 0], initial=-1.0)
+            compared = dataclasses.replace(
+                design, replicate_weights=np.maximum((1.0 - lowest) * full + moves, 0.0)
+            )
         rows = np.flatnonzero(design.weights > 0)
         codes = _replicate_group_psus(compared, rows, units, design.weights, n_units)
         blocks = np.unique(np.where(codes >= 0, codes, n_units + units), return_inverse=True)[1]
@@ -293,6 +297,8 @@ def _replicate_strata(
         assert design.replicate_strata is not None
         full, replicates = _full_and_replicates(design)
         factor = np.where(full > 0, replicates / np.where(full > 0, full, 1.0), 1.0)
+        # A replicate without any weight leaves out nobody: the variance skips it
+        factor[:, ~(factor[design.weights > 0] > 0).any(axis=0)] = 1.0
         lowest = factor.argmin(axis=1)
         left_out = factor[np.arange(n_units), lowest] < 1.0 - 1e-3
         column = np.where(left_out, lowest, np.abs(factor - 1.0).argmax(axis=1))
