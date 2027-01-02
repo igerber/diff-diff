@@ -2277,10 +2277,15 @@ def test_records_that_were_logged_but_are_gone_are_not_intact(tmp_path):
     env = _environment(tmp_path / "s0")
     subprocess.run([sys.executable, "-c", fit], cwd=work, env=env, check=True)
     assert _run_eval().check_records(run) == "1 logged records are not there"
-    from diff_diff import FitLedger
-
-    (entry,) = FitLedger.from_project(str(work)).entries
-    run["events"][0].update(run=entry["run"], number=entry["seq"])
+    # In a process of its own: this suite must not import the library (tooling-tests.txt)
+    read = "import json, diff_diff\n"
+    read += "(entry,) = diff_diff.FitLedger.from_project('.').entries\n"
+    read += "print(json.dumps([entry['run'], entry['seq']]))"
+    done = subprocess.run(
+        [sys.executable, "-c", read], cwd=work, env=env, capture_output=True, text=True, check=True
+    )
+    number = json.loads(done.stdout)
+    run["events"][0].update(run=number[0], number=number[1])
     assert _run_eval().check_records(run) == "intact"
 
 
