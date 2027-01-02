@@ -812,3 +812,54 @@ class TestMoreCovariatesThanUntreatedRows:
         ]
         assert fits[1].att == pytest.approx(fits[0].att, rel=1e-10)
         assert fits[1].se == pytest.approx(fits[0].se, rel=1e-10) and fits[1].se > 0
+
+
+class TestLevelFarAboveTheVariation:
+    """The unit and period effects absorb a level, so it must not move any result (#1391)."""
+
+    @staticmethod
+    def panel(unbalanced=False):
+        """``x`` and ``x2`` are multiples of 2**-10: adding an integer level is exact."""
+        rng = np.random.default_rng(9)
+        df = absorbed_panel(9)
+        for name in ("x", "x2"):
+            df[name] = np.round(1024 * (rng.normal(size=len(df)) / 8 + 2 * is_treated(df))) / 1024
+        df["y"] += 4 * df["x"] - 2 * df["x2"]
+        df["w"] = rng.uniform(0.5, 3, size=90)[df["unit"]]
+        df.loc[df["unit"] % 11 == 0, "w"] = 0.0
+        df["stratum"] = df["unit"] % 3
+        return df[rng.random(len(df)) > 0.2] if unbalanced else df
+
+    @staticmethod
+    def raised(df, level):
+        rng = np.random.default_rng(1)
+        by_unit = np.round(np.exp(rng.normal(17, 1.5, size=90)))[df["unit"]]
+        by_period = np.round(rng.normal(scale=1e8, size=5))[df["time"] - 1]
+        add = {"shared": 1e8, "unit": by_unit, "period": by_period, "both": by_unit + by_period}
+        return df.assign(x=df["x"] + add[level], x2=df["x2"] - add[level])
+
+    @pytest.mark.parametrize("level", ["shared", "unit", "period", "both"])
+    @pytest.mark.parametrize("covariates", [["x"], ["x", "x2"]], ids=len)
+    @pytest.mark.parametrize("cls", ESTIMATORS)
+    def test_same_results_as_without_the_level(self, cls, covariates, level):
+        df = self.panel()
+        want, _ = fit(cls, df, covariates)
+        got, _ = fit(cls, self.raised(df, level), covariates)
+        assert want.se > 0.01
+        assert_same(got, want, rtol=1e-6)
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("cls", ESTIMATORS)
+    def test_unbalanced_panel_and_survey_design(self, cls, weighted):
+        df = self.panel(unbalanced=True)
+        design = SurveyDesign(weights="w", strata="stratum") if weighted else None
+        want, _ = fit(cls, df, ["x", "x2"], design)
+        got, _ = fit(cls, self.raised(df, "both"), ["x", "x2"], design)
+        assert_same(got, want, rtol=1e-6)
+
+    @pytest.mark.parametrize("cls", ESTIMATORS)
+    def test_multiplier_bootstrap(self, cls):
+        df = self.panel()
+        want, _ = fit(cls, df, ["x"], n_bootstrap=50, seed=1)
+        got, _ = fit(cls, self.raised(df, "both"), ["x"], n_bootstrap=50, seed=1)
+        np.testing.assert_allclose([got.att, got.se], [want.att, want.se], rtol=1e-6)

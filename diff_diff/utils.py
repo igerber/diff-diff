@@ -5571,6 +5571,53 @@ def _identified_fe_levels(
     return keep_units, keep_times
 
 
+def _covariates_net_of_effects(
+    X: np.ndarray,
+    unit_codes: np.ndarray,
+    time_codes: np.ndarray,
+    n_units: int,
+    n_times: int,
+    base: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+    *,
+    method_name: str,
+) -> np.ndarray:
+    """Covariates for a variance design that also holds the unit and period dummies.
+
+    The normal equations of that design square the level of a covariate, so they lose a
+    variation far below it. Here each column gives up its unit and period effects, estimated on
+    the rows ``base`` (untreated, with positive weight) and subtracted from all rows, and is then
+    divided by its largest value there. The dummies span what is subtracted, so the fitted
+    values stay the same for every row whose unit and period ``base`` links, whatever the
+    precision of the effects.
+
+    ``X``, the codes, ``base`` and ``weights`` cover the same rows.
+    """
+    X = np.array(X, dtype=np.float64)
+    if not base.any():
+        return X
+    unit, time = unit_codes[base], time_codes[base]
+    w = None if weights is None else np.asarray(weights, dtype=np.float64)[base]
+    counts = np.maximum(np.bincount(unit, minlength=n_units), 1)
+    for k in range(X.shape[1]):
+        x = (
+            X[:, k]
+            - (np.bincount(unit, weights=X[base, k], minlength=n_units) / counts)[unit_codes]
+        )
+        size = np.abs(x[base]).max()
+        if size > 0:  # the solver's tolerance is absolute
+            x = x / size
+            effects = _iterative_fe_solve(
+                x[base], unit, time, n_units, n_times, weights=w, method_name=method_name
+            )
+            # NaN: a unit or period without such a row, which has no dummy either.
+            alpha, beta = (np.nan_to_num(e, nan=0.0) for e in effects)
+            x = x - (alpha[unit_codes] + beta[time_codes])
+            size = np.abs(x[base]).max()
+        X[:, k] = x / size if size > 0 else x
+    return X
+
+
 def _unlinked_cells_message(
     unit_vals: np.ndarray,
     time_vals: np.ndarray,
