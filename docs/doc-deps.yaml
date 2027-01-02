@@ -1706,6 +1706,12 @@ sources:
       - path: docs/tutorials/38_declared_units.ipynb
         type: tutorial
         note: "diagnose_design(treated_units=...), recent_gap, lock and DesignLock.fit on real claims; drift-locked at tests/test_t38_declared_units_drift.py"
+      - path: docs/tutorials/40_choosing_markets.ipynb
+        type: tutorial
+        note: "Choosing the units for diagnose_design(treated_units=...); restates the placebo-date check and the minimum detectable effect; drift-locked at tests/test_t40_choosing_markets_drift.py"
+      - path: docs/methodology/papers/chen-longfils-remy-2021-review.md
+        type: methodology
+        note: "Choosing units on one part of the history and judging them on another"
       - path: docs/api/pretrends.rst
         type: api_reference
         note: "Design-stage input: PreTrendsPower on a placebo event study recorded by diagnose_design(event_study=True)"
