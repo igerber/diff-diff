@@ -311,6 +311,12 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     column as NaN.
   - `SunAbraham` finds such event times and `cohort_effects` cells by refitting without each cluster or unit (its Note
     "estimates that rest on one cluster").
+  - Reports: the pre-trend check of `DiagnosticReport` and `BusinessReport` leaves out the event
+    times that rest on exactly one unit or cluster, names them, and compares those with 2 to 11 with a
+    t(count - 1) distribution (`REPORTING.md`, Note "Few units behind a pre-period"). On survey fits
+    it counts as above: only the PSUs that the variance uses, and a side in fixed PSUs is exempt.
+    It does not check whether covariates absorb the outcomes of a PSU, so the count can be too high
+    then; the reported p-value is used as it is if the count reaches 12.
   - Limits. Two clusters on a side, or one that dominates it, still give a standard error that
     is too small, and so do several cohorts of one unit each (three of them: 0.19 against 0.65; `CallawaySantAnna` and
     `ChainedDiD` withhold averages over such cohorts only). A covariate can make an estimate depend on one cluster although both
@@ -1635,7 +1641,7 @@ The paper's three caveats apply as stated: a deletion can remove an entire cohor
 - **Note:** `aggregate("total")` relays `C x` the overall jackknife inference, with `C` the realized full-sample treated mass, so it is conditional on that mass (as its analytical form is).
 - **Note:** Refused combinations. `n_bootstrap > 0` (two inference methods); `survey_design=` (use a replicate-weight design, which is the survey route; note that its JK1 path reweights the stored influence function and on a delete-one-PSU design equals CR1 exactly, except on cells whose variance the single-sampling-unit rules withhold, which are NaN under a PSU and can be finite under the replicate design's row rule, whereas this jackknife re-estimates); `allow_unbalanced_panel=True` (that option chooses the estimation route from the balance of the data, and a deletion can change the route; tracked in `TODO.md`); and `panel=False` without `cluster=` (repeated cross-sections have no unit to delete). Covariates, all three estimation methods, both comparison groups, both base periods and anticipation are supported, since each replicate is a full re-estimation; the paper's evidence covers never-treated comparison, base period `g - 1` and post-treatment cells only, so the other configurations rest on the library's by-hand-loop equality and not on the paper.
 - **Note:** Delete-one estimates and retained labels. `results.get_loo_effects_df()` returns the delete-one overall ATTs (the paper recommends inspecting them). The results object keeps a cluster's label only when the cluster is coarser than the unit. When the deletion unit is the unit (no cluster column, a cluster column that is the unit column, or one that is one-to-one with units) the rows carry position codes (the unit's position in the sorted unit IDs of the estimation sample), so the 4.0 guarantee that results retain no raw unit identifier holds.
-- **Note:** Reports. `DiagnosticReport` gives a jackknife fit the `hc2_bm` parallel-trends policy (Bonferroni over the per-row `t(H - 1)` p-values, no covariance-based joint Wald) and skips its pre-trends power section; see `REPORTING.md`. In the size simulation that Bonferroni check rejected 8-29% at `J = 2`, 6-14% at `J = 3`, 5-12% at `J = 4` and 4-7% from `J = 6`; the chi-square joint Wald on the jackknife covariance, which the report does not run, rejected 49-71% at `J = 2`.
+- **Note:** Reports. `DiagnosticReport` gives a jackknife fit the `hc2_bm` parallel-trends policy (Bonferroni over the per-row `t(H - 1)` p-values, no covariance-based joint Wald; event times with fewer than 12 clusters on a side follow the `REPORTING.md` Note "Few units behind a pre-period") and skips its pre-trends power section; see `REPORTING.md`. Before that Note the Bonferroni check rejected, in the size simulation, 8-29% at `J = 2`, 6-14% at `J = 3`, 5-12% at `J = 4` and 4-7% from `J = 6`; the chi-square joint Wald on the jackknife covariance, which the report does not run, rejected 49-71% at `J = 2`.
 
 *Estimator equation (as implemented):*
 

@@ -2314,6 +2314,8 @@ class SunAbraham(BaseEstimator):
         # ones the variance is built on, and the units, whatever the variance. Under a
         # survey design its PSUs count alone. Replicate weights are not checked.
         _withheld: Set[Optional[int]] = set()
+        _not_one: Set[Optional[int]] = set()  # of these: no PSU in the variance, or not known
+        _psu_status: Optional[np.ndarray] = None  # behind the event-study standard errors
         _lone_cells: Set[Tuple[Any, int]] = set()
         _cells_by_count: Dict[str, Set[Tuple[Any, int]]] = {
             LEVEL_IN_VARIANCE: set(),
@@ -2354,8 +2356,9 @@ class SunAbraham(BaseEstimator):
                         _draws = rao_wu_design(resolved_survey)
                         if _draws is not resolved_survey:
                             _statuses.append(variance_status(_draws))
+                _psu_status = _statuses[-1]
                 for _status in _statuses:
-                    _lost, _cells_lost, _few, _few_cells = self._rest_on_one_cluster(
+                    _lost, _cells_lost, _few, _few_cells, _none = self._rest_on_one_cluster(
                         df_reg,
                         _blocks,
                         _status,
@@ -2368,10 +2371,11 @@ class SunAbraham(BaseEstimator):
                         covariates=list(_sa_fit_stats.covariates),
                         **_names,
                     )
+                    _not_one |= _none
                     _by_count: Dict[str, Set[Optional[int]]] = {LEVEL_IN_VARIANCE: _few}
                     _more_cells = {LEVEL_IN_VARIANCE: _few_cells}
                     if _status is not None:
-                        for _why, _few, _few_cells in self._too_few_psus(
+                        for _why, _few, _few_cells, _none in self._too_few_psus(
                             df_reg,
                             _blocks,
                             _status,
@@ -2381,6 +2385,7 @@ class SunAbraham(BaseEstimator):
                             _sa_fit_stats.moves,
                             **_names,
                         ):
+                            _not_one |= _none
                             _by_count[_why] = _by_count.get(_why, set()) | _few
                             _more_cells[_why] = _more_cells.get(_why, set()) | _few_cells
                     if _status is _statuses[0]:
@@ -2593,7 +2598,10 @@ class SunAbraham(BaseEstimator):
                 np.ones(len(df_reg), dtype=bool),
                 _codes,
                 df_reg[unit].to_numpy(),
-            ),
+                _psu_status,
+                conley=self.vcov_type == "conley",
+                copies=None if resolved_survey is None else resolved_survey.psu_copies,
+            ).with_lone(("event", e) for e in _withheld - _not_one),
         )
 
         self.is_fitted_ = True
@@ -3546,7 +3554,13 @@ class SunAbraham(BaseEstimator):
         rel_col: str,
         drop_left_out: bool = False,
         **refit: Any,
-    ) -> Tuple[Set[Optional[int]], Set[Tuple[Any, int]], Set[Optional[int]], Set[Tuple[Any, int]]]:
+    ) -> Tuple[
+        Set[Optional[int]],
+        Set[Tuple[Any, int]],
+        Set[Optional[int]],
+        Set[Tuple[Any, int]],
+        Set[Optional[int]],
+    ]:
         """Event times (``None``: the overall ATT) and cells that need some cluster.
 
         The data then do not show how that side of the comparison varies between
@@ -3554,8 +3568,9 @@ class SunAbraham(BaseEstimator):
         alone identifies exactly. In a survey fit a cluster without sampling variance does
         not count. The search runs twice if the variance leaves out others
         (``status``, ``survey.variance_status``): with them, and (``drop_left_out``) without them.
-        What only the second search finds comes last: the variance uses a single cluster for
-        it, or none, but the data would identify it without that one.
+        What only the second search finds comes next: the variance uses a single cluster for
+        it, or none, but the data would identify it without that one. Last come the event
+        times that need clusters which the variance leaves out.
         ``clusters`` are codes 0, 1, ... by row, ``cells`` holds the coefficient of each
         (cohort, event time) pair, and ``original`` the pooled estimates. Only
         rows with a positive weight count. A cohort may leave with a cluster: the pooled
@@ -3564,6 +3579,7 @@ class SunAbraham(BaseEstimator):
         used = np.ones(len(df), dtype=bool) if weights is None else np.asarray(weights) > 0
         lost: Set[Optional[int]] = set()
         lost_cells: Set[Tuple[Any, int]] = set()
+        gone: Set[Optional[int]] = set()
         from diff_diff.survey import LEFT_OUT, SAMPLED
 
         status = np.full(len(df), SAMPLED) if status is None else status
@@ -3612,18 +3628,19 @@ class SunAbraham(BaseEstimator):
                 )
             except _NothingToEstimate:
                 without = _Draw()
-            lost |= {
+            gone = {
                 e
                 for e, effect in original.items()
                 if np.isfinite(effect) and not np.isfinite(without.value(e))
             }
+            lost |= gone
             lost_cells |= {
                 cell
                 for cell, effect in cells.items()
                 if np.isfinite(effect) and not np.isfinite(without.cells.get(cell, np.nan))
             }
         if left_out.any() and not drop_left_out:
-            more, more_cells, _, _ = self._rest_on_one_cluster(
+            more, more_cells, _, _, none = self._rest_on_one_cluster(
                 df,
                 clusters,
                 status,
@@ -3638,8 +3655,8 @@ class SunAbraham(BaseEstimator):
                 drop_left_out=True,
                 **refit,
             )
-            return lost, lost_cells, more - lost, more_cells - lost_cells
-        return lost, lost_cells, set(), set()
+            return lost, lost_cells, more - lost, more_cells - lost_cells, none
+        return lost, lost_cells, set(), set(), gone if drop_left_out else set()
 
     @staticmethod
     def _too_few_psus(
@@ -3655,9 +3672,10 @@ class SunAbraham(BaseEstimator):
         time: str,
         first_treat: str,
         rel_col: str,
-    ) -> List[Tuple[str, Set[Optional[int]], Set[Tuple[Any, int]]]]:
+    ) -> List[Tuple[str, Set[Optional[int]], Set[Tuple[Any, int]], Set[Optional[int]]]]:
         """The estimates, and the cells, with fewer than two PSUs on a side that the variance
-        uses (``LEVEL_IN_VARIANCE``), and those of which the PSUs are ``NOT_COUNTED``.
+        uses (``LEVEL_IN_VARIANCE``), and those of which the PSUs are ``NOT_COUNTED``. Last
+        come the estimates among them that do not have exactly one such PSU there.
 
         The other PSUs of the side identify the estimate, so no refit shows it.
         """
@@ -3691,21 +3709,22 @@ class SunAbraham(BaseEstimator):
             None if by_cell is None else {(g, period[g, e]): by_cell[g, e] for g, e in period},
         )
 
-        def level_of(members: List[Tuple[Any, int]]) -> Optional[str]:
+        def side_of(members: List[Tuple[Any, int]]) -> Tuple[Optional[str], bool]:
             side = counts.side_of([(g, period[g, e]) for g, e in members]) if members else None
-            return None if side is None else side.level
+            return (None, True) if side is None else (side.level, side.one)
 
         of_estimates = {
-            of: level_of([(g, e) for g, e in period if (e >= 0 if of is None else e == of)])
+            of: side_of([(g, e) for g, e in period if (e >= 0 if of is None else e == of)])
             for of, effect in original.items()
             if np.isfinite(effect)
         }
-        of_cells = {cell: level_of([cell]) for cell in period}
+        of_cells = {cell: side_of([cell]) for cell in period}
         return [
             (
                 level,
-                {of for of, found in of_estimates.items() if found == level},
-                {cell for cell, found in of_cells.items() if found == level},
+                {of for of, (found, _) in of_estimates.items() if found == level},
+                {cell for cell, (found, _) in of_cells.items() if found == level},
+                {of for of, (found, one) in of_estimates.items() if found == level and not one},
             )
             for level in (LEVEL_IN_VARIANCE, NOT_COUNTED)
         ]

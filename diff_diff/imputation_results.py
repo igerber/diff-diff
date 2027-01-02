@@ -19,13 +19,18 @@ from diff_diff._deprecation import (
 )
 from diff_diff._imputation_rounding import imputation_screen, screen_events
 from diff_diff._lone_clusters import imputed_sides
+from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.aggregation import (
     AggregationMixin,
     AggregationResult,
     absent_bootstrap_surface_message,
     build_total_relay_row,
 )
-from diff_diff.imputation_aggregation import _IMP_WORKING_COLS, _ImputationAggregationMixin
+from diff_diff.imputation_aggregation import (
+    _IMP_WORKING_COLS,
+    _ImputationAggregationMixin,
+    lead_support,
+)
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     BaseResults,
@@ -461,7 +466,10 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             alpha=kit.alpha,
             event_study_df=(float(_es_df) if _es_df is not None and _es_df > 0 else None),
         )
-        return build_event_study_surface(carrier)
+        surface = build_event_study_surface(carrier)
+        if bk["pretrends"] and balance_e is None:
+            setattr(surface, SUPPORT_ATTR, lead_support(bk, es, kit.anticipation, lone))
+        return surface
 
     def _aggregate_simple_result(self, kit: Any) -> AggregationResult:
         """One-row relay of the stored overall inference (bit-exact).

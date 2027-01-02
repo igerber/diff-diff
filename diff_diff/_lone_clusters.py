@@ -6,7 +6,7 @@ estimators)", Note "one cluster or unit on a side", states the rule and its limi
 """
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import (
     TYPE_CHECKING,
@@ -75,6 +75,9 @@ class LoneSide:
     part: str = ""
     net_of_effects: bool = False  #: only the fixed effects of the fit make it so
     covariates: str = ""  #: the clause that says how the covariates make it so
+    #: False: the variance uses none there, the estimate also needs PSUs that the variance
+    #: leaves out, or the PSUs could not be counted
+    one: bool = field(default=True, compare=False)
 
     @property
     def on(self) -> str:
@@ -145,6 +148,10 @@ def _lone_level(name: str, labels: np.ndarray, status: Optional[np.ndarray]) -> 
         if len(labels) == 0 or (len(others) and (labels == labels[0]).all()):
             return name if len(labels) and (others == labels[0]).all() else LEVEL_IN_VARIANCE
     return name if (labels == labels[0]).all() else None
+
+
+def _any_sampled(status: np.ndarray) -> bool:
+    return bool((status == SAMPLED).any())
 
 
 def _places(columns: Sequence[np.ndarray]) -> np.ndarray:
@@ -395,7 +402,8 @@ class LoneSides:
         for group, where in chain(((g, "") for g in groups), ((g, part) for g in by_part)):
             level = self._single(group)
             if level is not None:
-                self.withheld[label] = LoneSide(side, level, where)
+                one = self.status is None or _any_sampled(self.status[group])
+                self.withheld[label] = LoneSide(side, level, where, one=one)
                 return True
         return False
 
@@ -546,7 +554,7 @@ class LoneSides:
                 name = LEVEL_IN_VARIANCE
                 if not _identified(rows[used].drop_duplicates()):
                     side = "comparison" if interaction[used].any() else "treated"
-                    self.withheld[label] = LoneSide(side, name, net_of_effects=True)
+                    self.withheld[label] = LoneSide(side, name, net_of_effects=True, one=False)
                     return True
             for code in _needed(rows[used].drop_duplicates()):
                 of_code = used & ~fixed & (codes == code)
@@ -673,6 +681,12 @@ class Cells:
     def _varies(self, rows: np.ndarray) -> bool:
         return bool((self._status[rows] != FIXED).any())
 
+    def _one(self, members: Sequence[Tuple[Any, Any]], side: int) -> bool:
+        """Whether a side that rests on too few PSUs has one (``False``: none, or not known)."""
+        rows = np.concatenate([self._sides(g, t)[side] for g, t in members])
+        unknown = any(self._not_counted.get(cell, (False, False))[side] for cell in members)
+        return not unknown and _any_sampled(self._status[rows])
+
     def _enough(self, rows: np.ndarray) -> bool:
         return len(np.unique(self._label[rows][self._status[rows] == SAMPLED])) > 1
 
@@ -687,11 +701,13 @@ class Cells:
         """
         level = self._level(members, 0)
         if level is not None:
-            return LoneSide("treated", level)
+            return LoneSide("treated", level, one=self._one(members, 0))
         found = [self.lone_comparison(g, t) for g, t in members]
         for level in (LEVEL_IN_VARIANCE, NOT_COUNTED):
             if level in found:
-                return LoneSide("comparison", level, "" if set(found) == {level} else "period")
+                one = all(self._one([cell], 1) for cell, of in zip(members, found) if of)
+                part = "" if set(found) == {level} else "period"
+                return LoneSide("comparison", level, part, one=one)
         return None
 
 
@@ -958,6 +974,8 @@ class ImputedSides:
         self._varies = np.ones(len(used), dtype=bool) if status is None else status == SAMPLED
         self._left_out = np.zeros(len(used), dtype=bool) if status is None else status == LEFT_OUT
         self._lost: List[Tuple[str, np.ndarray]] = []
+        #: effects (by row) whose comparison side has no PSU in the variance, or not known
+        self._not_one = np.zeros(len(used), dtype=bool)
         self._search = self._lost_links()
         self._parts: Dict[str, np.ndarray] = {}
         self.withheld: Dict[Tuple[str, Any], LoneSide] = {}
@@ -977,7 +995,8 @@ class ImputedSides:
                 name, codes[rows], None if self._status is None else self._status[rows]
             )
             if level is not None:
-                self.withheld[label] = LoneSide("treated", level)
+                one = self._status is None or _any_sampled(self._status[rows])
+                self.withheld[label] = LoneSide("treated", level, one=one)
                 return True
             part = self._needed_by_all(name, rows)
             if part is not None:
@@ -987,7 +1006,8 @@ class ImputedSides:
             found = np.count_nonzero(rows[lost])
             if found:
                 part = "" if found == np.count_nonzero(rows) else "period"
-                self.withheld[label] = LoneSide("comparison", name, part)
+                one = not (rows & self._not_one).any()
+                self.withheld[label] = LoneSide("comparison", name, part, one=one)
                 return True
         return False
 
@@ -1050,16 +1070,17 @@ class ImputedSides:
         varies, stays = self._at(self._varies), ~self._at(self._left_out)
         n_periods = int(self._period.max(initial=-1)) + 1
         at = np.flatnonzero(self._imputed)
+        if not stays.all():
+            gone = at[~self._linked(at, stays, np.ones(len(unit), dtype=bool))]
+            self._not_one[gone] = True
         if not varies.all():  # the PSUs that the variance uses may be too few by count
             found = self._few_comparisons(at)
             for level in (LEVEL_IN_VARIANCE, NOT_COUNTED):
                 lost = at[found == level]
                 if len(lost):
                     yield level, lost
-        if not stays.all():
-            lost = at[~self._linked(at, stays, np.ones(len(unit), dtype=bool))]
-            if len(lost):
-                yield LEVEL_IN_VARIANCE, lost
+        if not stays.all() and len(gone):
+            yield LEVEL_IN_VARIANCE, gone
         everything = _linked(unit[stays], period[stays], n_periods)
         # The effects compare these periods: theirs, and those in which their units have rows
         compared = np.zeros(n_periods, dtype=bool)
@@ -1116,7 +1137,10 @@ class ImputedSides:
             imputed=True,
             moves=moves,
         )
-        return np.array([counts.lone_comparison(*pair) for pair in pairs], dtype=object)[of_row]
+        found = [counts.lone_comparison(*pair) for pair in pairs]
+        not_one = [bool(of) and not counts._one([pair], 1) for of, pair in zip(found, pairs)]
+        self._not_one[at] |= np.array(not_one, dtype=bool)[of_row]
+        return np.array(found, dtype=object)[of_row]
 
     def _imputing(self, cell_of_imputed: np.ndarray, cell: int) -> np.ndarray:
         """By row: whether its outcome is part of what the fit with covariates imputes for a
@@ -1229,19 +1253,22 @@ class ImputedSides:
                 if moves is None:
                     moves = np.isin(period, period[lead])  # all rows that may count
                     if (status[moves] != FIXED).any():
-                        self.withheld[label] = LoneSide("treated and comparison", NOT_COUNTED)
+                        self.withheld[label] = LoneSide(
+                            "treated and comparison", NOT_COUNTED, one=False
+                        )
                         return True
                 # By row: another cohort compares in one period and has this lead in another
                 others_at = moves & ~lead & np.isin(period, period[moves & lead])
                 for side, rows in (("treated", moves & lead), ("comparison", others_at)):
                     level = _lone_level(name, codes_at[rows], status[rows])
                     if level is not None:
-                        self.withheld[label] = LoneSide(side, level)
+                        one = _any_sampled(status[rows]) and (stays.all() or identified(stays))
+                        self.withheld[label] = LoneSide(side, level, one=one)
                         return True
             if not stays.all():
                 name = LEVEL_IN_VARIANCE
                 if not identified(stays):
-                    self.withheld[label] = LoneSide("treated and comparison", name)
+                    self.withheld[label] = LoneSide("treated and comparison", name, one=False)
                     return True
                 few = few & stays if identified(few & stays) else stays
             for one in _needed(_distinct([cluster, lead, *columns], few)):

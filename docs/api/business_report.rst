@@ -82,6 +82,11 @@ Methodology deviations (no traffic-light gates, pre-trends verdict
 thresholds, power-aware phrasing, unit-translation policy, schema
 stability) are documented in :doc:`/methodology/REPORTING`.
 
+``pre_trends`` names the event times that the pre-trend check leaves out because
+one unit stands behind them (``periods_left_out``) and those it compares with a t
+distribution because fewer than 12 do (``few_unit_periods``); the summary states
+both as caveats.
+
 The schema carries a top-level ``target_parameter`` block
 (experimental) naming what the headline scalar represents per
 estimator — simple ATT, event-study average, DID_M, DID_1,

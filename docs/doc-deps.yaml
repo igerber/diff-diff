@@ -1986,7 +1986,7 @@ sources:
       - path: docs/methodology/REPORTING.md
         section: "Small-sample pre-trend policy"
         type: methodology
-        note: "the 10-per-pre-period rule and its measured rates (benchmarks/data/pretrend_small_sample.json)"
+        note: "the 10-per-pre-period rule (benchmarks/data/pretrend_small_sample.json) and the Note on few units behind a pre-period (benchmarks/data/pretrend_few_units.json)"
       - path: docs/methodology/REGISTRY.md
         section: "HonestDiD (smoothness at M = 0 on small samples)"
         type: methodology
