@@ -7,8 +7,8 @@
 # default path. D1 was smoke-gated against svyglm (~1e-10) on a hand-built single
 # horizon. D2 pins the END-TO-END estimator: each LP-DiD horizon builds its own
 # clean-control long-difference sample, and the matching svyglm reference must use
-# a FRESH svydesign over THAT sample (NOT subset() of a full-panel design -- each
-# horizon is a different stacked dataset, not a subpopulation of a fixed design).
+# a FRESH svydesign over THAT sample. Every PSU has rows at every horizon here, so this
+# equals subset() of the full design; generate_lpdid_survey_domain_golden.R covers the rest.
 #
 # Survey variance is validated DIRECTLY against survey::svyglm, the reference
 # implementation of the TSL sandwich -- no third-party survey package is needed as

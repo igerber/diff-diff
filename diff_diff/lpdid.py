@@ -174,8 +174,8 @@ class LPDiD(BaseEstimator):
 
     def _survey_columns(self, survey_design):
         """Survey design column names (weights/strata/psu/fpc) to carry through the
-        panel and every per-horizon sample so the per-sample survey design can be
-        re-resolved on the realized estimation rows. Empty when no survey design.
+        panel and every per-horizon sample, so that the design of the panel can be
+        aligned with the realized estimation rows. Empty when no survey design.
 
         ``survey_design`` is threaded from ``fit()`` as a local (data-binding), matching
         the library-wide convention; it is never stored on the estimator instance."""
@@ -658,6 +658,54 @@ class LPDiD(BaseEstimator):
             return pd.DataFrame(index=sample.index)
         return pd.concat(feature_blocks, axis=1)
 
+    def _survey_psus(self, panel, survey_design, *, wn):
+        """One row of ``panel`` per sampled PSU, for :meth:`_resolve_on_full_design`.
+
+        ``None`` without a survey design, and when each row is its own PSU
+        (``cluster=False`` without a PSU column): a stacked row has no counterpart then.
+        """
+        if survey_design is None or (survey_design.psu is None and self.cluster is False):
+            return None
+        psu = survey_design.psu or wn["_cluster"]
+        columns = list(dict.fromkeys([*self._survey_columns(survey_design), wn["_cluster"]]))
+        labels = [psu] if survey_design.strata is None else [survey_design.strata, psu]
+        return panel[columns].drop_duplicates(labels)
+
+    def _resolve_on_full_design(self, sample, survey_design, psus, *, wn):
+        """The survey design by row of ``sample``, followed by the PSUs without a row there.
+
+        Those PSUs were sampled too. They keep a row of weight zero, so that strata, PSU
+        counts, FPC and degrees of freedom are the ones of the whole panel (the domain
+        estimator, Lumley 2004 section 3.4). Returns the design and its cluster labels.
+        """
+        n = len(sample)
+        rows = sample
+        if psus is not None:
+            labels = [survey_design.psu or wn["_cluster"]]
+            if survey_design.strata is not None:
+                labels.insert(0, survey_design.strata)
+            present = pd.MultiIndex.from_frame(sample[labels])
+            absent = psus.loc[~pd.MultiIndex.from_frame(psus[labels]).isin(present)]
+            if len(absent):
+                columns = list(psus.columns)
+                if survey_design.weights not in (None, *columns):  # the one with the domain
+                    columns.append(survey_design.weights)
+                    absent = absent.assign(**{survey_design.weights: 0.0})
+                rows = pd.concat([sample[columns], absent[columns]], ignore_index=True)
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="pweight weights normalized", category=UserWarning
+            )
+            resolved = survey_design.resolve(rows)
+        if len(rows) > n:
+            # Here and not in the column, which can also hold the strata. The mean over the
+            # rows of the regression stays one, as without the added rows.
+            weights = resolved.weights.copy()
+            weights[n:] = 0.0
+            weights *= n / weights.sum()
+            resolved = replace(resolved, weights=weights)
+        return resolved, rows[wn["_cluster"]].to_numpy()
+
     def _clusters_differ_from_units(self, sample, *, wn) -> bool:
         """Whether ``cluster=`` names a column that groups the rows other than by unit."""
         # As codes: labels of different types can compare equal without being the same
@@ -670,7 +718,7 @@ class LPDiD(BaseEstimator):
         sample,
         *,
         weights=None,
-        design=None,
+        status=None,
         psu=None,
         by_period,
         wn,
@@ -685,7 +733,8 @@ class LPDiD(BaseEstimator):
         control is enough. The variance-weighted regression gives such a time little weight.
         Event times without a treated entry, or without a clean control, of positive weight
         identify nothing and do not count. ``alone`` is what the regression adjustment found
-        for part of the covariates or absorbed effects. ``moves`` gives the rows whose outcomes
+        for part of the covariates or absorbed effects. ``status`` is ``variance_status`` by
+        row under a survey design. ``moves`` gives the rows whose outcomes
         move the estimate: next to PSUs that do not count, only these do.
         """
         units, clusters = (sample[wn[c]].to_numpy() for c in ("_unit", "_cluster"))
@@ -698,10 +747,10 @@ class LPDiD(BaseEstimator):
                 unit=(None, units),
                 cluster=(self.cluster, clusters) if named else None,
                 psu=psu,
-                survey=design is not None,
+                survey=status is not None,
             ),
             weights=weights,
-            design=design,
+            status=status,
         )
         used = np.ones(len(sample), dtype=bool) if weights is None else np.asarray(weights) > 0
         both = np.intersect1d(periods[used & treated], periods[used & ~treated])
@@ -1104,6 +1153,7 @@ class LPDiD(BaseEstimator):
         absorb_columns=None,
         weight_column: Optional[str] = None,
         survey_design=None,
+        survey_psus=None,
         wn,
     ) -> Dict[str, Optional[float]]:
         if response_column is None:
@@ -1240,7 +1290,7 @@ class LPDiD(BaseEstimator):
             # reweight is rejected upstream when survey_design is set, so weight_column
             # is None here (the survey weights are the only observation weights).
             return self._estimate_survey_sample(
-                sample, design, response, column_names, n_obs, survey_design, wn=wn
+                sample, design, response, column_names, n_obs, survey_design, survey_psus, wn=wn
             )
         if n_obs <= design.shape[1]:
             coef, _, _ = solve_ols(
@@ -1392,7 +1442,7 @@ class LPDiD(BaseEstimator):
         return self._withhold_lone_side(estimate, sample, by_period=self.reweight, wn=wn)
 
     def _estimate_survey_sample(
-        self, sample, design, response, column_names, n_obs, survey_design, *, wn
+        self, sample, design, response, column_names, n_obs, survey_design, survey_psus, *, wn
     ):
         """Complex-survey variance for the (variance-weighted) long-difference
         regression: WLS point estimate weighted by the survey design, stratified-PSU
@@ -1400,22 +1450,21 @@ class LPDiD(BaseEstimator):
         stacked long difference. ``reweight`` is rejected upstream when a survey design
         is set, so the survey weights are the only observation weights.
 
-        ``df`` is the survey degrees of freedom (``n_PSU - n_strata``), and the reported
-        ``n_clusters`` is the realized number of PSUs in this sample.
+        ``df`` is the survey degrees of freedom (``n_PSU - n_strata``) of the whole panel,
+        whose PSUs all stay in the variance. The reported ``n_clusters`` is the realized
+        number of PSUs in this sample.
         """
         from diff_diff.survey import (
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
             _warn_lonely_implicit_psu,
             compute_survey_vcov,
+            variance_status,
         )
 
-        cluster_ids = sample[wn["_cluster"]].to_numpy()
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore", message="pweight weights normalized", category=UserWarning
-            )
-            resolved = survey_design.resolve(sample)
+        resolved, cluster_ids = self._resolve_on_full_design(
+            sample, survey_design, survey_psus, wn=wn
+        )
         unclustered = self.cluster is False
         if resolved.psu is None and not unclustered:
             # No explicit PSU: cluster LP-DiD's unit (the default cluster) as the
@@ -1434,7 +1483,8 @@ class LPDiD(BaseEstimator):
         # user -> fit -> _estimate_horizon/_window -> _estimate_sample -> this method
         _warn_lonely_implicit_psu(resolved, stacklevel=7)
 
-        weights = resolved.weights
+        # The rows after n_obs belong to PSUs outside this sample: no weight and no score
+        weights = resolved.weights[:n_obs]
         # solve_ols returns the original-scale residuals computed on the IDENTIFIED
         # (rank-reduced) design and NaNs the coefficients of any dropped collinear
         # columns ("error" mode raises and propagates, matching the non-survey path).
@@ -1463,7 +1513,12 @@ class LPDiD(BaseEstimator):
         # With no residual row the residuals are rounding error, and so is their variance.
         if np.isfinite(effect) and np.count_nonzero(weights > 0) > np.count_nonzero(kept):
             try:
-                vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
+                n_outside = len(resolved.weights) - n_obs
+                vcov = compute_survey_vcov(
+                    np.pad(design[:, kept], ((0, n_outside), (0, 0))),
+                    np.pad(residuals, (0, n_outside)),
+                    resolved,
+                )
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
                 if (
                     vcov.shape[0] > treat_pos
@@ -1484,7 +1539,7 @@ class LPDiD(BaseEstimator):
             "conf_low": conf_int[0],
             "conf_high": conf_int[1],
             "n_obs": n_obs,
-            "n_clusters": None if unclustered else int(resolved.n_psu),
+            "n_clusters": None if unclustered else len(np.unique(resolved.psu[:n_obs])),
             # df provenance for the unified surface: recorded iff the value
             # governed a t-reference (finite, > 0; the df<=0 sentinel and
             # None both yield non-t inference).
@@ -1494,11 +1549,11 @@ class LPDiD(BaseEstimator):
             estimate,
             sample,
             weights=weights,
-            design=resolved,
+            status=variance_status(resolved)[:n_obs],
             moves=lambda: moving_outcomes(design, [1], coef, weights)[:, 0],
             # The default clustering is by unit, which is checked as such.
             psu=(
-                resolved.psu
+                resolved.psu[:n_obs]
                 if survey_design.psu is not None or isinstance(self.cluster, str)
                 else None
             ),
@@ -1554,6 +1609,7 @@ class LPDiD(BaseEstimator):
             absorb_columns=absorb,
             weight_column=wn["_rw_event_weight"] if self.reweight else None,
             survey_design=survey_design,
+            survey_psus=self._survey_psus(panel, survey_design, wn=wn),
             wn=wn,
         )
 
@@ -1760,6 +1816,7 @@ class LPDiD(BaseEstimator):
             absorb_columns=absorb,
             weight_column=wn["_rw_pooled_weight"] if self.reweight else None,
             survey_design=survey_design,
+            survey_psus=self._survey_psus(panel, survey_design, wn=wn),
             wn=wn,
         )
 
@@ -1973,8 +2030,8 @@ class LPDiD(BaseEstimator):
             # Panel-level effective design for the REPORTED metadata: inject the unit
             # (LP-DiD's default cluster) as the PSU when no explicit PSU is given, so the
             # reported design dimensions describe unit-level clustering (not implicit
-            # per-observation PSUs). The per-horizon SE uses each realized sample's own
-            # resolved design (see _estimate_survey_sample); the headline G in the
+            # per-observation PSUs). The per-horizon SE uses the same PSUs
+            # (see _resolve_on_full_design); the headline G in the
             # SE-family line is the realized pooled-post PSU count.
             if resolved_panel.psu is None and not unclustered:
                 resolved_panel = _inject_cluster_as_psu(resolved_panel, data[cluster].to_numpy())
