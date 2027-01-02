@@ -101,7 +101,7 @@ When all units are treated at the same time `g`, the model simplifies to:
 - Panel bootstrap (resampling units) is also valid in the paper's framework — allows for serial dependence and model misspecification
 - Cluster-robust SEs at unit level for pooled estimation
 - For nonlinear models: standard sandwich `(X'WX)⁻¹ meat (X'WX)⁻¹` where `W = diag(μ_i(1-μ_i))` for logit or `W = diag(μ_i)` for Poisson
-- **Note (shipped API restriction):** in `WooldridgeDiD`, `n_bootstrap > 0` is currently OLS-only (rejected for logit/Poisson at `diff_diff/wooldridge.py:432-437`) and rejected when `survey_design` is set (`diff_diff/wooldridge.py:441-444`). Use analytical SEs for nonlinear or survey paths.
+- **Note (shipped API restriction):** in `WooldridgeDiD`, `n_bootstrap > 0` is currently OLS-only (`WooldridgeDiD.fit` rejects it for logit and Poisson) and rejected when `survey_design` is set. Use analytical SEs for nonlinear or survey paths.
 
 *Aggregation (Section 3.1, p. C50):*
 - **Static (paper, p. C50):** weighted average of the immediate effects `τ̃_{gg}`, each cohort's first treated period only, across cohorts `g = q,...,T`, weights = cohort proportions among all eventually treated. **Not** the library's `simple` aggregation or headline `att`, which average all post-treatment cells
@@ -178,9 +178,9 @@ Two approaches:
 
 *Paper notation:* `Y_{it}` (outcome), `D_g` (cohort indicator), `W_{it}` (time-varying treatment), `X_i` (time-invariant covariates).
 
-*Shipped API (`diff_diff/wooldridge.py:394-411`):* users provide outcome, unit ID, time, and `cohort` (or `first_treat`). The model derives `W_{it}` internally from `cohort` and `time` via `_build_interaction_matrix` (`diff_diff/wooldridge.py:165-189`) — users do NOT pass `W_{it}` as a column.
+*Shipped API (`WooldridgeDiD.fit` in `diff_diff/wooldridge.py`):* users provide outcome, unit ID, time, and `first_treat` (the cohort). The model derives `W_{it}` internally from `first_treat` and `time` via `_build_interaction_matrix` — users do NOT pass `W_{it}` as a column.
 
-*Covariates (richer than paper notation):* `exovar` (time-invariant, no interaction or demeaning), `xtvar` (time-varying, demeaned within cohort×period cells when `demean_covariates=True`), `xgvar` (covariates interacted with each cohort indicator). See `docs/methodology/REGISTRY.md` under WooldridgeDiD "Covariates".
+*Covariates (richer than paper notation):* `exovar` (time-invariant), `xtvar` (time-varying), `xgvar` (covariates whose slope differs by cohort). The names only describe the kind of covariate: all three get the terms of Eq. 3.12 (p. C48), that is the covariate itself and its interactions with the cohorts, the periods and the treatment cells. Only the cell terms are centred, at the cohort×period means (in OLS fits when `demean_covariates=True`, the default; always in logit and Poisson fits). See `docs/methodology/REGISTRY.md` under WooldridgeDiD "Covariates".
 
 *Other contracts:*
 - Balanced or unbalanced panel: N units observed over T fixed time periods.
@@ -200,9 +200,9 @@ Two approaches:
 | Parameter | Type | Default | Selection Method |
 |-----------|------|---------|-----------------|
 | `G(·)` | function | identity (OLS) | Dictated by outcome type: logistic for binary/fractional, exponential for counts/nonneg |
-| control_group | str | "not_yet_treated" (matches `diff_diff/wooldridge.py:305`) | Use "never_treated" only when a pure never-treated group is available and required |
+| control_group | str | "not_yet_treated" | Use "never_treated" only when a pure never-treated group is available and required |
 | anticipation | int | 0 | Domain knowledge; test with pre-treatment indicators |
-| exovar / xtvar / xgvar | list / list / list | None / None / None | `exovar` for time-invariant, `xtvar` for time-varying (Section 7.3; demeaned via `demean_covariates=True`, default), `xgvar` for cohort-interacted. See `diff_diff/wooldridge.py:394-411`. |
+| exovar / xtvar / xgvar | list / list / list | None / None / None | `exovar` for time-invariant, `xtvar` for time-varying (Section 7.3), `xgvar` for covariates whose slope differs by cohort. All three get the same interactions (see "Covariates" above). |
 
 ### Relation to Existing diff-diff Estimators
 
@@ -212,7 +212,7 @@ Two approaches:
 - **SunAbraham:** Both produce interaction-weighted estimates. SA uses TWFE with saturated interactions; ETWFE generalises to nonlinear.
 - **EfficientDiD:** Chen, Sant'Anna & Xie (2025) achieve the semiparametric efficiency bound. ETWFE does not claim efficiency — but the pooled QMLE is typically more efficient than CS in simulations (logit with a mild trend: CS standard errors at least 69% larger, so logit's are at least 41% smaller; Poisson in the corner-solution design: CS standard deviation 1.57 times as large for `τ_46`, so Poisson's is 36% smaller — Section 5).
 - **Solvers in `linalg.py`:** `solve_logit` is reused for the logit outcome path; `solve_poisson` (`diff_diff/linalg.py`) is the Newton-Raphson solver used by the Poisson path (`WooldridgeDiD._fit_poisson` in `diff_diff/wooldridge.py`).
-- **`within_transform` in `utils.py`:** Can be used for the OLS path to absorb unit+time FE. NOT suitable for nonlinear paths — logit/Poisson require explicit cohort+time dummy columns (no within-transformation for nonlinear models due to incidental parameters).
+- **`within_transform` in `utils.py`:** Can be used for the OLS path to absorb unit+time FE. NOT suitable for nonlinear paths — the logit and Poisson paths are pooled QMLE with explicit cohort and time dummy columns. Subtracting means removes an additive effect only from a linear mean, not from `G(·)`.
 
 ---
 

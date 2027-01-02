@@ -4018,8 +4018,8 @@ where `g(·)` is the link inverse (logistic or exp), `η_i` is the individual li
 - Anticipation: When `anticipation > 0`, interactions include periods `t >= g - anticipation`
 - **Note:** Aggregation (simple/group/calendar) uses `t >= g` as the post-treatment threshold regardless of `anticipation`. Anticipation-window cells (g - anticipation <= t < g) are estimated but treated as pre-treatment placebos in aggregation, not included in overall ATT. This matches the standard post-treatment ATT definition; users who want anticipation cells in the aggregate should compute custom weighted averages from `group_time_effects`.
 - Never-treated control only: Pre-treatment periods still estimable as placebo ATTs
-- **Note:** Poisson QMLE with cohort+time dummies (not unit dummies) is consistent even in short panels (Wooldridge 1999, JBES). The exponential mean function is unique in that incidental parameters from group dummies do not cause inconsistency.
-- **Note:** Logit path uses cohort×time additive dummies (not unit dummies) to avoid incidental parameters bias — a standard limitation of logit FE in short panels. This matches Stata `jwdid method(logit)` which uses `i.gvar i.tvar`.
+- **Note:** The Poisson path is pooled QMLE with cohort and time dummies, not unit dummies. In a short panel the number of these dummies is fixed, so they cause no incidental parameters problem, here or in the logit path. Poisson with unit fixed effects does not have the problem either, the only known exception among nonlinear models (W2023 pp. C33 and C51; Wooldridge 1999, *Journal of Econometrics* 90, 77-97). In the paper's simulations it gives the same `γ_s` and `δ_gs` as the pooled fit without covariates, and different ones with covariates (p. C52).
+- **Note:** Logit path uses additive cohort and time dummies (not unit dummies) to avoid incidental parameters bias — a standard limitation of logit FE in short panels. This matches Stata `jwdid method(logit)` which uses `i.gvar i.tvar`.
 - **Note (few events in the logit fit):** For an outcome of only 0 and 1 (rows with positive weight) with fewer than 10 events (or non-events, whichever are fewer) per regressor, the logit fit warns that estimates may be unreliable (Peduzzi et al. 1996). A fractional outcome has no events to count, so it is not checked. The warning never refuses a fit: `rank_deficient_action` covers only rank-deficient designs, also with `"error"`. Propensity-score logits of other estimators still raise under `"error"`.
 - **Note (Poisson solver):** `solve_poisson` is Newton-Raphson in an orthonormal basis of the design, with step halving on the likelihood. It stops when the squared Newton decrement is at most `1e-16` of the total weighted fitted mean and no observation still moves by more than `1e-7` in the linear predictor, so the fit does not depend on the units of the outcome, the covariates or the weights. A fit that does not converge raises `ValueError` and returns no estimate, unless separated zero counts are the reason (next note). This can also happen when a solution exists but one group's information (weight times fitted mean) is about `1e-12` of another's or less. `fit()` also raises when a coefficient direction carries less than about `1e-14` of the information of another, because the solver cannot resolve it.
 - **Note (zero counts in the Poisson fit):** Zero counts can be *separated*: some change of the coefficients lowers their linear predictor, raises that of no other zero count and leaves every positive outcome alone (Correia, Guimarães and Zylkin 2019, arXiv:1903.01633). The likelihood then rises all the way to a fitted mean of zero, and some coefficients have no finite estimate. A linear program on the design and the pattern of zeros decides which rows these are; fitted means play no part. Separated rows get a mean of exactly zero and the model is refitted on the other rows. `ATT(g,t)` can still be identified: each counterfactual design row (the treatment block set to zero) must be a linear combination of the rows that are not separated, or of those plus a non-negative combination of separated ones, in which case its mean is exactly zero. Otherwise it is infinite or arbitrary, and `fit()` raises `ValueError` naming the cells. Examples: never-treated units that are all zero, a zero pre-period mean in the 2x2 design, and a treated unit whose covariates lie outside the range of all-zero controls. The check runs in floating point, on rows of length one, with a bound on the rounding error of each. Where that error could change the answer, two questions are decided in exact rational arithmetic on the stored design (`_ExactRemainder`, `_ExactCone`): whether a row is a linear combination of the rows that are not separated, and whether a counterfactual row is such a combination plus a non-negative one of separated rows. Only an exact yes is accepted; otherwise `fit()` raises `ValueError`. A treated covariate value on the edge of the range of the zero counts is therefore inside it, for any row order. One tolerance remains: a distance within its error counts as zero without the exact test if the error is at most `1e-10`, because ties of rounded data are rarely exact. So a covariate that lies outside the range of the zero counts by less than that can count as inside. Still refused are designs where rounding could decide the rank itself or which zero counts are separated: a covariate that varies about 10,000 times less in the cells that determine its slope than in others. If all cells pass, `fit()` warns, and the sandwich variance uses only the coefficient directions that the remaining rows determine. Separated rows stay in the sample (observation and cluster counts); the parameter count is the reduced one.
@@ -10637,14 +10637,23 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
 
 **Rao-Wu Rescaled Bootstrap** (SunAbraham, TROP):
 
-- **Reference**: Rao & Wu (1988) "Resampling Inference with Complex Survey Data",
-  JASA 83(401); Rao, Wu & Yue (1992) "Some Recent Work on Resampling Methods for
-  Complex Surveys", Survey Methodology 18(2), Section 3.
+- **Reference**: Rao, Wu & Yue (1992) "Some Recent Work on Resampling Methods for
+  Complex Surveys", Survey Methodology 18(2), 209-217, Section 3.3, Eq. 3.4. They rescale
+  the survey weights, where Rao & Wu (1988) "Resampling Inference with Complex Survey
+  Data", JASA 83(401), 231-241, rescale the data values (1992, p. 214). FPC: Rao & Wu
+  (1984) "Bootstrap Inference for Sample Surveys", Proceedings of the Survey Research
+  Methods Section, American Statistical Association, 106-112, Section 4, Eq. 4.1.
 - **Formula**: Within each stratum *h* with *n_h* PSUs, draw `m_h = n_h - 1` PSUs with
   replacement. Rescaled weight: `w*_i = w_i * (1 - lambda_h + lambda_h * (n_h / m_h) * r_hi)`,
   where `r_hi` = count of PSU *i* drawn, `lambda_h = sqrt(1 - f_h)` with FPC
   (`f_h = n_h / N_h`) and `lambda_h = 1` without (the plain `(n_h / m_h) * r_hi`).
-- **Note:** FPC enters through `lambda_h`. For a linear estimator with weighted PSU totals
+  Without FPC this is Eq. 3.4, whose `lambda_h = sqrt(m_h / (n_h - 1))` is 1 at this `m_h`.
+- **Note:** (FPC is not in Eq. 3.4) The 1992 paper treats the PSUs as drawn with
+  replacement and has no finite population correction; for PSUs drawn without replacement
+  its variance is too large (p. 210). For stratified simple random sampling without
+  replacement, Rao & Wu (1984, Eq. 4.1, p. 109) multiply the scale of the rescaled data
+  values by `sqrt(1 - f_h)`. This library puts that factor into the `lambda_h` of Eq. 3.4,
+  which gives the same replicate of a stratum mean or total. For a linear estimator with weighted PSU totals
   `z_hi` the bootstrap variance is `lambda_h^2 * (n_h / m_h) * sum_i (z_hi - zbar_h)^2`,
   which equals the first-stage (between-PSU) variance estimator for PSUs drawn by simple
   random sampling without replacement within strata (not, e.g., systematic sampling), `(1 - f_h) * n_h / (n_h - 1) * sum_i (z_hi - zbar_h)^2` (the
@@ -10652,9 +10661,8 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   `m_h = n_h - 1`. The expected weight is `w_i`, and with `0 < f_h < 1` every PSU with a
   positive base weight keeps a positive weight in every draw (`1 - lambda_h` is computed as
   `f_h / (1 + sqrt(1 - f_h))`, which stays positive for tiny `f_h`), except undrawn pooled
-  singletons under `lonely_psu="adjust"`, which get no FPC. The formula is checked by this
-  derivation and by simulation against the analytical variance; the papers below were not
-  re-read for this form (issue #1030).
+  singletons under `lonely_psu="adjust"`, which get no FPC. The variance is also checked by
+  simulation against the analytical one.
   When `f_h >= 1` (census stratum), observations keep original weights (zero variance),
   also when units are subsampled within its PSUs: like the Taylor variance, the draws carry
   no second-stage term, and unequal-probability PSU selection enters only through the
@@ -10749,9 +10757,9 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   library-wide limitation of the bootstraps, and no tolerance is applied.
 - **Note (deviation from block bootstrap):** In Rao-Wu survey bootstrap, per-observation
   treatment effects tau_{it} are deterministic given (Y, D, lambda) because survey weights
-  do not enter the kernel-weighted matrix completion. The Rao-Wu path therefore precomputes
-  tau values once and only varies the ATT aggregation weights across draws. This is
-  mathematically equivalent to refitting per draw and avoids redundant computation.
+  do not enter the kernel-weighted matrix completion. Each draw solves the model again at
+  the selected lambda, with the same result, and the rescaled weights enter only the average
+  of the tau values that gives the ATT.
 
 ### Replicate Weight Variance (Phase 6)
 

@@ -807,7 +807,8 @@ Two bootstrap strategies interact with survey designs:
   uncentered did2s `S'S`.
 
 - **Rao-Wu rescaled bootstrap** (SunAbraham, TROP): Draws PSUs
-  with replacement within strata and rescales observation weights. Each draw
+  with replacement within strata and rescales observation weights (Rao, Wu &
+  Yue 1992, Eq. 3.4; with the FPC factor of Rao & Wu 1984, Eq. 4.1). Each draw
   re-runs the full estimator on the resampled data.
 - **Hybrid pairs-bootstrap + Rao-Wu rescaling** (SyntheticDiD, PR #355):
   SDID's full-design bootstrap is NOT a standalone Rao-Wu bootstrap. Each
@@ -885,8 +886,13 @@ Two bootstrap strategies interact with survey designs:
   Survey Data." *Survey Methodology* 30(1), 17--26.
 - Lumley, T. (2004). "Analysis of Complex Survey Samples." *Journal of
   Statistical Software* 9(8), 1--19.
+- Rao, J.N.K. & Wu, C.F.J. (1984). "Bootstrap Inference for Sample Surveys."
+  *Proceedings of the Survey Research Methods Section, American Statistical
+  Association*, 106--112.
 - Rao, J.N.K. & Wu, C.F.J. (1988). "Resampling Inference with Complex Survey
   Data." *Journal of the American Statistical Association* 83(401), 231--241.
+- Rao, J.N.K., Wu, C.F.J. & Yue, K. (1992). "Some Recent Work on Resampling
+  Methods for Complex Surveys." *Survey Methodology* 18(2), 209--217.
 - Shao, J. (1996). "Resampling Methods in Sample Surveys." *Statistics*
   27(3--4), 203--237.
 

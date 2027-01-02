@@ -1182,9 +1182,6 @@ CONSUMER_ALLOWLIST = {
     ("cohort", "docs/methodology/REGISTRY.md"): (
         "CS/Wooldridge cohort vocabulary and the TODO cohort-timing input, not the fit kwarg"
     ),
-    ("cohort", "docs/methodology/papers/wooldridge-2023-review.md"): (
-        "paper-review narrative of the shipped API (historical)"
-    ),
     ("cohort", "docs/methodology/papers/wooldridge-2025-review.md"): (
         "the `cohort` data column in a NaN-coercion Note, not the fit kwarg"
     ),

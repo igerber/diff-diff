@@ -1519,7 +1519,7 @@ class TROPLocalMixin:
         Rao-Wu rescaled bootstrap for local method with full survey design.
 
         Instead of physically resampling units, each iteration generates
-        rescaled observation weights via Rao-Wu (1988) weight perturbation.
+        rescaled observation weights (Rao, Wu & Yue 1992, Eq. 3.4).
         Cross-classifies survey strata with treatment group to preserve
         the stratified resampling structure.
 
