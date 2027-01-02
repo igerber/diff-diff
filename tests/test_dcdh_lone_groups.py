@@ -357,7 +357,7 @@ def test_no_bootstrap_warning_about_a_replaced_standard_error():
     assert any("in dCDH l=1 bootstrap" in m for m in messages)
 
 
-@pytest.mark.parametrize("n_bootstrap", [0, 49])
+@pytest.mark.parametrize("n_bootstrap", [0, 999])
 def test_psu_change_of_a_group_with_a_unique_first_treatment(n_bootstrap):
     """Only DID_M uses the group that starts treated. It is in two PSUs, so none
     can be left out, whatever the order of the rows."""
@@ -369,7 +369,7 @@ def test_psu_change_of_a_group_with_a_unique_first_treatment(n_bootstrap):
         _fit(data.sample(frac=1, random_state=k), None, est, survey_design=design)[0]
         for k in (0, 1)
     )
-    assert a.se == pytest.approx(b.se, rel=1e-10 if not n_bootstrap else 0.5) and a.se > 0
+    assert a.se == pytest.approx(b.se, rel=1e-10 if not n_bootstrap else 0.15) and a.se > 0
     assert "PSUs change within groups" in a.inference_notes["DID_-"]
 
 
@@ -603,3 +603,29 @@ def test_intervals_cover_with_lone_groups(paths, est):
     L_max = 2 if est else 1
     pointwise, band = _coverage(paths, 400, L_max, {"drop_larger_lower": False, **est})
     assert pointwise > 0.92 and (not est or band > 0.92)
+
+
+@pytest.mark.parametrize("trends_linear", [False, True])
+def test_equal_bootstrap_draws_give_no_inference(trends_linear):
+    """Three draws can be the same number, whose spread is rounding error."""
+    data = _panel({"0011": 1, "1100": 1, "0000": 2, "1111": 2})
+    data["outcome"] = np.where(data["group"] == 0, 2.0 * np.maximum(data["period"] - 1, 0), 0.0)
+    data = data[(data["group"] != 2) | (data["period"] < 3)]
+    data["stratum"] = (data["group"] > 1).astype(int)
+    data["fpc"] = np.where(data["group"] > 1, 8.0, 2.0)
+    design = SurveyDesign(weights="pw", psu="group", strata="stratum", fpc="fpc")
+    options = dict(survey_design=design, trends_linear=trends_linear)
+    est = {"n_bootstrap": 3, "seed": 14}
+    r, messages = _fit(data, 2, est=est, **options)
+    usual, _ = _fit(data, 2, est={"n_bootstrap": 999, "seed": 14}, **options)
+    for table in (
+        "event_study_effects",
+        "linear_trends_effects" if trends_linear else "normalized_effects",
+    ):
+        row = getattr(r, table)[2]
+        assert np.isfinite(row["effect"])
+        assert np.isnan([row["se"], row["t_stat"], row["p_value"], *row["conf_int"]]).all()
+        assert getattr(usual, table)[2]["se"] > 0.1
+    equal = [m for m in messages if "All bootstrap draws of" in m]
+    assert any("horizon 2" in m for m in equal)
+    assert not trends_linear or any("cumulated effect at horizon 2" in m for m in equal)

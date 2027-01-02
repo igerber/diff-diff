@@ -53,6 +53,10 @@ from scipy import sparse, stats
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._working_names import _unused_name, _unused_names
+from diff_diff.bootstrap_chunking import (
+    compute_block_size,
+    iter_survey_multiplier_weight_blocks,
+)
 from diff_diff.bootstrap_utils import generate_bootstrap_weights_batch
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
     _DELTA_CANCEL_RTOL,
@@ -481,9 +485,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
       (computed automatically by default; gate via ``placebo=False``)
     - Analytical SE via the cohort-recentered plug-in formula from Web
       Appendix Section 3.7.3; multiplier bootstrap clustered at the group
-      level by default via ``n_bootstrap``; under ``survey_design`` with
-      strictly-coarser PSUs the bootstrap automatically upgrades to
-      PSU-level Hall-Mammen wild clustering (see REGISTRY.md
+      level by default via ``n_bootstrap``; under ``survey_design`` the
+      multipliers are drawn per PSU and follow the strata, ``fpc`` and
+      ``lonely_psu`` of the design (see REGISTRY.md
       ``ChaisemartinDHaultfoeuille`` Note on survey + bootstrap)
     - Inference with few groups: the SE of each effect is corrected for
       cohort means estimated from few groups, and p-values and intervals
@@ -531,11 +535,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
           via the cohort-recentered influence-function plug-in
           (analytical SEs) and the multiplier bootstrap.
         - **Under ``survey_design`` with auto-inject or explicit
-          ``psu=group``**: PSU coincides with the group and the
-          group-level and PSU-level paths are bit-identical.
+          ``psu=group``**: PSU coincides with the group.
         - **Under ``survey_design`` with strictly-coarser PSUs**: the
-          multiplier bootstrap automatically upgrades to PSU-level
-          Hall-Mammen wild clustering.
+          multiplier bootstrap draws one multiplier per PSU.
 
         So dCDH does NOT always cluster at the group level — see
         REGISTRY.md ``ChaisemartinDHaultfoeuille`` Notes on cluster
@@ -1021,6 +1023,23 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
     # fit
     # ------------------------------------------------------------------
 
+    def _draw_psus(self, resolved: Any, labels: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        """Multipliers of the PSUs ``labels`` of a survey design, whose variance
+        is that of Taylor linearization. Every PSU of the design counts, but only
+        ``labels`` are kept."""
+        psus = np.unique(resolved.psu)
+        _, blocks = iter_survey_multiplier_weight_blocks(
+            self.n_bootstrap,
+            resolved,
+            self.bootstrap_weights,
+            rng,
+            block_size=compute_block_size(len(psus), self.n_bootstrap),
+        )
+        draws, column = np.empty((self.n_bootstrap, len(labels))), np.searchsorted(psus, labels)
+        for start, block in blocks:
+            draws[start : start + len(block)] = block[:, column]
+        return draws
+
     def fit(
         self,
         data: pd.DataFrame,
@@ -1194,12 +1213,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             ``SurveyDesign(..., nest=True)`` or an explicit
             ``psu=<col>`` with globally-unique labels instead. When ``n_bootstrap > 0`` and a survey
             design is supplied, the multiplier bootstrap operates at
-            the PSU level (Hall-Mammen wild PSU bootstrap) — under the
-            default auto-inject this collapses to a group-level
-            clustered bootstrap. Under within-group-varying PSU the
+            the PSU level (Hall-Mammen wild PSU bootstrap), with
+            multipliers that are centered within strata and carry
+            ``fpc``, ``n / (n - 1)`` and the ``lonely_psu`` rule: up to
+            simulation error its SEs are the analytical ones of (1).
+            Where the analytical variance is zero (a census), the
+            bootstrap SE is NaN. Under within-group-varying PSU the
             bootstrap uses a cell-level wild PSU allocator — a group
-            contributing cells to multiple PSUs receives independent
-            multiplier draws per PSU (see the Survey + bootstrap
+            contributing cells to multiple PSUs gets the multiplier of
+            each of them (see the Survey + bootstrap
             contract Note in REGISTRY.md). **Scope note (terminal
             missingness under any cell-period-allocator path):** on
             panels where a terminally-missing group is in a cohort
@@ -1409,8 +1431,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # analytical TSL path and the PSU-level wild bootstrap now
             # honor within-group-varying PSU via the cell-period
             # allocator (the bootstrap dispatcher routes PSU-within-
-            # group-constant regimes through the legacy group-level
-            # path for bit-identity with prior releases).
+            # group-constant regimes through the group-level path).
             _validate_cell_constant_strata_psu(
                 resolved_survey,
                 data,
@@ -2464,7 +2485,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             all_groups,
             all_periods,
             eligible_mask_var,
-            bootstrap=self.n_bootstrap > 0,
         )
         _y_did_m = (
             Y_mat_raw
@@ -2520,6 +2540,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
                 @cache
                 def _draws() -> np.ndarray:
+                    if _survey_effects.psus is not None:
+                        return self._draw_psus(
+                            resolved_survey,
+                            _survey_effects.psus,
+                            np.random.default_rng(self.seed),
+                        )
                     return generate_bootstrap_weights_batch(
                         n_bootstrap=self.n_bootstrap,
                         n_units=_n_units,
@@ -3271,6 +3297,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Step 19: Bootstrap if requested
         # ------------------------------------------------------------------
         bootstrap_results: Optional[DCDHBootstrapResults] = None
+        # Horizons to which the survey design gives no variance: no bootstrap SE,
+        # but zero as parts of delta and of the cumulated effects.
+        _zero_horizons: Set[int] = set()
         if self.n_bootstrap > 0:
             if resolved_survey is not None:
                 # Replicate-weight designs have their own closed-form
@@ -3291,94 +3320,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         "(compute_replicate_if_variance); use n_bootstrap=0. "
                         "For a bootstrap-based SE, use a strata/PSU design "
                         "instead of replicate weights."
-                    )
-
-                # The multiplier bootstrap draws plain PSU / group weights:
-                # the design's finite-population correction does not enter
-                # (tracked in TODO.md). Say so rather than report bootstrap
-                # inference that silently differs from the analytical route.
-                if getattr(resolved_survey, "fpc", None) is not None:
-                    warnings.warn(
-                        "ChaisemartinDHaultfoeuille's multiplier bootstrap does "
-                        "not apply the survey design's finite-population "
-                        "correction (fpc): with n_bootstrap > 0 the bootstrap "
-                        "SEs, p-values and confidence intervals ignore it, so "
-                        "they are too wide when a material share of PSUs is "
-                        "sampled (a census still shows positive bootstrap "
-                        "variance). The analytical route (n_bootstrap=0) "
-                        "applies the correction.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-
-                # Warning fires only when PSU is **strictly coarser
-                # than group** on an otherwise within-group-constant
-                # design (multiple eligible groups share a PSU label
-                # but no group spans more than one PSU). Two regimes
-                # are explicitly excluded:
-                # - PSU=group (auto-inject default): identity-map
-                #   fast path — no warning needed.
-                # - Within-group-varying PSU: the cell-level
-                #   allocator honors the per-cell PSU structure;
-                #   "n_psu < n_groups" is expected whenever cells
-                #   of a group share a PSU with cells of another
-                #   group, which does not indicate coarser-than-group
-                #   clustering in the Hall-Mammen sense.
-                # Count unique PSUs across ALL positive-weight obs of
-                # eligible groups AND detect within-group-varying
-                # PSU; suppress the warning in that regime.
-                psu_arr_warn = getattr(resolved_survey, "psu", None)
-                if psu_arr_warn is None or _obs_survey_info is None:
-                    # No PSU info — can't compare to group count.
-                    n_psu_eff_warn, n_groups_eff_warn = -1, -1
-                    psu_varies_within_warn = False
-                else:
-                    obs_gids_warn = np.asarray(_obs_survey_info["group_ids"])
-                    obs_ws_warn = np.asarray(_obs_survey_info["weights"], dtype=np.float64)
-                    pos_mask_warn = obs_ws_warn > 0
-                    psu_codes_warn = np.asarray(psu_arr_warn)
-                    eligible_gid_set = set(_eligible_group_ids)
-                    elig_obs_mask_warn = pos_mask_warn & np.array(
-                        [g in eligible_gid_set for g in obs_gids_warn],
-                        dtype=bool,
-                    )
-                    if elig_obs_mask_warn.any():
-                        elig_psu_labels_arr = psu_codes_warn[elig_obs_mask_warn]
-                        n_psu_eff_warn = int(len(np.unique(elig_psu_labels_arr)))
-                        n_groups_eff_warn = len(_eligible_group_ids)
-                        # Detect within-group-varying PSU on the
-                        # eligible subset so we can suppress the
-                        # "strictly coarser PSU" warning there.
-                        psu_varies_within_warn = bool(
-                            pd.DataFrame(
-                                {
-                                    "g": obs_gids_warn[elig_obs_mask_warn],
-                                    "p": elig_psu_labels_arr,
-                                }
-                            )
-                            .groupby("g")["p"]
-                            .nunique()
-                            .gt(1)
-                            .any()
-                        )
-                    else:
-                        n_psu_eff_warn, n_groups_eff_warn = -1, -1
-                        psu_varies_within_warn = False
-                if 0 <= n_psu_eff_warn < n_groups_eff_warn and not psu_varies_within_warn:
-                    warnings.warn(
-                        f"Bootstrap with survey_design uses Hall-Mammen "
-                        f"wild multiplier weights at the PSU level "
-                        f"(n_psu={n_psu_eff_warn} PSUs across "
-                        f"n_groups={n_groups_eff_warn} groups). For "
-                        f"designs with substantially unequal PSU sizes, "
-                        f"the wild bootstrap may under-cover relative to "
-                        f"analytical TSL inference; consider "
-                        f"n_bootstrap=0 for the TSL variance. If n_psu "
-                        f"is close to n_groups, lonely-PSU removal "
-                        f"(lonely_psu='remove') may be collapsing "
-                        f"singletons.",
-                        UserWarning,
-                        stacklevel=2,
                     )
             joiners_inputs = (
                 (U_centered_joiners, joiner_total, joiners_att, U_centered_pp_joiners)
@@ -3449,19 +3390,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # `psu_codes_per_cell` of shape (n_eligible, n_periods).
             # The bootstrap mixin's dispatcher inspects (b) to decide
             # whether PSU is within-group-constant: when constant, it
-            # runs the legacy group-level bootstrap via (a) for
-            # bit-identity with pre-release behavior; when varying,
+            # runs the group-level bootstrap via (a); when varying,
             # it switches to the cell-level wild PSU bootstrap that
-            # draws one multiplier per (g, t)'s PSU. Under auto-inject
-            # `psu=group` each group has a unique PSU code and every
-            # cell of a group shares it — the dispatcher routes to
-            # the legacy path and the identity-map fast path
-            # reproduces the pre-PSU behavior bit-for-bit. See
+            # gives each (g, t) cell the multiplier of its PSU. See
             # REGISTRY.md ChaisemartinDHaultfoeuille Survey +
             # bootstrap contract Note.
             group_id_to_psu_code_bootstrap: Optional[Dict[Any, int]] = None
             eligible_group_ids_bootstrap: Optional[np.ndarray] = None
             psu_codes_per_cell_bootstrap: Optional[np.ndarray] = None
+            draw_psus_bootstrap: Optional[Callable[[np.random.Generator], np.ndarray]] = None
             if (
                 resolved_survey is not None
                 and getattr(resolved_survey, "psu", None) is not None
@@ -3478,23 +3415,19 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # the equal pandas Timestamp hash differently.
                 g_idx_arr = pd.Index(_eligible_group_ids).get_indexer(obs_gids_boot)
                 t_idx_arr = pd.Index(all_periods).get_indexer(obs_tids_boot)
-                # Factor PSU labels to dense int codes over the
-                # **eligible-subset** positive-weight observations only
-                # (not the full positive-weight population). Restricting
-                # to eligible obs ensures the resulting dense codes
-                # range ONLY over PSUs actually used by variance-
-                # eligible groups, so downstream n_psu = max(code) + 1
-                # is exact: no gaps from singleton-baseline-excluded
-                # groups that would silently trigger the identity
-                # fast path in `_generate_psu_or_group_weights`.
+                # Factor PSU labels to dense int codes over the PSUs of
+                # the eligible groups' positive-weight observations. The
+                # multipliers are drawn for all PSUs of the design, which
+                # count in its strata, and then taken for these.
                 elig_obs_mask = pos_mask_boot & (g_idx_arr >= 0) & (t_idx_arr >= 0)
                 elig_psu_labels = obs_psu_codes[elig_obs_mask]
                 dense_per_row: Optional[np.ndarray] = None
                 if elig_psu_labels.size > 0:
-                    _, elig_dense_codes = np.unique(
+                    elig_psus, elig_dense_codes = np.unique(
                         elig_psu_labels,
                         return_inverse=True,
                     )
+                    draw_psus_bootstrap = partial(self._draw_psus, resolved_survey, elig_psus)
                     elig_dense_codes = np.asarray(elig_dense_codes, dtype=np.int64)
                     dense_per_row = np.full(
                         len(obs_psu_codes),
@@ -3528,9 +3461,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     # group has no positive-weight obs), assign code
                     # `0` as a harmless placeholder — the group's IF
                     # mass is zero, so the bootstrap multiplier it
-                    # receives is irrelevant on either the legacy or
+                    # receives is irrelevant on either the group-level or
                     # the cell-level path. Always populate the dict
-                    # so the legacy group-level path keeps clustering
+                    # so the group-level path keeps clustering
                     # correctly when psu_varies=False even if some
                     # eligible groups happen to have no positive-
                     # weight obs.
@@ -3550,6 +3483,26 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         _eligible_group_ids, dtype=object
                     ).to_numpy()
 
+            def _score(target: Any) -> Any:
+                # Scores without design variance: their draws are rounding error.
+                u, n, effect, cells = target
+                if _survey_effects.psus is None or not _survey_effects.no_variance(
+                    u, cells, eligible_mask_var
+                ):
+                    return target
+                return 0.0 * u, n, effect, 0.0 * cells
+
+            def _scores(targets: Any) -> Any:
+                return targets and {k: _score(target) for k, target in targets.items()}
+
+            _horizon_inputs = _scores(mh_boot_inputs)
+            _zero_horizons = {
+                k for k, x in (mh_boot_inputs or {}).items() if _horizon_inputs[k] is not x
+            }
+            _u_overall, _, _, _u_pp_overall = _score(
+                (U_centered_overall, N_S, overall_att, U_centered_pp_overall)
+            )
+
             # Effects with scores of their own get their standard error, or the reason
             # for none, from these, so what the bootstrap says about it is void.
             _contexts: Dict[Any, str] = {"DID_M": "overall DID_M"}
@@ -3567,16 +3520,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     warnings.filterwarnings("ignore", "Bootstrap SE is .*" + where)
                 br = self._compute_dcdh_bootstrap(
                     n_groups_for_overall=n_groups_for_overall_var,
-                    u_centered_overall=U_centered_overall,
+                    u_centered_overall=_u_overall,
                     divisor_overall=N_S,
                     original_overall=overall_att,
-                    joiners_inputs=joiners_inputs,
-                    leavers_inputs=leavers_inputs,
+                    joiners_inputs=joiners_inputs and _score(joiners_inputs),
+                    leavers_inputs=leavers_inputs and _score(leavers_inputs),
                     placebo_inputs=placebo_inputs,
-                    multi_horizon_inputs=mh_boot_inputs,
-                    cumulated_inputs=_cumulated_boot_inputs,
+                    multi_horizon_inputs=_horizon_inputs,
+                    cumulated_inputs=_scores(_cumulated_boot_inputs),
                     path_cumulated_scores=_path_cumulated_scores,
-                    placebo_horizon_inputs=pl_boot_inputs,
+                    placebo_horizon_inputs=_scores(pl_boot_inputs),
                     path_bootstrap_inputs=_path_boot_inputs if path_effects else None,
                     path_placebo_bootstrap_inputs=(
                         _path_placebo_boot_inputs if path_placebos else None
@@ -3584,8 +3537,10 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     group_id_to_psu_code=group_id_to_psu_code_bootstrap,
                     eligible_group_ids=eligible_group_ids_bootstrap,
                     lone=_survey_effects.lone,
-                    u_per_period_overall=U_centered_pp_overall,
+                    u_per_period_overall=_u_pp_overall,
                     psu_codes_per_cell=psu_codes_per_cell_bootstrap,
+                    draw_psus=draw_psus_bootstrap,
+                    zero_horizons=_zero_horizons,
                     cost_benefit_inputs=(
                         (
                             # Without weights no draws of delta: it has scores of its own.
@@ -3664,6 +3619,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 _replace_ses((path_effects or {})[_path]["horizons"], _ses)
             for _path, _ses in (bootstrap_results.path_placebo_ses or {}).items():
                 _replace_ses((path_placebos or {})[_path], _ses, sign=-1)
+
+        def _as_parts(rows: Optional[Dict[int, Dict[str, Any]]]) -> Dict[int, Dict[str, Any]]:
+            # As in the analytical route, where these horizons have an SE of 0.
+            zero = {k for k in _zero_horizons if not np.isnan(_survey_effects.df.get(k, np.nan))}
+            return {k: {**row, "se": 0.0} if k in zero else row for k, row in (rows or {}).items()}
 
         # Per-path cumulated layer (under trends_linear). Computed AFTER
         # the bootstrap propagation block above so that it uses the
@@ -3897,7 +3857,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     l_h,
                     _cumulated_se,
                     _cumulated_cancels,
-                    {**(event_study_effects or {}), **_cumulated_parts[l_h]},
+                    {**_as_parts(event_study_effects), **_cumulated_parts[l_h]},
                     None,
                     _cancelled,
                 )
@@ -4198,6 +4158,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # deletion then has all components, over the switchers of ``horizon`` that
             # are left, and the single horizons can have others.
             restricted = {} if path is not None else _cumulated_parts[horizon]
+            rows = rows if path is not None else _as_parts(rows)
             names: List[Any] = [_cumulated_name(horizon)]
             own = names[0] if path is None else (path, names[0])
             if own not in _survey_effects.deleted and not _finite_ses(
@@ -6345,9 +6306,21 @@ class _VarianceForm(NamedTuple):
         variance += (totals @ self.left) @ (totals @ self.right)
         return float(np.sqrt(max(variance, 0.0))) * self.scale
 
+    def rounding_spread(self, sizes: np.ndarray) -> float:
+        """The standard error of independent errors as large as ``sizes``, one per
+        unit. Units that the variance leaves out (a census) do not count."""
+        size = np.linalg.norm(sizes * np.sqrt(np.maximum(self.weights, 0.0)))
+        return float(size) * self.scale  # last, because its square can overflow
+
+    def vanishes(self, totals: np.ndarray, sizes: np.ndarray) -> bool:
+        """Whether the variance of ``totals``, sums of terms with the absolute sum
+        ``sizes``, is zero up to rounding error. False when it is unknown."""
+        top = float(np.max(sizes, initial=0.0)) or 1.0  # the squares of large totals overflow
+        return self.standard_error(totals / top) <= 1e-13 * self.rounding_spread(sizes / top)
+
     @classmethod
     def identity(cls, n_units: int) -> "_VarianceForm":
-        """Sum of squares, the variance of the multiplier bootstrap."""
+        """Sum of squares, the variance without a survey design."""
         none = sparse.csr_matrix((n_units, 0))
         return cls(np.ones(n_units), none, none)
 
@@ -6747,8 +6720,8 @@ class _SurveyEffects:
         cell_psu: np.ndarray,
         eligible: np.ndarray,
         form: _VarianceForm,
-        bootstrap: bool = False,
         survey: bool = True,
+        psus: Optional[np.ndarray] = None,
     ) -> None:
         # Unit of each group's score: one column when no group changes its
         # PSU, else one per period.
@@ -6758,7 +6731,9 @@ class _SurveyEffects:
         # DID_M also uses groups that are not eligible.
         self.nested = bool((low >= high).all())
         self.unit = cell_psu if self.by_period else high[:, None]
-        self.form, self.bootstrap, self.survey = form, bootstrap, survey
+        self.form, self.survey = form, survey
+        # Labels of the units that are PSUs of the design, in the order of the units.
+        self.psus = psus
         self.df: Dict[Any, float] = {}
         self.omitted: Dict[Any, float] = {}
         # Effects to which only cohorts with a single PSU contribute, whatever
@@ -6785,14 +6760,13 @@ class _SurveyEffects:
         all_groups: List[Any],
         all_periods: List[Any],
         eligible: np.ndarray,
-        bootstrap: bool,
     ) -> "_SurveyEffects":
         """Each group is its own unit without PSUs or replicate weights."""
 
         def each_group() -> "_SurveyEffects":
             n_groups = len(all_groups)
             unit, form = np.arange(n_groups)[:, None], _VarianceForm.identity(n_groups)
-            return cls(unit, eligible, form, bootstrap, survey=False)
+            return cls(unit, eligible, form, survey=False)
 
         resolved = (obs_survey_info or {}).get("resolved")
         if obs_survey_info is None or resolved is None:
@@ -6802,15 +6776,12 @@ class _SurveyEffects:
         weights = np.asarray(obs_survey_info["weights"], dtype=np.float64)
         rows = np.flatnonzero((g >= 0) & (t >= 0) & (weights > 0))
         cell_psu = np.full((len(all_groups), len(all_periods)), -1, dtype=np.int64)
+        psus: Optional[np.ndarray] = None
         if not len(rows):
             return each_group()
         if resolved.psu is not None:
-            codes = pd.factorize(np.asarray(resolved.psu)[rows])[0]
-            form = (
-                _VarianceForm.identity(int(codes.max()) + 1)
-                if bootstrap
-                else _VarianceForm.taylor(resolved, codes, rows)
-            )
+            codes, psus = pd.factorize(np.asarray(resolved.psu)[rows])
+            form = _VarianceForm.taylor(resolved, codes, rows)
         elif _variance_replicate_columns(resolved) is not None:
             cell = pd.factorize(g[rows] * len(all_periods) + t[rows])[0]
             unit, deviations, scale = _replicate_units(resolved, rows, cell, weights[rows])
@@ -6819,7 +6790,7 @@ class _SurveyEffects:
         else:
             return each_group()
         cell_psu[g[rows], t[rows]] = codes
-        return cls(cell_psu, eligible, form, bootstrap)
+        return cls(cell_psu, eligible, form, psus=psus)
 
     def cohorts(
         self,
@@ -6887,23 +6858,25 @@ class _SurveyEffects:
         self._delete_units(name, [(self.contrasts[horizon], lambda c: dose(c, True))])
         return name
 
-    def spread(
-        self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray, error: bool = False
-    ) -> float:
-        """The root sum of squares of the PSU totals of a score, given per
-        group and per cell for the ``eligible`` groups: the spread of its
-        multiplier bootstrap. With ``error``, the standard error that
-        independent errors as large as the score itself have in the reported
-        variance."""
+    def rounding_spread(self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray) -> float:
+        """The standard error that independent errors as large as a score itself,
+        given per group and per cell for the ``eligible`` groups, have in the
+        reported variance."""
+        values = np.abs(cells if self.by_period else score[:, None])
+        return self.form.rounding_spread(self._unit_totals(values, eligible))
+
+    def no_variance(self, score: np.ndarray, cells: Any, eligible: np.ndarray) -> bool:
+        """Whether the design gives a score, as in ``rounding_spread``, no variance:
+        its units are a census, or have equal totals in each stratum. Not for a score
+        of zeros, whose variance is unidentified."""
         values = cells if self.by_period else score[:, None]
+        totals, sizes = (self._unit_totals(x, eligible) for x in (values, np.abs(values)))
+        return bool(values.any()) and self.form.vanishes(totals, sizes)
+
+    def _unit_totals(self, values: np.ndarray, eligible: np.ndarray) -> np.ndarray:
         unit = self.unit[eligible]
         inside = unit >= 0
-        values = np.abs(values[inside]) if error else values[inside]
-        totals = np.bincount(unit[inside], weights=values, minlength=len(self.form.diagonal))
-        if not error:
-            return float(np.linalg.norm(totals))
-        size = np.linalg.norm(totals * np.sqrt(np.maximum(self.form.weights, 0.0)))
-        return float(size) * self.form.scale  # last, because its square can overflow
+        return np.bincount(unit[inside], weights=values[inside], minlength=len(self.form.diagonal))
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered
@@ -7056,11 +7029,22 @@ class _SurveyEffects:
         scores = self.deleted.get(names[0]) if len(names) == 1 else None
         if scores is not None and np.isfinite(row["effect"]):
             se = self.form.standard_error(scores)
-            if self.draws is not None:
-                se = float(np.std(self.draws() @ scores, ddof=1))
             # Zero: the design has no variance (a census), or the data have none.
-            row["se"] = se
             own = [np.nan] if se == 0 and not np.isposinf(own).all() else own
+            if self.draws is not None:
+                # As for the other effects, no bootstrap SE without variance.
+                none = np.isnan(se) or self.form.vanishes(scores, np.abs(scores))
+                draws = np.full(1, np.nan) if none else self.draws() @ scores
+                if draws.max() == draws.min():
+                    warnings.warn(
+                        f"All bootstrap draws of {_effect_label(names[0])}{where} are equal, so it "
+                        "has no standard error. Use a larger n_bootstrap.",
+                        RuntimeWarning,
+                        stacklevel=3,
+                    )
+                    none = True
+                se = np.nan if none else float(np.std(draws, ddof=1))
+            row["se"] = se
         if np.isposinf(own).all() and row["se"] > 0:
             # The model says that no outcome reaches this variance.
             own = [np.nan] * len(names)
@@ -8202,9 +8186,7 @@ def _cumulated_effect_se(
     cancel when the standard error of the sum is at most
     ``_DELTA_CANCEL_RTOL`` times the largest one of a component, all with the
     cohorts of the sum, or within the rounding error of the scores before
-    centering. The multiplier bootstrap of a survey fit ignores strata and
-    FPC, so there ``_SurveyEffects.spread`` takes the place of the standard
-    error.
+    centering.
     """
     eligible = cohorts.eligible
 
@@ -8232,13 +8214,11 @@ def _cumulated_effect_se(
         )
 
     def spread(score: np.ndarray, cells: Any, known: Optional[float] = None) -> float:
-        if survey_effects.bootstrap:
-            return survey_effects.spread(score, cells, eligible) / divisor
         # NaN: zero variance, or none for any score of this design.
         return float(np.nan_to_num(standard_error(score, cells)[0] if known is None else known))
 
     def rounding_error(score: np.ndarray, cells: Any) -> float:
-        size = survey_effects.spread(score, cells, eligible, error=True)
+        size = survey_effects.rounding_spread(score, cells, eligible)
         return 8 * np.finfo(float).eps * size / divisor
 
     centered, per_period = center(

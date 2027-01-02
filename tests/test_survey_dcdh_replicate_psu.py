@@ -6,8 +6,7 @@ Covers the two survey-variance extensions added after PR #307:
    branch in `_survey_se_from_group_if` (Class A sites) and the
    parallel inline branch in `_compute_heterogeneity_test` (Class B).
 2. PSU-level Hall-Mammen wild bootstrap via `group_to_psu_map`
-   threaded through `_compute_dcdh_bootstrap`, with an identity-map
-   fast path preserving auto-inject `psu=group` semantics.
+   threaded through `_compute_dcdh_bootstrap`.
 """
 
 import warnings
@@ -594,9 +593,7 @@ class TestReplicateClassB:
 class TestPSUBootstrap:
 
     def test_auto_inject_bit_identical_to_group_level(self, base_panel):
-        """Under auto-inject psu=group the Hall-Mammen PSU bootstrap
-        collapses to the group-level multiplier bootstrap via the
-        identity-map fast path — producing bit-identical SE."""
+        """An explicit psu=group gives the same SE as the auto-injected one."""
         df = base_panel.copy()
         sd_auto = SurveyDesign(weights="pw")
         sd_explicit = SurveyDesign(weights="pw", psu="group")
@@ -640,35 +637,13 @@ class TestPSUBootstrap:
         assert np.isfinite(res.att)
         assert np.isfinite(res.se) and res.se > 0
 
-    def test_no_warning_under_auto_inject(self, base_panel):
-        """No UserWarning about PSU-level bootstrap should fire under
-        auto-inject psu=group (the warning only fires for strictly
-        coarser PSU)."""
-        sd = SurveyDesign(weights="pw")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            ChaisemartinDHaultfoeuille(n_bootstrap=100, seed=1).fit(
-                base_panel,
-                outcome="outcome",
-                unit="group",
-                time="period",
-                treatment="treatment",
-                survey_design=sd,
-            )
-        assert not any(
-            "Hall-Mammen wild" in str(w.message) or "group-level multiplier" in str(w.message)
-            for w in caught
-        ), (
-            "Bootstrap-PSU warning should not fire under auto-inject psu=group, "
-            f"but got: {[str(w.message) for w in caught]}"
-        )
-
-    def test_warning_under_coarser_psu(self):
-        """When PSU is strictly coarser than group, the Hall-Mammen
-        warning fires."""
+    def test_no_warning_under_coarser_psu(self):
+        """PSUs coarser than groups once warned that the bootstrap may cover
+        less than linearization, which has the same variance now."""
         df = _make_strictly_coarser_psu_panel()
         sd = SurveyDesign(weights="pw", psu="psu")
-        with pytest.warns(UserWarning, match="Hall-Mammen wild"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             ChaisemartinDHaultfoeuille(n_bootstrap=100, seed=1).fit(
                 df,
                 outcome="outcome",
@@ -677,6 +652,7 @@ class TestPSUBootstrap:
                 treatment="treatment",
                 survey_design=sd,
             )
+        assert not any("Hall-Mammen wild" in str(w.message) for w in caught)
 
     @pytest.mark.parametrize("weight_type", ["rademacher", "mammen", "webb"])
     def test_all_weight_types_under_psu(self, weight_type):
@@ -862,6 +838,7 @@ class TestInvariants:
             weight_type="rademacher",
             rng=rng,
             group_to_psu_map=group_to_psu,
+            draw_psus=lambda rng: rng.choice([-1.0, 1.0], size=(50, 3)),
         )
         assert W.shape == (50, 6)
         # Groups in the same PSU must receive the same multiplier
@@ -873,32 +850,6 @@ class TestInvariants:
         # (given 50 replicates and Rademacher weights, collision
         # probability is 2^-49 → effectively 0).
         assert not np.array_equal(W[:, 0], W[:, 2])
-
-    def test_generate_psu_or_group_weights_identity(self):
-        """Identity map (each group its own PSU) uses the fast path and
-        produces group-level weights bit-identical to the non-PSU path."""
-        from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
-            _generate_psu_or_group_weights,
-        )
-
-        identity_map = np.arange(6, dtype=np.int64)
-        rng1 = np.random.default_rng(0)
-        W_identity = _generate_psu_or_group_weights(
-            n_bootstrap=20,
-            n_groups_target=6,
-            weight_type="mammen",
-            rng=rng1,
-            group_to_psu_map=identity_map,
-        )
-        rng2 = np.random.default_rng(0)
-        W_plain = _generate_psu_or_group_weights(
-            n_bootstrap=20,
-            n_groups_target=6,
-            weight_type="mammen",
-            rng=rng2,
-            group_to_psu_map=None,
-        )
-        assert np.array_equal(W_identity, W_plain)
 
     @pytest.mark.parametrize("method", ["BRR", "JK1"])
     def test_honest_did_under_replicate(self, base_panel, replicate_design, method):

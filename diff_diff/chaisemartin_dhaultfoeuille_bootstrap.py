@@ -7,14 +7,13 @@ variance from Web Appendix Section 3.7.3 of the dynamic companion paper.
 This module adds an opt-in multiplier bootstrap, clustered at the group
 level by default (matching the inference convention used by
 ``CallawaySantAnna``, ``ImputationDiD``, and ``TwoStageDiD``). Under
-``survey_design`` with an explicitly-coarser PSU, the bootstrap switches
-to PSU-level Hall-Mammen wild clustering: each PSU draws a single
-multiplier and all groups within that PSU share it (see
-``_generate_psu_or_group_weights`` and ``_map_for_target`` below, plus
-the REGISTRY.md ``ChaisemartinDHaultfoeuille`` Note on survey +
-bootstrap). Under the default auto-inject ``psu=group`` each group is
-its own PSU and the identity-map fast path reproduces the original
-group-level behavior bit-for-bit.
+``survey_design`` the multipliers are drawn per PSU by the library's survey
+generator (``generate_survey_multiplier_weights_batch``): centered within
+strata, with the finite-population correction, ``n_h / (n_h - 1)`` and the
+``lonely_psu`` rule, so that the bootstrap variance targets the
+Taylor-linearization variance. All groups of a PSU share its multiplier (see
+``_generate_psu_or_group_weights`` and ``_map_for_target`` below, plus the
+REGISTRY.md ``ChaisemartinDHaultfoeuille`` Note on survey + bootstrap).
 
 **Cell-level wild PSU bootstrap (within-group-varying PSU):** when a
 survey design's PSU varies across the cells of a group, the group-level
@@ -30,8 +29,8 @@ via ``psu_codes_per_cell`` (shape ``(n_eligible_groups, n_periods)``,
 Under PSU-within-group-constant the row-sum identity
 ``sum_{c in g} u_cell[c] == u_centered[g]`` (enforced by
 ``_cohort_recenter_per_period``) makes the cell-level and group-level
-bootstraps statistically equivalent, and the dispatcher routes to the
-legacy group-level path for bit-identity with pre-cell-level releases.
+bootstraps equal up to rounding, and the dispatcher routes to the
+group-level path.
 Multi-horizon bootstraps draw a single shared ``(n_bootstrap, n_psu)``
 PSU-level weight matrix per block and broadcast per-horizon via each
 horizon's cell-to-PSU map, so that the draws of a horizon combination
@@ -53,7 +52,7 @@ produce a bootstrap distribution per target.
 """
 
 import warnings
-from typing import TYPE_CHECKING, AbstractSet, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -127,6 +126,10 @@ def _delta_spread_cancels(
     if scale <= 0:
         return False
     return not (np.isfinite(se) and se > _DELTA_CANCEL_RTOL * scale)
+
+
+# Multipliers of the survey PSUs, one row per draw and one column per PSU code.
+_PSUDraws = Callable[[np.random.Generator], np.ndarray]
 
 
 class ChaisemartinDHaultfoeuilleBootstrapMixin:
@@ -216,6 +219,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
         # Horizons with a single contributing group or PSU in each cohort.
         lone: AbstractSet[Any] = frozenset(),
+        draw_psus: Optional[_PSUDraws] = None,
+        zero_horizons: AbstractSet[int] = frozenset(),
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -241,15 +246,12 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         **Legacy group-level path** — runs when
         ``psu_codes_per_cell`` is ``None`` or PSU is within-group-
         constant (PSU=group auto-inject, strictly-coarser PSU with
-        within-group constancy, or no survey design). For each target:
+        within-group constancy), or without a survey design. For each target:
 
         1. Generates an ``(n_bootstrap, n_groups_target)`` matrix of
-           multiplier weights via
-           :func:`~diff_diff.bootstrap_utils.generate_bootstrap_weights_batch`,
-           where ``n_groups_target`` is the IF vector length (one
-           weight per contributing group). When a coarser PSU map is
-           passed, weights are drawn once per PSU and broadcast to
-           groups so all groups in the same PSU share a multiplier.
+           multiplier weights, where ``n_groups_target`` is the IF vector
+           length: one weight per contributing group, or under a survey
+           design the one that ``draw_psus`` draws for the group's PSU.
         2. Computes the bootstrap distribution as
            ``W @ u_centered / divisor`` (one bootstrap replicate per
            row), where ``divisor`` is the switching-cell count
@@ -284,9 +286,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
 
         Under PSU=group, the row-sum identity
         ``sum_{c in g} u_cell[c] == u_centered[g]`` makes the two
-        paths statistically equivalent; the dispatcher prefers the
-        legacy path in that regime for bit-identity with pre-PR-4
-        releases via the identity-map fast path.
+        paths equal up to rounding; the dispatcher prefers the
+        group-level path in that regime.
 
         Parameters
         ----------
@@ -346,11 +347,17 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             ``(n_eligible_groups, n_periods)``, with ``-1`` sentinel
             for ineligible / zero-weight cells. Used by
             ``_psu_varies_within_group`` to pick between the legacy
-            group-level bootstrap path (PSU-within-group-constant,
-            bit-identical to pre-PR-4 behavior via the identity-map
-            fast path) and the cell-level wild PSU bootstrap
+            group-level bootstrap path (PSU-within-group-constant)
+            and the cell-level wild PSU bootstrap
             (within-group-varying PSU, cell-level multipliers and
             shared PSU-level weights across multi-horizon blocks).
+        draw_psus : callable, optional
+            Draws the ``(n_bootstrap, n_psu)`` multipliers of the survey
+            PSUs, columns in the order of the dense PSU codes. Required
+            with PSU information.
+        zero_horizons : set, optional
+            Horizons to which the survey design gives no variance. They have no
+            SE, but as parts of ``delta`` they add zero.
 
         Returns
         -------
@@ -392,9 +399,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         # regimes (including PSU=group and strictly-coarser PSU
         # within-group-constant), the row-sum identity
         # `sum_{c in g} u_cell[c] == u_centered[g]` makes the two
-        # paths statistically equivalent, and the dispatcher routes
-        # to the legacy path for bit-identity with pre-release
-        # behavior. See REGISTRY.md survey + bootstrap contract Note.
+        # paths equal up to rounding, and the dispatcher routes to the
+        # group-level path. See REGISTRY.md survey + bootstrap contract Note.
         psu_varies = _psu_varies_within_group(psu_codes_per_cell)
 
         # --- Overall DID_M ---
@@ -440,6 +446,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                 context="dCDH overall DID_M bootstrap",
                 return_distribution=True,
                 group_to_psu_map=map_boot_overall,
+                draw_psus=draw_psus,
             )
         else:
             overall_se = np.nan
@@ -491,6 +498,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     context="dCDH joiners DID_+ bootstrap",
                     return_distribution=False,
                     group_to_psu_map=map_boot_j,
+                    draw_psus=draw_psus,
                 )
                 results.joiners_se = se_j
                 results.joiners_ci = ci_j
@@ -529,6 +537,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     context="dCDH leavers DID_- bootstrap",
                     return_distribution=False,
                     group_to_psu_map=map_boot_l,
+                    draw_psus=draw_psus,
                 )
                 results.leavers_se = se_l
                 results.leavers_ci = ci_l
@@ -564,8 +573,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         # Generate ONE shared weight matrix so all horizons use the same
         # bootstrap draw, which makes the draws of delta a valid multiplier
         # bootstrap. Under PSU-within-group-constant the
-        # shared draws live at group granularity (bit-identical to
-        # pre-cell-level); under within-group-varying PSU the shared
+        # shared draws live at group granularity; under within-group-varying PSU the shared
         # draws live at PSU granularity and are broadcast per-horizon to
         # the horizon's cells via `psu_codes_per_cell`.
         if multi_horizon_inputs is not None:
@@ -580,21 +588,9 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             if psu_varies:
                 # Draw ONE shared (n_bootstrap, n_psu) PSU-level weight
                 # matrix. Broadcast per-horizon via each horizon's
-                # cell-to-PSU map inside the loop. PSU count derived
-                # from the dense code domain of psu_codes_per_cell.
-                assert psu_codes_per_cell is not None
-                valid_psu_codes = psu_codes_per_cell[psu_codes_per_cell >= 0]
-                n_psu_mh = int(valid_psu_codes.max()) + 1 if valid_psu_codes.size > 0 else 0
-                shared_psu_weights: Optional[np.ndarray]
-                if n_psu_mh > 0:
-                    shared_psu_weights = _generate_bootstrap_weights_batch(
-                        n_bootstrap=self.n_bootstrap,
-                        n_units=n_psu_mh,
-                        weight_type=self.bootstrap_weights,
-                        rng=rng,
-                    )
-                else:
-                    shared_psu_weights = None
+                # cell-to-PSU map inside the loop.
+                assert draw_psus is not None
+                shared_psu_weights: Optional[np.ndarray] = draw_psus(rng)
                 shared_weights = None  # not used on the cell path
             else:
                 # Shared weight matrix sized for the group set. Under
@@ -613,6 +609,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         group_id_to_psu_code,
                         eligible_group_ids,
                     ),
+                    draw_psus=draw_psus,
                 )
                 shared_psu_weights = None
 
@@ -692,11 +689,12 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             # Cost-benefit delta: the same weighted combination of the
             # shared-multiplier horizon draws, so its draws are the
             # multiplier bootstrap of delta itself. No partial
-            # aggregation: any positive-weight horizon without finite
-            # draws leaves the delta statistics NaN.
+            # aggregation: a positive-weight horizon without an SE leaves
+            # the delta statistics NaN, unless its variance is known to be zero.
             if cost_benefit_inputs is not None:
                 cb_weights, cb_delta = cost_benefit_inputs
-                part_ses = _delta_part_ses(es_ses, lone)
+                known_ses = {**es_ses, **dict.fromkeys(zero_horizons, 0.0)}
+                part_ses = _delta_part_ses(known_ses, lone)
                 pos = {l_w: w for l_w, w in cb_weights.items() if w > 0}
                 delta_ok = (
                     np.isfinite(cb_delta)
@@ -704,6 +702,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     and all(
                         l_w in es_devs and np.isfinite(part_ses.get(l_w, np.nan)) for l_w in pos
                     )
+                    and not _delta_horizon_ses_all_zero(pos, known_ses)
                 )
                 results.overall_target = "delta"
                 delta_dev: Optional[np.ndarray] = None
@@ -786,6 +785,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         context=f"dCDH placebo l={l_h} bootstrap",
                         return_distribution=False,
                         group_to_psu_map=map_boot_plh,
+                        draw_psus=draw_psus,
                     )
                     pl_ses[l_h] = se_h
                     pl_cis[l_h] = ci_h
@@ -951,9 +951,7 @@ def _psu_varies_within_group(
     the legacy group-level bootstrap path is invoked. The row-sum
     identity ``sum_{c in g} u_cell[c] == u_centered[g]`` established
     by ``_cohort_recenter_per_period`` makes the cell-level and
-    group-level bootstraps statistically equivalent under this regime,
-    and the group-level path is bit-identical to pre-cell-level
-    releases through the existing identity-map fast path.
+    group-level bootstraps equal up to rounding under this regime.
     """
     if psu_codes_per_cell is None:
         return False
@@ -1116,32 +1114,14 @@ def _generate_psu_or_group_weights(
     weight_type: str,
     rng: np.random.Generator,
     group_to_psu_map: Optional[np.ndarray],
+    draw_psus: Optional[_PSUDraws] = None,
 ) -> np.ndarray:
-    """Generate a group-level weight matrix, possibly via PSU broadcasting.
+    """The ``(n_bootstrap, n_groups_target)`` multipliers of a target's scores.
 
-    When ``group_to_psu_map`` is ``None`` or is the identity (each group
-    is its own PSU), generates weights at the group level directly —
-    bit-identical to the pre-PSU-bootstrap contract.
-
-    When ``group_to_psu_map`` has fewer unique values than
-    ``n_groups_target`` (strictly coarser PSU than group), generates
-    weights at the PSU level and broadcasts to groups via the map.
-    This is the Hall-Mammen wild PSU bootstrap.
-
-    Parameters
-    ----------
-    n_bootstrap, weight_type, rng
-        Passed through to generate_bootstrap_weights_batch.
-    n_groups_target : int
-        Number of groups contributing to the target's IF vector.
-    group_to_psu_map : np.ndarray or None
-        Dense integer PSU indices of shape ``(n_groups_target,)``.
-        ``None`` triggers the group-level path.
-
-    Returns
-    -------
-    np.ndarray
-        Shape ``(n_bootstrap, n_groups_target)`` multiplier weights.
+    Without ``group_to_psu_map`` (no survey design) each group has its own plain
+    multiplier. With it, ``draw_psus`` draws the multipliers of the survey PSUs,
+    and entry ``i`` of the score gets that of PSU ``group_to_psu_map[i]``, so
+    that groups (or cells) of one PSU share it.
     """
     if group_to_psu_map is None:
         return _generate_bootstrap_weights_batch(
@@ -1155,26 +1135,8 @@ def _generate_psu_or_group_weights(
             f"group_to_psu_map length ({len(group_to_psu_map)}) does not "
             f"match n_groups_target ({n_groups_target})."
         )
-    n_psu = int(np.max(group_to_psu_map)) + 1 if group_to_psu_map.size > 0 else 0
-    if n_psu >= n_groups_target:
-        # Identity (each group its own PSU) — skip the broadcast for a
-        # bit-identical fast path matching the pre-PSU-bootstrap behavior.
-        return _generate_bootstrap_weights_batch(
-            n_bootstrap=n_bootstrap,
-            n_units=n_groups_target,
-            weight_type=weight_type,
-            rng=rng,
-        )
-    # Hall-Mammen wild PSU bootstrap: draw n_psu multipliers, broadcast
-    # via the dense index map so all groups in the same PSU share a
-    # multiplier. Preserves clustered sampling structure.
-    psu_weights = _generate_bootstrap_weights_batch(
-        n_bootstrap=n_bootstrap,
-        n_units=n_psu,
-        weight_type=weight_type,
-        rng=rng,
-    )
-    return psu_weights[:, group_to_psu_map]
+    assert draw_psus is not None
+    return draw_psus(rng)[:, group_to_psu_map]
 
 
 def _bootstrap_one_target(
@@ -1188,6 +1150,7 @@ def _bootstrap_one_target(
     context: str,
     return_distribution: bool,
     group_to_psu_map: Optional[np.ndarray] = None,
+    draw_psus: Optional[_PSUDraws] = None,
 ) -> Tuple[float, Tuple[float, float], float, Optional[np.ndarray]]:
     """
     Run the multiplier bootstrap for a single dCDH target.
@@ -1205,12 +1168,8 @@ def _bootstrap_one_target(
     zero, not the original effect). The original effect is passed
     separately as the centering point for the percentile p-value.
 
-    When ``group_to_psu_map`` is provided (length ``len(u_centered)``,
-    dense integer PSU indices), multiplier weights are generated at the
-    PSU level and broadcast to groups so all groups in the same PSU
-    receive the same bootstrap multiplier. This is the Hall-Mammen wild
-    PSU bootstrap; it reduces to the group-level bootstrap when each
-    group is its own PSU (identity map).
+    With ``group_to_psu_map`` (PSU code per entry of ``u_centered``) the
+    multipliers are those of the survey PSUs, from ``draw_psus``.
     """
     n_groups_target = u_centered.shape[0]
     if n_groups_target == 0 or divisor == 0:
@@ -1222,6 +1181,7 @@ def _bootstrap_one_target(
         weight_type=weight_type,
         rng=rng,
         group_to_psu_map=group_to_psu_map,
+        draw_psus=draw_psus,
     )
 
     # Each bootstrap replicate: (1 / divisor) * sum_g w_b[g] * u_centered[g]
