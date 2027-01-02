@@ -362,9 +362,9 @@ resampling / permutation-style allocators tailored to each method's role:
 
 - **TROP** uses Rao-Wu rescaled bootstrap at the PSU level. Per-observation
   treatment effects (tau_it) are deterministic given the data and do not
-  depend on survey weights, so the Rao-Wu path precomputes tau values once
-  and only varies the ATT aggregation weights across draws (see REGISTRY.md
-  for the documented optimization).
+  depend on survey weights. Each draw solves the model again on the original
+  panel at the selected tuning parameters, with the same tau values, and the
+  rescaled weights enter only their average, the ATT (see REGISTRY.md).
 - **SyntheticDiD** supports all three variance methods under full
   strata/PSU/FPC designs. ``bootstrap`` uses hybrid pairs-bootstrap + Rao-Wu
   rescaling composed with a weighted Frank-Wolfe kernel (each draw re-runs
@@ -807,8 +807,11 @@ Two bootstrap strategies interact with survey designs:
   uncentered did2s `S'S`.
 
 - **Rao-Wu rescaled bootstrap** (SunAbraham, TROP): Draws PSUs
-  with replacement within strata and rescales observation weights. Each draw
-  re-runs the full estimator on the resampled data.
+  with replacement within strata and rescales observation weights (Rao, Wu &
+  Yue 1992, Eq. 3.4; with the FPC factor of Rao & Wu 1984, Eq. 4.1). Each draw
+  fits the model again: SunAbraham on the rows with a positive rescaled weight,
+  with these weights in the regression and the aggregation, TROP on the original
+  panel, with them in the average of the treatment effects only.
 - **Hybrid pairs-bootstrap + Rao-Wu rescaling** (SyntheticDiD, PR #355):
   SDID's full-design bootstrap is NOT a standalone Rao-Wu bootstrap. Each
   draw first performs the unit-level pairs-bootstrap resampling that
@@ -885,8 +888,13 @@ Two bootstrap strategies interact with survey designs:
   Survey Data." *Survey Methodology* 30(1), 17--26.
 - Lumley, T. (2004). "Analysis of Complex Survey Samples." *Journal of
   Statistical Software* 9(8), 1--19.
+- Rao, J.N.K. & Wu, C.F.J. (1984). "Bootstrap Inference for Sample Surveys."
+  *Proceedings of the Survey Research Methods Section, American Statistical
+  Association*, 106--112.
 - Rao, J.N.K. & Wu, C.F.J. (1988). "Resampling Inference with Complex Survey
   Data." *Journal of the American Statistical Association* 83(401), 231--241.
+- Rao, J.N.K., Wu, C.F.J. & Yue, K. (1992). "Some Recent Work on Resampling
+  Methods for Complex Surveys." *Survey Methodology* 18(2), 209--217.
 - Shao, J. (1996). "Resampling Methods in Sample Surveys." *Statistics*
   27(3--4), 203--237.
 

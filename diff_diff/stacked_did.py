@@ -32,7 +32,11 @@ from diff_diff._treated_support import (
     ESTIMATED_COHORTS_ATTR,
     SUPPORT_ATTR,
     EventSupport,
+    Side,
+    side_of_contrast,
     smallest_group,
+    variance_use,
+    without_variance,
 )
 from diff_diff._working_names import _unused_names
 from diff_diff.balancing import BalanceError, entropy_balance
@@ -1329,6 +1333,7 @@ class StackedDiD(BaseEstimator):
         # one answer. Each sub-experiment's comparison mean carries its treated
         # share in the Q-weights, so one with a single comparison unit is enough.
         withheld_reason = None
+        _rests_on_one = False  # exactly one, not none
         if not _uses_replicate_sd:
             # The domain design also has a row for every unit outside the stack.
             _pad = 0 if resolved_survey is None else len(resolved_domain.weights) - n_stacked
@@ -1351,6 +1356,7 @@ class StackedDiD(BaseEstimator):
             ):
                 vcov = np.full_like(vcov, np.nan)
                 withheld_reason = lone.withheld["all"].reason
+                _rests_on_one = lone.withheld["all"].one
                 lone.warn(type(self).__name__, {"all": "every estimate"})
 
         # ---- Extract event study effects ----
@@ -1587,7 +1593,8 @@ class StackedDiD(BaseEstimator):
             assert resolved_survey is not None and resolved_survey.psu is not None
             assert _stack_design_rows is not None
             _codes = resolved_survey.psu[_stack_design_rows]
-        _cells: Dict[Any, List[List[np.ndarray]]] = {}
+        _cells: Dict[Any, List[List[Side]]] = {}
+        _use = variance_use(resolved_survey, _stack_design_rows)
         _used = np.flatnonzero(composed_weights > 0)
         _treated_used = _used[d_vals[_used] == 1]
         setattr(
@@ -1599,14 +1606,17 @@ class StackedDiD(BaseEstimator):
             [et_vals[_used], stacked_df[sub_col].to_numpy()[_used]]
         ):
             _d = d_vals[_rows]
-            _cells.setdefault(h, []).append([np.unique(_codes[_rows[_d == arm]]) for arm in (1, 0)])
+            _cells.setdefault(h, []).append(
+                [side_of_contrast(_codes, _rows.to_numpy()[_d == arm], _use) for arm in (1, 0)]
+            )
         setattr(
             self.results_,
             SUPPORT_ATTR,
             EventSupport(
                 {h: smallest_group(c) for h, c in _cells.items()},
                 "units" if _psu is None else "clusters",
-            ),
+                no_variance=without_variance(_cells),
+            ).with_lone(("event", h) for h in (_cells if _rests_on_one else ())),
         )
 
         self.is_fitted_ = True

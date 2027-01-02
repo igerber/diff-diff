@@ -196,11 +196,12 @@ class TestCastleDoctrineCanonicalDirection:
     fragile for the average effect over event times 0 to 4. Event time 5
     rests on one state (Florida), has no standard error and is not in the
     bounds, so they say nothing about the headline ATT, which uses it. The first two pre-periods rest on cohorts of
-    one state each and have no standard error, so there is no joint
-    pre-trend check.
+    one state each and have no standard error. The pre-trend check leaves
+    them out, names them, and finds nothing in the others, which have 2 or more
+    states each.
     """
 
-    def test_cs_positive_att_inconclusive_pretrends_fragile_sensitivity(self, castle_panel):
+    def test_cs_positive_att_pretrends_without_lone_states_fragile_sensitivity(self, castle_panel):
         cs = CallawaySantAnna(base_period="universal", control_group="never_treated").fit(
             castle_panel,
             outcome="homicide_rate",
@@ -227,7 +228,10 @@ class TestCastleDoctrineCanonicalDirection:
             f"escalation); got sign={h['sign']!r}"
         )
         pt = d["pre_trends"]
-        assert (pt["verdict"], pt["n_dropped_undefined"]) == ("inconclusive", 2)
+        # Was "inconclusive": one-state cohorts no longer decide about the other pre-periods.
+        assert pt["verdict"] == "no_detected_violation" and not pt["n_dropped_undefined"]
+        assert [row["period"] for row in pt["periods_left_out"]] == [-10, -9]
+        assert "can hardly detect a violation" in br.summary()
         assert np.isfinite(cs.se)
         # HonestDiD flags fragility of the event times it covers, not of the headline.
         sens = d["sensitivity"]
@@ -353,7 +357,7 @@ class TestCastleDoctrineCrossEstimatorConsistency:
         assert br_cs.to_dict()["headline"]["sign"] == br_sa.to_dict()["headline"]["sign"]
         assert br_cs.to_dict()["headline"]["sign"] == "positive"
         # One state stands behind the thinnest pre-period. Both withhold its standard
-        # error, so there is no joint check. CS also withholds an event time over several
+        # error, and the pre-trend check leaves that period out. CS also withholds an event time over several
         # cohorts of one state each.
         rows = sa.event_study_effects
         treated = castle_panel[castle_panel["first_treat"] > 0]
@@ -368,6 +372,8 @@ class TestCastleDoctrineCrossEstimatorConsistency:
         single = {e for e, g in cohorts_at if (sizes[g.unique()] == 1).all()}
         assert set(events.event_time[no_se]) == single > withheld
         assert np.isfinite(sa.se) and np.isfinite(cs.se)
-        for report, dropped in ((br_cs, 2), (br_sa, 1)):
+        for report, left_out in ((br_cs, [-10, -9]), (br_sa, [-10])):
             pt = report.to_dict()["pre_trends"]
-            assert (pt["verdict"], pt["n_dropped_undefined"]) == ("inconclusive", dropped)
+            assert pt["verdict"] == "no_detected_violation"
+            assert [row["period"] for row in pt["periods_left_out"]] == left_out
+            assert "can hardly detect a violation" in report.summary()

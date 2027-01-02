@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
 from typing import (
@@ -42,12 +42,14 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._cohort_shares import _Conley, _nested, _size_covariance
 from diff_diff._lone_clusters import (
+    _ALWAYS_IN,
     LoneSide,
     LoneSides,
     enough_rows,
     moving_outcomes,
     sampling_levels,
 )
+from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows, variance_use
 from diff_diff.linalg import (
     _HC_LEVERAGE_THRESHOLD,
     _absorbed_fe_vcov_scale,
@@ -3382,6 +3384,42 @@ class WooldridgeDiD(BaseEstimator):
                 results.__dict__.pop("_moves", None),
             )
         )
+        never = self.control_group == "never_treated"
+        if results._gt_keys and (never or self.anticipation > 0):  # else no leads
+            codes = sample[unit].to_numpy()
+            if survey_used is not None and survey_used.psu is not None:
+                codes = np.asarray(survey_used.psu)
+            elif survey_used is None and isinstance(results.cluster_name, str):
+                codes = sample[results.cluster_name].to_numpy()
+            treated_rows = pd.MultiIndex.from_arrays([sample[cohort], sample[time]]).isin(
+                results._gt_keys
+            )
+            used = np.ones(len(sample), dtype=bool)
+            if survey_design is not None and survey_design.weights is not None:
+                used = sample[survey_design.weights].to_numpy() > 0
+            setattr(
+                results,
+                SUPPORT_ATTR,
+                support_from_rows(
+                    (sample[time] - sample[cohort]).to_numpy(),
+                    sample[time].to_numpy(),
+                    sample[cohort].to_numpy(),
+                    used,
+                    treated_rows,
+                    (
+                        ~sample[cohort].isin({g for g, _ in results._gt_keys}).to_numpy()
+                        if never
+                        else ~treated_rows
+                    ),
+                    np.ones(len(sample), dtype=bool),
+                    codes,
+                    sample[unit].to_numpy(),
+                    variance_use(survey_used),
+                    conley=self.vcov_type == "conley",
+                    # The nonlinear fits have cohort effects, not unit effects
+                    absorbed=None if self.method == "ols" else sample[cohort].to_numpy(),
+                ).with_lone(results._lone_sides),
+            )
         self._results = results
         self.is_fitted_ = True
         return results
@@ -3474,17 +3512,25 @@ class WooldridgeDiD(BaseEstimator):
             ]
             if not members:
                 return None
+            # Not one PSU alone if the effect also needs those that the variance leaves out
+            one = all(
+                label != _ALWAYS_IN
+                for of_side in needed.values()
+                for cell in members
+                for _, label in of_side[cell]
+            )
             by_count = None if counts is None else counts.side_of(members)
             if by_count is not None:
-                return by_count
+                return replace(by_count, one=by_count.one and one)
             in_all = set.intersection(*(needed["treated"][cell] for cell in members))
             if in_all:
-                return LoneSide("treated", min(in_all)[0])
+                return LoneSide("treated", min(in_all)[0], one=one)
             for side in ("comparison", "treated and comparison"):
                 of_cells = [needed[side][cell] for cell in members]
                 found = next((labels for labels in of_cells if labels), None)
                 if found is not None:
-                    return LoneSide(side, min(found)[0], "" if all(of_cells) else "period")
+                    part = "" if all(of_cells) else "period"
+                    return LoneSide(side, min(found)[0], part, one=one)
             return None
 
         sides = {label: side_of(members) for label, members in estimates.items()}

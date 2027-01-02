@@ -35,7 +35,7 @@ from diff_diff._base import BaseEstimator
 from diff_diff._covariate_support import leave_out_uncovered
 from diff_diff._imputation_rounding import finish_fit, imputation_screen
 from diff_diff._lone_clusters import imputed_sides, sampling_levels
-from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR
+from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.imputation_aggregation import (  # noqa: F401 (compat re-exports)
@@ -45,6 +45,7 @@ from diff_diff.imputation_aggregation import (  # noqa: F401 (compat re-exports)
     _lsmr_minnorm_normal_solve,
     _LSMRUnconvergedError,
     _UntreatedProjection,
+    lead_support,
 )
 from diff_diff.imputation_bootstrap import ImputationDiDBootstrapMixin
 from diff_diff.imputation_results import (  # noqa: F401 (re-export)
@@ -1200,6 +1201,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 df.loc[omega_1_mask, first_treat].to_numpy()[treated_df[te_w].to_numpy() > 0]
             ).tolist(),
         )
+
+        if event_study_effects is not None and self.pretrends:
+            setattr(
+                self.results_,
+                SUPPORT_ATTR,
+                lead_support(fit_data, event_study_effects, self.anticipation, lone),
+            )
 
         # Attach the post-fit aggregation kit (M-021/M-118). Unconditional —
         # including bootstrap fits, whose relay lives in _aggregate_compute

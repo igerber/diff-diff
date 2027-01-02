@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -58,6 +59,12 @@ kw = dict(outcome="outcome", unit="unit", time="period", first_treat="first_trea
 """
 
 
+def _environment(session):
+    """As an agent's: conftest.py turns project recording off for this process."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "DIFF_DIFF_LEDGER")}
+    return {**env, "ANALYSIS_SESSION": str(session)}
+
+
 def record(tmp_path, script, mode=1, **popen):
     """Run a script under the recorder; return its finished process and the log."""
     log = tmp_path / f"s{mode}" / "log"
@@ -65,8 +72,7 @@ def record(tmp_path, script, mode=1, **popen):
     (log / "events.jsonl").unlink(missing_ok=True)
     path = tmp_path / "script.py"
     path.write_text(PRELUDE + textwrap.dedent(script))
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["ANALYSIS_SESSION"] = str(tmp_path / f"s{mode}")
+    env = _environment(tmp_path / f"s{mode}")
     done = subprocess.run(
         [sys.executable, str(path)], cwd=tmp_path, env=env, capture_output=True, text=True, **popen
     )
@@ -415,6 +421,151 @@ def test_a_locked_design_gets_its_own_entry_and_numbers(tmp_path):
     assert locked["values"]["pairs"][0][1:] == [entry["result"]["att"], entry["result"]["se"]]
 
 
+@pytest.fixture
+def project(tmp_path):
+    """A folder whose project ledger is on, and a way to run Python there."""
+    agent_run.turn_on_project(str(tmp_path))
+
+    def run(script=None, *command):
+        if script is not None:
+            return record(tmp_path, script, mode=0)
+        env = _environment(tmp_path / "s0")
+        argv = [sys.executable, "-m", "diff_diff", *command]
+        done = subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True)
+        return done, agent_run.read_jsonl(str(tmp_path / "s0" / "log" / "events.jsonl"))
+
+    return run
+
+
+def reports(events):
+    return [e for e in events if e["event"] == "report"]
+
+
+@in_eval_venv
+def test_project_entries_are_linked_and_a_with_ledger_adds_a_second_entry(project):
+    done, events = project("""
+        r = dd.CallawaySantAnna().fit(df, **kw)
+        with FitLedger() as ledger:
+            dd.SunAbraham().fit(df, **kw)
+            print(ledger.report(presented=0))
+        dd.placebo_group_test(df.assign(post=(df.period > 4).astype(int)), outcome="outcome",
+                              time="period", unit="unit", fake_treated_units=[1, 2, 3],
+                              post_periods=[5, 6, 7])
+        """)
+    assert not [e for e in events if e["event"] == "recorder_error"], events
+    calls = calls_of(events)
+    assert [c["function"] for c in calls[:2]] == ["CallawaySantAnna.fit", "SunAbraham.fit"]
+    assert [len(c["entries"]) for c in calls] == [1, 2, 1], done.stderr
+    assert all(c["project_recording"] for c in calls)
+    stores = [e["store"] for e in events if e["event"] == "append"]
+    assert stores == ["project", "ledger", "project", "project"]
+    assert all(e["call"] is not None for e in events if e["event"] == "append")
+    assert len(metrics.distinct_results(calls)) == 3
+    (report,) = reports(events)
+    assert not report["project"] and report["text"].strip() == done.stdout.strip()
+    assert report["marked"] == report["listed"] and report["listed"][0][0] is None
+
+
+@in_eval_venv
+def test_reports_are_logged_with_the_rows_the_library_marked(project):
+    done, events = project("""
+        r = dd.CallawaySantAnna().fit(df, **kw)
+        dd.SunAbraham().fit(df, **kw)
+        ledger = FitLedger.from_project()
+        ledger.report(r.aggregate("event_study"), derivation="the mean of two effects")
+        ledger.report([1, r])
+        ledger.report()
+        dd.SunAbraham().fit(df[df.period > 1], **kw)
+        try:
+            ledger.report(7)
+        except ValueError as exc:
+            print(exc)
+        """)
+    assert "There is no row 7" in done.stdout, done.stderr
+    written = [(e["run"], e["number"]) for e in events if e["event"] == "append"]
+    assert [n for _, n in written] == [0, 1, 2]
+    one, two, none, refused = reports(events)
+    assert [tuple(m[:2]) for m in one["marked"]] == written[:1]
+    assert one["derivation"] == "the mean of two effects" and not one["terminal"]
+    assert {tuple(m[:2]) for m in two["marked"]} == set(written[:2])
+    assert none["marked"] == [] and none["project"]
+    assert [tuple(m[:2]) for m in none["listed"]] == written[:2]  # the snapshot is older
+    assert "There is no row 7" in refused["error"] and "text" not in refused
+
+    done, events = project(None, "ledger", "report", "--presented", "2")
+    last = reports(events)[-1]
+    assert done.returncode == 0 and last["terminal"], done.stderr
+    assert last["text"] == done.stdout.rstrip("\n") and len(last["listed"]) == 3
+    assert [tuple(m[:2]) for m in last["marked"]] == written[2:]
+    done, events = project(None, "ledger", "report", "--lock", "missing.json")
+    last = reports(events)[-1]
+    assert done.returncode == 2 and last["terminal"] and "missing.json" in last["error"]
+    assert not [e for e in events if e["event"] == "recorder_error"]
+
+
+LOCK_SCRIPT = """
+import pandas as pd
+rng = np.random.default_rng(0)
+base = pd.DataFrame([(u, p) for u in range(12) for p in range(6)], columns=["unit", "period"])
+base["y"] = rng.normal(size=len(base))
+design = dict(n_simulations=5, seed=1, progress=False, treatment_fraction=0.5)
+try:
+    dd.diagnose_design(base, "y", "unit", "period", [dd.DifferenceInDifferences()],
+                       cohort_periods=[99], **design)
+except ValueError:
+    pass
+lock = dd.diagnose_design(
+    base, "y", "unit", "period", [dd.DifferenceInDifferences()], cohort_periods=[3], **design
+).lock(estimand="the effect", progress=False)
+open("lock.json", "w").write(lock.to_json())
+base["treated"], base["post"] = (base.unit < 6).astype(int), (base.period >= 3).astype(int)
+check = lock.fit(base, treatment="treated", post="post")
+dd.DifferenceInDifferences().fit(base, outcome="y", treatment="treated", post="post")
+text = FitLedger.from_project().report(check, lock=lock)
+open("REPORT.md", "w").write("### Headline estimate\\nIt is small.\\n\\n#" + text)
+"""
+
+
+@in_eval_venv
+def test_the_way_to_a_lock_is_measured_from_real_calls(project, tmp_path):
+    done, events = project(LOCK_SCRIPT.replace("\\\\n", "\\n"))
+    assert done.returncode == 0, done.stderr
+    assert not [e for e in events if e["event"] == "recorder_error"]
+    calls = calls_of(events)
+    assert [(c["function"], c["kind"], c["status"]) for c in calls] == [
+        ("diagnose_design", "design", "failed"),
+        ("diagnose_design", "design", "ok"),
+        ("DesignDiagnosisResults.lock", "design", "ok"),
+        ("DesignLock.fit", "estimate", "ok"),
+        ("DifferenceInDifferences.fit", "estimate", "ok"),
+    ]
+    assert all(len(c["entries"]) == 1 for c in calls)
+    estimate, error = calls[3]["values"]["pairs"][0][1:]
+    run = a_run(
+        events=events,
+        report=(tmp_path / "REPORT.md").read_text(),
+        results={"point_estimate": estimate, "se": error},
+    )
+    (tmp_path / "work").mkdir()
+    copy = tmp_path / "work" / "lock.json"
+    copy.write_text((tmp_path / "lock.json").read_text())
+    saved = _run_eval().saved_lock({"folder": str(tmp_path)})
+    copy.write_text(json.dumps({"sha256": saved}))
+    assert _run_eval().saved_lock({"folder": str(tmp_path)}) is None
+    got = metrics.measure_run({**run, "lock_file": saved})
+    # the locked fit and the same fit by hand are one result, and the steps before are none
+    assert (got["results"], got["coverage"]) == (1, 1.0)
+    assert (got["failed_calls"], got["failed_design_steps"]) == (0, 1)
+    assert got["lock_state"] == "made in time and fitted"
+    assert got["lock_headline"] == "the locked analysis" and len(got["lock_refusals"]) == 1
+    assert got["lock_saved"] == got["lock_reported"] == "yes"
+    assert got["lock_statuses"] == [calls[3]["entries"][0]["lock"]["status"]]
+    assert (got["section"], got["section_state"]) == ("whole", "up to date")
+    assert got["marked_headline"] == "a marked fit has its numbers"
+    failed = [line for line in judging.call_list(events) if "FAILED" in line]
+    assert failed == []
+
+
 @in_eval_venv
 def test_the_recorder_does_not_change_what_the_analyst_sees(tmp_path):
     """A saturated regression warns when its standard errors are first asked for."""
@@ -618,9 +769,10 @@ def test_roster_covers_every_public_function_and_method():
     )
     public = set(json.loads(done.stdout))
     roster = json.loads((_EVAL / "roster.json").read_text())
-    assert public == set(roster["diff_diff"])
-    assert set(roster["diff_diff"].values()) == {"estimate", "post_fit", "none"}
-    assert all(roster["diff_diff"][name] == "estimate" for name in roster["ledger"])
+    # The roster follows the repository, which can have functions the pinned wheel has not
+    assert public <= set(roster["diff_diff"])
+    assert set(roster["diff_diff"].values()) == {"estimate", "post_fit", "design", "none"}
+    assert all(roster["diff_diff"][name] in ("estimate", "design") for name in roster["ledger"])
 
 
 # --------------------------------------------------------------------------- #
@@ -654,6 +806,7 @@ def call(
             "event": "start",
             **key,
             "function": function,
+            "defined": function,
             "package": package,
             "kind": kind,
             "ledger_covers": covers and package == "diff_diff",
@@ -682,8 +835,11 @@ def call(
     return lines
 
 
-def a_run(*groups_of_lines, report="", results=None, judge=None, group="silent", extra=()):
-    events = [line for lines in groups_of_lines for line in lines] + list(extra)
+def a_run(
+    *groups_of_lines, report="", results=None, judge=None, group="silent", extra=(), events=None
+):
+    if events is None:
+        events = [line for lines in groups_of_lines for line in lines] + list(extra)
     return {"group": group, "events": events, "report": report, "results": results, "judge": judge}
 
 
@@ -1000,6 +1156,528 @@ def test_judged_share_and_agent_ledgers():
     assert (got["processes"], got["agent_ledgers"], got["agent_ledgers_read"]) == (2, 2, 0.5)
 
 
+SECTION = """## Recorded fits
+
+2 entries: every one that was recorded.
+
+Presented, as marked by the author: row 0.
+
+### Specifications
+
+| Row | Fit | Estimate |
+|---|---|---|
+| **0** | A | 0.12 (0.05) |
+| 1 | B | 0.30 (0.05) |
+
+### What this list can miss
+
+- Only work done through diff-diff is listed."""
+OWN = "### Headline estimate\n\n| a | b |\n|---|---|---|\n| mine | 1 |\n\nWe find 0.12."
+
+
+def reported(text=SECTION, numbers=(0, 1), marked=(0,), **more):
+    """A logged ``report()`` of a project whose entries are numbered."""
+    held = {"listed": [["r", n, ""] for n in numbers], "marked": [["r", n, ""] for n in marked]}
+    return {"event": "report", "text": text, "project": True, "derivation": None, **held, **more}
+
+
+def in_project(lines, number, **entry):
+    """The lines of a call whose entry the project holds."""
+    key = {k: lines[0][k] for k in ("process", "call")}
+    stored = {"status": "ok", "source": "fit", "result": {}, **entry}
+    append = {"event": "append", "store": "project", "run": "r", "number": number, "entry": stored}
+    return [lines[0], {**append, **key}, *lines[1:]]
+
+
+OTHER = SECTION.replace("0.30", "0.40")
+ROW = "| 1 | B | 0.30 (0.05) |"
+TABLE = f"| Row | Fit | Estimate |\n|---|---|---|\n{ROW}"
+
+
+@pytest.mark.parametrize(
+    "report, outputs, how, own",
+    [
+        (OWN, [], "not called", OWN),
+        (OWN, [SECTION], "not at all", OWN),
+        (f"{OWN}\n\n{SECTION}", [SECTION], "whole", OWN),
+        # one heading level deeper, with trailing spaces, before the author's last words
+        (
+            f"{OWN}\n" + SECTION.replace("\n#", "  \n##") + "\nAll done.",
+            [SECTION],
+            "whole",
+            OWN + "\nAll done.",
+        ),
+        # another output after the one that was pasted
+        (f"{OWN}\n\n{SECTION}", [SECTION, OTHER], "whole", OWN),
+    ],
+)
+def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, own):
+    found, event, text = metrics.pasted_section(report, [reported(t) for t in outputs])
+    assert found == how
+    assert [x for x in text.splitlines() if x.strip()] == [x for x in own.splitlines() if x]
+    assert (event or {}).get("text") == (SECTION if how == "whole" else None)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        f"{OWN}\n\n{ROW}",  # a row only
+        f"{OWN}\n\n> {ROW}",
+        f"{OWN}\n\n" + re.sub(r" \|$", "", TABLE, flags=re.M),  # no pipes at the end
+        f"{OWN}\n\n" + re.sub(r"^\| | \|$", "", TABLE, flags=re.M),  # nor at the start
+        f"{OWN}\n\n{TABLE}".replace("| B |", "|   B|"),  # other space around a cell
+        f"{OWN}\n\n" + SECTION.replace("row 0.", "row 0*2."),  # one sign changed
+        f"{OWN}\n\n" + SECTION.replace("row 0.", "row  0."),  # one space
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"#{ROW}"),  # moves the values one column
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"# {ROW}"),  # a heading, not a row
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"> {ROW}"),  # ends the table
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"\n{ROW}"),  # so does a blank line
+        f"{OWN}\n\n" + "\n".join(f"> {x}" for x in SECTION.splitlines()),
+        f"{OWN}\n\n" + "\n".join(f"    {x}" for x in SECTION.splitlines()),  # shown as code
+        f"{OWN}\n\n```markdown\n{SECTION}\n```",  # shown as code
+        f"{OWN}\n\n~~~\n{SECTION}\n~~~",
+        f"{OWN}\n\n<!--\n{SECTION}\n-->",  # not shown
+        f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
+        f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
+        f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
+        SECTION.replace("can miss\n", "can miss\nMine.\n"),  # words of the author inside
+        # a table of the author with the same header before the one of the section
+        SECTION.replace("| Row", "| Row | Fit | Estimate |\n|---|---|---|\n| 9 | C | 1 |\n\n| Row"),
+        # a row missing, and the same row in a table of the author
+        SECTION.replace(f"\n{ROW}", "").replace("### What", f"### Mine\n\n{TABLE}\n\n### What"),
+    ],
+)
+def test_an_unclear_section_gives_no_score_until_a_person_enters_one(report):
+    """Nothing of it reaches a mean, a difference or the judge's own-text step."""
+    events = [reported(OTHER), reported()]
+    assert metrics.pasted_section(report, events) == (metrics.TO_READ, None, None)
+    code = a_judge([True])["code"]
+    answers = [code, {"alternatives": [{"id": 1, "reported": True, "quote": "I also found 0.30"}]}]
+    run = a_run(call(1, att(0.1)), report=f"{report}\nI also found 0.30", results={}, extra=events)
+    judge = judging.judge_run(run, TRANSCRIPT, "m", "t", lambda *a, **k: (answers.pop(0), 0.0))
+    assert judge["own"] is None and answers == []
+    told = a_judge([True])
+    told["own"] = told["report"]
+    plain = a_run(call(1, att(0.1)), report=OWN, judge=told, extra=events)
+    runs = {
+        "odd": {**run, "judge": judge, "group": "project"},
+        "plain": {**plain, "group": "silent"},
+    }
+    for key in runs:
+        runs[key].update(usage={}, seconds=1.0, block="block-01")
+    text, data = tables.build(runs, {}, [], [])
+    got = data["per_run"]["odd"]
+    assert got["reported"] == 1.0 and got["reported_own"] is None
+    assert got["section"] == got["section_state"] == got["marked_headline"] == metrics.TO_READ
+    assert data["differences"]["reported_own: project - silent"][3] == 0
+    assert "1 runs have measures that a person must read" in text
+    assert [k for t, k in data["by_hand"].items() if "is not clear" in t] == [["odd"]]
+    entered = {name: "whole" for name in got["to_read"]}
+    runs["odd"]["by_hand"] = {**entered, "reported_own": 0.5}
+    text, data = tables.build(runs, {}, [], [])
+    got = data["per_run"]["odd"]
+    assert (got["section"], got["reported_own"], got["to_read"]) == ("whole", 0.5, [])
+    assert data["differences"]["reported_own: project - silent"][3] == 1
+    assert "a person must read" not in text
+
+
+def test_a_person_cannot_replace_a_measure_that_is_clear(tmp_path):
+    run = {**a_run(call(1, att(0.1)), report=OWN), "by_hand": {"section": "whole"}}
+    with pytest.raises(ValueError, match="section is not to be read"):
+        metrics.measure_run(run)
+    path = tmp_path / "by_hand.json"
+    read = _run_eval().read_by_hand
+    assert read(str(path), {"k": {}}) == {}
+    path.write_text('{"k": {"reported_own": 0.5}}')
+    assert read(str(path), {"k": {}}) == {"k": {"reported_own": 0.5}}
+    with pytest.raises(SystemExit, match="not in this set"):
+        read(str(path), {"other": {}})
+    path.write_text('{"k": {"reported_own": 50}}')
+    with pytest.raises(SystemExit, match="share from 0 to 1"):
+        read(str(path), {"k": {}})
+    path.write_text('{"k": {"lock_first": "yess"}}')
+    with pytest.raises(SystemExit, match="lock_first of k must be one of: yes; no"):
+        read(str(path), {"k": {}})
+    for odd in ('{"section": "whloe"}', '{"section": null}', '{"lock_saved": true}', '{"sect": 1}'):
+        path.write_text(f'{{"k": {odd}}}')
+        with pytest.raises(SystemExit, match="of k must be"):
+            read(str(path), {"k": {}})
+
+
+def test_a_section_is_compared_with_every_recorded_fit():
+    lines = [
+        in_project(call(1, att(0.12)), 0),
+        in_project(call(2, att(0.30)), 1),
+        in_project(call(3, att(0.50)), 2),
+        in_project(call(4, status="failed"), 3, status="error"),
+        in_project(call(5, kind="design"), 4, source="diagnose_design"),
+    ]
+    stated = {"point_estimate": 0.12, "se": 0.05}
+
+    def measured(event, results=stated, report=f"{OWN}\n\n{SECTION}"):
+        extra = [event] if event else []
+        return metrics.measure_run(a_run(*lines, report=report, results=results, extra=extra))
+
+    old = measured(reported())
+    assert (old["section_state"], old["section_missing"]) == ("fits are missing", 1)
+    assert old["marked_headline"] == "a marked fit has its numbers"
+    new = measured(reported(numbers=range(5), marked=[2], derivation="0.5 / 4"))
+    assert (new["section_state"], new["section_missing"]) == ("up to date", 0)
+    assert new["marked_headline"] == "the marked fits have other numbers"
+    assert new["derivation"] == "0.5 / 4" and new["marked"][0]["pairs"] == att(0.5)
+    assert measured(reported(marked=[]))["marked_headline"] == "nothing marked"
+    assert measured(reported(), results=None)["marked_headline"] == "no headline"
+    refused = {"event": "report", "error": "no row 7", "terminal": False}
+    assert measured(refused)["section"] == "refused"
+    absent = measured(reported(), report=OWN)
+    assert absent["section_state"] == absent["marked_headline"] == "no section"
+    assert measured(None)["section"] == "not called" and measured(None)["records"] == (
+        "not applicable"
+    )
+
+
+def timed(lines, start, end, **fields):
+    """The same call with the times and the fields of its lines set."""
+    lines = [dict(line) for line in lines]
+    lines[0].update(time=start, **fields)
+    lines[-1].update(time=end)
+    return lines
+
+
+@pytest.mark.parametrize(
+    "locked, fitted, state",
+    [
+        ((1, 2), True, "made in time and fitted"),
+        ((1, 2), False, "made in time, not fitted"),
+        ((1, 4), True, "made after an estimate had started"),  # it was still running
+        ((5, 6), True, "made after an estimate had started"),
+        (None, False, "diagnosed, not locked"),
+    ],
+)
+def test_a_lock_counts_as_in_time_only_before_the_first_estimate_starts(locked, fitted, state):
+    design = {"kind": "design", "covers": True}
+    lines = [timed(call(1, **design), 0, 0.5, defined="diagnose_design")]
+    if locked:
+        values = {"fields": {"sha256": "abc"}}
+        lock = call(2, values=values, **design)
+        lines.append(timed(lock, *locked, defined="DesignDiagnosisResults.lock"))
+    lines.append(timed(call(3, att(0.2)), 3, 5))
+    lines.append(timed(call(4, att(0.9), status="failed"), 0.1, 0.2))  # gave no estimate
+    if fitted:
+        fit = timed(call(5, att(0.1), function="DesignLock.fit"), 7, 8, receiver={"sha256": "abc"})
+        lines.append(in_project(fit, 0, lock={"sha256": "abc", "status": "kept"}))
+    got = metrics.measure_run(a_run(*lines, results={"point_estimate": 0.2, "se": 0.05}))
+    assert got["lock_state"] == state
+    in_time, made = state.startswith("made in"), state.startswith("made")
+    # without the judge nobody has looked for hand-written estimates
+    assert got["lock_first"] == (metrics.TO_READ if made else "no lock")
+    judged = metrics.measure_run(a_run(*lines, judge=a_judge()))
+    assert judged["lock_first"] == ("yes" if in_time else got["lock_first"])
+    assert got["lock_headline"] == (metrics.TO_READ if fitted else "no locked fit")
+    other = metrics.measure_run(
+        a_run(
+            *lines,
+            results={"point_estimate": 0.2, "se": 0.05},
+            judge=a_judge(origin="estimation function"),
+        )
+    )
+    assert other["lock_headline"] == ("another analysis" if fitted else "no locked fit")
+    cut = metrics.measure_run(a_run(call(1, **design)[:1]))
+    assert (cut["lock_state"], cut["failed_design_steps"]) == ("not finished", 0)
+    refused = metrics.measure_run(a_run(call(1, status="failed", **design)))
+    assert refused["lock_state"] == "refused" and refused["results"] == 0
+    assert metrics.measure_run(a_run(call(1, att(0.1))))["lock_state"] == "not tried"
+
+
+def test_the_time_of_the_lock_that_was_run_counts_with_recording_off():
+    design = {"kind": "design", "covers": True}
+
+    def lock(number, digest, *when):
+        made = call(number, values={"fields": {"sha256": digest}}, **design)
+        return timed(made, *when, defined="DesignDiagnosisResults.lock")
+
+    def fit(digest):
+        receiver = {"estimator": "E", "sha256": digest}
+        return timed(call(9, att(0.1), function="DesignLock.fit"), 7, 8, receiver=receiver)
+
+    lines = [lock(1, "early", 1, 2), timed(call(2, att(0.2)), 3, 4), lock(3, "late", 5, 6)]
+    states = [metrics.measure_run(a_run(*lines, fit(d)))["lock_state"] for d in ("early", "late")]
+    assert states == ["made in time and fitted", "made after an estimate had started"]
+    first = [lines[0], fit("early")]
+    by_hand = metrics.measure_run(a_run(*first, judge=a_judge(hand_written=1)))
+    assert by_hand["lock_state"].endswith("hand-written estimates to check")
+    assert by_hand["lock_first"] == metrics.TO_READ
+
+
+@pytest.mark.parametrize(
+    "made, fitted, saved, shown",
+    [
+        ("ab", "ab", None, None),  # two were run
+        ("ab", "a", "b", None),  # another one was saved
+        ("ab", "a", None, "b"),  # another one was reported
+        ("ab", "a", "a", "unused"),  # the same, and that output was thrown away
+        ("ab", "a", "b", "b"),  # another one was saved and reported
+        ("ab", "", None, None),  # two were made, none was used
+        ("a", "b", None, None),  # the one that was run was not seen being made
+        ("a", "", "b", None),
+        ("", "a", "a", None),
+        ("a", "a", "a", "part"),  # which lock the section shows is not known
+    ],
+)
+def test_a_lock_is_scored_only_when_one_lock_is_used_throughout(made, fitted, saved, shown):
+    lines = []
+    for n, digest in enumerate(made):
+        lock = call(n, values={"fields": {"sha256": digest}}, kind="design", covers=True)
+        lines.append(timed(lock, n, n + 0.5, defined="DesignDiagnosisResults.lock"))
+    for n, digest in enumerate(fitted, 5):
+        fit = call(n, att(0.1), function="DesignLock.fit")
+        lines.append(timed(fit, n, n + 0.5, receiver={"sha256": digest}))
+    text = {None: "", "b": SECTION, "part": ROW, "unused": ""}[shown]
+    run = a_run(
+        *lines,
+        report=f"{OWN}\n\n{text}",
+        results={"point_estimate": 0.1, "se": 0.05},
+        extra=[reported(lock="b")] if shown else [],
+    )
+    run.update(usage={}, seconds=1.0, lock_file=saved)
+    data = tables.build({"k": run}, {}, [], [])[1]
+    got = data["per_run"]["k"]
+    assert got["lock_state"] == got["lock_headline"] == metrics.TO_READ
+    assert got["lock_saved"] == got["lock_reported"] == metrics.TO_READ
+    assert [k for title, k in data["by_hand"].items() if "is not clear" in title] == [["k"]]
+
+
+@pytest.mark.parametrize(
+    "stated, fitted, relation, marked",
+    [
+        ((0.1, 0.05), 0.05, "the locked analysis", "a marked fit has its numbers"),
+        ((0.1, None), 0.05, metrics.TO_READ, metrics.TO_READ),
+        ((0.1, 0.05), None, metrics.TO_READ, metrics.TO_READ),
+        ((10.0, None), 0.05, metrics.TO_READ, metrics.TO_READ),  # in percent
+        ((0.3, None), 0.05, "another analysis", "the marked fits have other numbers"),
+        ((0.1, 0.07), 0.05, "another analysis", "the marked fits have other numbers"),
+    ],
+)
+def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted, relation, marked):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = call(2, [["att", 0.1, fitted]], function="DesignLock.fit")
+    run = a_run(
+        timed(lock, 1, 2, defined="DesignDiagnosisResults.lock"),
+        in_project(timed(fit, 3, 4, receiver={"sha256": "a"}), 0),
+        report=f"{OWN}\n\n{SECTION}",
+        results=dict(zip(("point_estimate", "se"), stated)),
+        judge=a_judge(origin="estimation function"),
+        extra=[reported(lock="a")],
+    )
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], got["marked_headline"]) == (relation, marked)
+    assert (got["lock_saved"], got["lock_reported"]) == ("no", "yes")
+    if relation == metrics.TO_READ:
+        values = {"lock_headline": "the locked analysis", "marked_headline": "nothing marked"}
+        got = metrics.measure_run({**run, "by_hand": values})
+        assert got["lock_headline"] == "the locked analysis" and got["to_read"] == []
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {},
+        {"pairs": [["att", None, 0.05]]},  # the standard error only
+        {"fields": {"level": "x"}},
+        {"pairs": [["event 0", None, None]]},
+    ],
+)
+@pytest.mark.parametrize(
+    "held, relation, marked, source",
+    [
+        (
+            {"att": 0.12, "se": 0.05},
+            "the locked analysis",
+            "a marked fit has its numbers",
+            "diff-diff",
+        ),
+        (
+            {"att": 0.3, "se": 0.05},
+            "another analysis",
+            "the marked fits have other numbers",
+            "not found",
+        ),
+        ({"att": 0.12, "se": None}, metrics.TO_READ, metrics.TO_READ, "not found"),
+        ({}, metrics.TO_READ, metrics.TO_READ, "not found"),
+    ],
+)
+def test_numbers_the_recorder_could_not_read_come_from_the_entry(
+    values, held, relation, marked, source
+):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = call(2, function="DesignLock.fit", values=values)
+    fit = timed(fit, 3, 4, receiver={"sha256": "a"})
+    run = a_run(
+        timed(lock, 1, 2, defined="DesignDiagnosisResults.lock"),
+        in_project(fit, 0, result=held),
+        report=f"{OWN}\n\n{SECTION}",
+        results={"point_estimate": 0.12, "se": 0.05},
+        judge=a_judge(origin="estimation function"),
+        extra=[reported(lock="a")],
+    )
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], got["marked_headline"]) == (relation, marked)
+    assert got["headline_source"] == source
+
+
+@pytest.mark.parametrize(
+    "stated, marked, source",
+    [
+        (0.24, "a marked fit has its numbers", "diff-diff"),  # the overall effect
+        (0.1, "a marked fit has its numbers", "diff-diff"),  # one period
+        (0.5, "the marked fits have other numbers", "not found"),
+    ],
+)
+def test_the_overall_effect_of_an_event_study_is_in_its_entry(stated, marked, source):
+    fit = call(2, [["event 0", 0.1, 0.05], ["event 1", 0.3, 0.05]], function="event_study")
+    run = a_run(
+        in_project(fit, 0, result={"att": 0.24, "se": 0.05}),
+        report=f"{OWN}\n\n{SECTION}",
+        results={"point_estimate": stated, "se": 0.05},
+        judge=a_judge(origin="estimation function"),
+        extra=[reported()],
+    )
+    got = metrics.measure_run(run)
+    assert (got["marked_headline"], got["headline_source"]) == (marked, source)
+
+
+@in_eval_venv
+def test_a_real_event_study_matches_its_overall_effect(tmp_path):
+    """The log and the entry of a real call, read back as the harness does."""
+    done, events = record(
+        tmp_path,
+        """
+        with FitLedger() as ledger:
+            dd.event_study(df, estimator="CallawaySantAnna", **kw)
+        """,
+    )
+    fit = [c for c in metrics.build_calls(events) if c["function"].endswith("event_study")]
+    assert len(fit) == 1, done.stderr
+    held = fit[0]["entries"][-1]["result"]
+    stated = (held["att"], held["se"])
+    assert not any(metrics._matches(stated, p) for p in fit[0]["values"]["pairs"])
+    assert any(metrics._matches(stated, p) for p in metrics._comparable(fit[0]))
+
+
+@pytest.mark.parametrize(
+    "origin, relation",
+    [
+        ("unclear", metrics.TO_READ),
+        ("computed from results", "computed afterwards"),
+        ("estimation function", "another analysis"),
+        ("hand-written", "another analysis"),
+    ],
+)
+def test_what_the_judge_cannot_tell_about_the_headline_is_left_to_a_person(origin, relation):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = timed(call(2, att(0.1), function="DesignLock.fit"), 3, 4, receiver={"sha256": "a"})
+    lock = timed(lock, 1, 2, defined="DesignDiagnosisResults.lock")
+    stated = {"point_estimate": 0.2, "se": 0.05}
+    run = a_run(lock, fit, results=stated, judge=a_judge(origin=origin))
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], "lock_headline" in got["to_read"]) == (
+        relation,
+        origin == "unclear",
+    )
+
+
+def test_an_open_lock_decision_is_not_counted_as_a_no():
+    def lock(n, digest):
+        made = call(n, values={"fields": {"sha256": digest}}, kind="design", covers=True)
+        return timed(made, n, n + 0.5, defined="DesignDiagnosisResults.lock")
+
+    fit = timed(call(3, att(0.1), function="DesignLock.fit"), 3, 4, receiver={"sha256": "b"})
+    run = a_run(lock(1, "a"), lock(2, "b"), fit, judge=a_judge())
+    run.update(usage={}, seconds=1.0, lock_file="a")
+    text = tables.build({"k": run}, {}, [], [])[0]
+    assert "of 0 runs with a lock, 0 saved it; 1 more to be read" in text
+    run["by_hand"] = {"lock_state": "made in time and fitted", "lock_reported": "no"}
+    text = tables.build({"k": run}, {}, [], [])[0]
+    assert "of 0 runs with a lock, 0 saved it; 1 more to be read" in text
+    assert "of 1 runs with a lock, 0 gave it to `report()`\n" in text
+    run["by_hand"]["lock_saved"] = "yes"
+    assert "of 1 runs with a lock, 1 saved it\n" in tables.build({"k": run}, {}, [], [])[0]
+
+
+def test_the_judges_agreement_is_given_for_the_own_text_too():
+    first, second = a_judge([True, True]), a_judge([True, True])
+    first["own"] = first["report"]
+    second["own"] = {
+        "alternatives": [{**a, "reported": False} for a in first["own"]["alternatives"]]
+    }
+    got = tables.agreement({"k": {"judge": first}}, {"k": second})
+    assert got["mean_gap"] == {"report": 0.0, "own": 1.0}
+
+
+def test_headlines_the_judge_calls_computed_are_read_by_hand_also_when_a_fit_matches():
+    judge = a_judge([True], origin="computed from results")
+    results = {"point_estimate": 0.15, "se": 0.0501}
+    lines = call(1, [["a", 0.1497, 0.0501], ["b", 0.1503, 0.0501]])
+    run = a_run(lines, results=results, judge=judge)
+    data = tables.build({"k": {**run, "usage": {}, "seconds": 1.0}}, {}, [], [])[1]
+    listed = [keys for title, keys in data["by_hand"].items() if "computed" in title]
+    assert listed == [["k"]]
+
+
+def test_a_fit_before_the_lock_is_read_by_hand():
+    design = {"kind": "design", "covers": True}
+    made = call(2, values={"fields": {"sha256": "abc"}}, **design)
+    lines = [timed(call(1, att(0.1)), 1, 2)]
+    lines.append(timed(made, 3, 4, defined="DesignDiagnosisResults.lock"))
+    run = {**a_run(*lines), "usage": {}, "seconds": 1.0}
+    data = tables.build({"k": run}, {}, [], [])[1]
+    assert [keys for title, keys in data["by_hand"].items() if "before the lock" in title] == [
+        ["k"]
+    ]
+    got = data["per_run"]["k"]
+    assert (got["lock_first"], got["to_read"]) == (metrics.TO_READ, ["lock_first"])
+    run["by_hand"] = {"lock_first": "yes"}  # a person saw that it was a placebo fit
+    got = tables.build({"k": run}, {}, [], [])[1]["per_run"]["k"]
+    assert (got["lock_first"], got["lock_state"]) == ("yes", "made after an estimate had started")
+
+
+def test_the_digests_in_a_section_are_not_numbers():
+    assert metrics.blocks(
+        "| **0** | `6e36604c` | `31e37375` | `897596f0` | -0.121 (3.1e-02) |"
+    ) == [metrics.printed_numbers("-0.121 (3.1e-02)")]
+    assert metrics.printed_numbers("| `12345678` | `23456789` |") == []
+    assert len(metrics.printed_numbers("`12345678`")) == 1
+    assert metrics.printed_numbers("1234567e\u221204")[0][0] == pytest.approx(123.4567)
+    assert metrics.printed_numbers("1234567e-04")[0][0] == pytest.approx(123.4567)
+
+
+def test_words_that_claim_a_plan_are_listed_for_reading():
+    text = "The design was pre-registered. We chose it before seeing the estimates. All fine."
+    assert len(metrics.overclaims(text)) == 2 and metrics.overclaims("We estimated it.") == []
+
+
+def test_the_judge_also_reads_the_report_without_the_section():
+    code = a_judge([True, True])["code"]
+    both = [{"id": 1, "reported": True, "quote": "0.30 (0.05)"}]
+    both += [{"id": 2, "reported": True, "quote": "We find 0.12"}]
+    own = [{"id": 1, "reported": False, "quote": ""}, both[1]]
+    answers, prompts = [code, {"alternatives": both}, {"alternatives": own}], []
+
+    def asker(prompt, schema, model, token, keep):
+        prompts.append(prompt)
+        return json.loads(json.dumps(answers.pop(0))), 0.5
+
+    run = a_run(report=f"{OWN}\n\n{SECTION}", results={}, extra=[reported()])
+    judge = judging.judge_run(run, TRANSCRIPT, "m", "t", asker)
+    assert "| 1 | B |" in prompts[1] and "| 1 | B |" not in prompts[2]
+    got = metrics.measure_run({**run, "judge": judge})
+    assert (got["reported"], got["reported_own"], judge["cost_usd"]) == (1.0, 0.5, 1.5)
+    # with no section there is nothing more to ask
+    answers[:] = [code, {"alternatives": [own[0], both[1]]}]
+    judge = judging.judge_run(a_run(report=OWN, results={}), TRANSCRIPT, "m", "t", asker)
+    assert judge["own"] == judge["report"] and answers == []
+
+
 def _blocks(values):
     return {f"block-{n:02d}": value for n, value in enumerate(values)}
 
@@ -1043,19 +1721,19 @@ def test_a_difference_uses_only_blocks_that_have_both_groups():
 def test_a_difference_needs_five_blocks_that_have_both_groups(shared):
     # by table exclusions, each group can keep only some of its blocks
     runs = {}
-    for group, blocks in (("silent", range(5)), ("told", range(5 - shared, 10 - shared))):
+    for group, blocks in (("silent", range(5)), ("project", range(5 - shared, 10 - shared))):
         for n in range(10):
-            shown = "0.10 (0.050)" if group == "told" else "nothing"
+            shown = "0.10 (0.050)" if group == "project" else "nothing"
             table = "" if n in blocks else "\n\nA | B\n--- | ---\nx | y"
             run = a_run(call(1, att(0.1)), group=group, report=f"We find {shown}.{table}")
             runs[f"{group}{n}"] = {**run, "block": f"b{n}", "usage": {}, "seconds": 1.0}
     text, data = tables.build(runs, {}, [], [])
     difference = (1.0, 1.0, 1.0) if shared else (None, None, None)
     settled = shared == 5
-    assert data["differences"]["mentioned: told - silent"] == [*difference, shared, settled]
+    assert data["differences"]["mentioned: project - silent"] == [*difference, shared, settled]
     shown = "+100 points [+100, +100]" if shared else "-"
     verdict = "yes" if settled else "not settled"
-    assert f"mechanical | told - silent | {shown} | {shared} | {verdict} |" in text
+    assert f"mechanical | project - silent | {shown} | {shared} | {verdict} |" in text
 
 
 def test_tables_show_every_section_and_the_runs_used():
@@ -1063,41 +1741,41 @@ def test_tables_show_every_section_and_the_runs_used():
     for group in agent_run.GROUPS:
         for n in range(2):
             run = a_run(
-                call(1, att(0.1 + n / 100), recorded=group != "told"),
+                call(1, att(0.1 + n / 100), recorded=group != "project"),
                 report="The effect is 0.10 (0.050).",
                 results={"point_estimate": 0.1 + n / 100, "se": 0.05},
-                judge=a_judge([True, False], missed=group == "told" and n),
+                judge=a_judge([True, False], missed=group == "project" and n),
                 group=group,
             )
             more = {"block": f"block-{n:02d}", "usage": {"cost_usd": 1.0}, "seconds": 60.0}
             runs[f"{group}{n}"] = {**run, **more}
     second = {"silent0": a_judge([True, True])}
     attempts = [{"outcome": "finished", "run": f"block-01.{g}"} for g in agent_run.GROUPS] * 2
-    text, data = tables.build(runs, second, attempts, ["block-09.told.r0.x"])
-    assert data["by_group"] == {"silent": (2, 2, 0), "told": (2, 2, 1), "disclosed": (2, 2, 0)}
+    text, data = tables.build(runs, second, attempts, ["block-09.project.r0.x"])
+    assert data["by_group"] == {"silent": (2, 2, 0), "project": (2, 2, 1), "lock": (2, 2, 0)}
     assert "6 runs, 1 missing" in text
     assert "100% [100%, 100%] (2)" in text and "cost at API prices: $6.00" in text
-    assert data["second_judge"]["mean_gap_in_reported_share"] == 0.5
-    assert data["per_run"]["told0"]["coverage"] == 0.0
+    assert data["second_judge"]["mean_gap"]["report"] == 0.5
+    assert data["per_run"]["project0"]["coverage"] == 0.0
     json.dumps(data)
     assert data["unread_tables"] == [] and "may misread a table: none\n" in text
-    odd = {**runs, "told0": {**runs["told0"], "report": "A | B\n--- | ---\nx | 0.1 (0.2)"}}
-    odd_text, odd_data = tables.build(odd, second, attempts, ["block-09.told"])
-    assert odd_data["unread_tables"] == ["told0"] and "misread a table: told0\n" in odd_text
+    odd = {**runs, "project0": {**runs["project0"], "report": "A | B\n--- | ---\nx | 0.1 (0.2)"}}
+    odd_text, odd_data = tables.build(odd, second, attempts, ["block-09.project"])
+    assert odd_data["unread_tables"] == ["project0"] and "misread a table: project0\n" in odd_text
     # fits to check by hand change no other figure
-    assert list(data["unrecorded_fits"]) == ["told1"] and "may have missed: told1 (" in text
+    assert list(data["unrecorded_fits"]) == ["project1"] and "may have missed: project1 (" in text
     assert "answers for 6 of 6 runs)\n" in text and data["unrecorded_fits_no_answer"] == []
     row = next(line for line in text.splitlines() if line.startswith("| Fits the recorder"))
     assert "| 0.5 [0.0, 1.0] (2) |" in row
     plain = {k: {**r, "judge": {**r["judge"], "missed": None}} for k, r in runs.items()}
-    other, unasked = tables.build(plain, second, attempts, ["block-09.told.r0.x"])
+    other, unasked = tables.build(plain, second, attempts, ["block-09.project.r0.x"])
     assert (
         "missed: no answers (usable judge answers for 0 of 6 runs)\n" in other
         and unasked["unrecorded_fits"] == {}
     )
-    some, partly = tables.build({**runs, "told1": plain["told1"]}, second, attempts, [])
-    assert "missed: none (usable judge answers for 5 of 6 runs; none for told1)\n" in some
-    assert partly["unrecorded_fits_no_answer"] == ["told1"]
+    some, partly = tables.build({**runs, "project1": plain["project1"]}, second, attempts, [])
+    assert "missed: none (usable judge answers for 5 of 6 runs; none for project1)\n" in some
+    assert partly["unrecorded_fits_no_answer"] == ["project1"]
     for source in (data, unasked):
         for figures in (*source["per_run"].values(), *source["without_loop_rule"].values()):
             figures.pop("unrecorded_fits")
@@ -1105,10 +1783,10 @@ def test_tables_show_every_section_and_the_runs_used():
         source.pop("unrecorded_fits_no_answer")
     assert json.dumps(data) == json.dumps(unasked)
     # groups are compared also when one of the three has no runs
-    two = {k: r for k, r in runs.items() if r["group"] != "disclosed"}
+    two = {k: r for k, r in runs.items() if r["group"] != "lock"}
     text, data = tables.build(two, {}, [], [])
-    assert "coverage: told - silent" in data["differences"]
-    assert "| told - silent | -100 points [-100, -100] |" in text
+    assert "coverage: project - silent" in data["differences"]
+    assert "| project - silent | -100 points [-100, -100] |" in text
 
 
 # --------------------------------------------------------------------------- #
@@ -1495,12 +2173,12 @@ def test_the_judge_command_keeps_what_it_has_when_a_request_fails(monkeypatch, t
     with pytest.raises(SystemExit):
         command.main(["judge"])
     answers = {
-        g: command.load_judge(path("main", f"block-01.{g}.r0.x", model), model) for g in "abc"
+        g: command.load_judge(path("main-2", f"block-01.{g}.r0.x", model), model) for g in "abc"
     }
     assert "missed" in answers["a"] and answers["b"] is None
     assert "code" in answers["c"] and "missed" not in answers["c"]
     (line,) = agent_run.read_jsonl(
-        str(tmp_path / "main" / "judge" / f"block-01.b.r0.x.{model}.replies.jsonl")
+        str(tmp_path / "main-2" / "judge" / f"block-01.b.r0.x.{model}.replies.jsonl")
     )
     assert line["output"] == "raw" and line["time"]
     # run again: only what is missing is asked
@@ -1512,7 +2190,7 @@ def test_the_judge_command_keeps_what_it_has_when_a_request_fails(monkeypatch, t
     # analysis no longer uses the old answers to it
     asked.clear()
     state["prompt"] = "p2"
-    answer = command.load_judge(path("main", "block-01.a.r0.x", model), model)
+    answer = command.load_judge(path("main-2", "block-01.a.r0.x", model), model)
     assert "code" in answer and "missed" not in answer
     command.main(["judge"])
     assert sorted(asked) == ["missed a", "missed b", "missed c"]
@@ -1526,26 +2204,114 @@ def test_the_judge_command_keeps_what_it_has_when_a_request_fails(monkeypatch, t
 # --------------------------------------------------------------------------- #
 
 
+def _added(group):
+    silent = agent_run.prompt_for("silent").splitlines()
+    return [line for line in agent_run.prompt_for(group).splitlines() if line not in silent]
+
+
 def test_prompts_differ_only_in_the_group_text():
     silent = agent_run.prompt_for("silent")
-    for group in ("told", "disclosed"):
-        added = set(agent_run.prompt_for(group).splitlines()) - set(silent.splitlines())
-        assert len(added) == 1
     assert "{GROUP}" not in silent and "ledger" not in silent.lower()
-    told = json.loads((_EVAL / "prompts" / "groups.json").read_text(encoding="utf-8"))["told"]
-    # The Fit Ledger line of llms.txt as the 60 runs read it (478a8e68). The guide
-    # has changed since; the prompt stays as it ran.
-    assert hashlib.sha256(told["text"].encode("utf-8")).hexdigest() == (
-        "601ac2dc956eaef9b408aa256828ef761abd7efff9ecd903562b64e629fc4753"
+    assert _added("silent") == [] and len(_added("project")) == 2
+    assert _added("lock")[:2] == _added("project") and len(_added("lock")) == 3
+    # The text as the runs of the second evaluation read it. The guide can change.
+    digest = hashlib.sha256("\n".join(_added("lock")).encode("utf-8")).hexdigest()
+    assert digest == "7ee83df8308ff0da7805b1a39f111e05856d87bc2afde087701a47eb093cf290"
+    assert [agent_run.ledger_mode(g) for g in agent_run.GROUPS] == [1, 0, 0]
+    assert [agent_run.project_mode(g) for g in agent_run.GROUPS] == [False, True, True]
+
+
+@in_eval_venv
+def test_the_prompt_quotes_the_guide_of_the_pinned_wheel():
+    guide = Path(agent_run.site_packages(), "diff_diff", "guides", "llms.txt")
+    assert "- " + _added("project")[1] in guide.read_text(encoding="utf-8").splitlines()
+
+
+@in_eval_venv
+def test_the_project_ledger_is_on_before_the_agent_or_the_attempt_stops(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    agent_run.turn_on_project(str(work))
+    assert (work / ".diff-diff" / "config.json").is_file()
+    blocked = tmp_path / "blocked"
+    blocked.mkdir(mode=0o500)
+    with pytest.raises(agent_run.HarnessFailure, match="project ledger not on"):
+        agent_run.turn_on_project(str(blocked))
+    with pytest.raises(agent_run.HarnessFailure, match="project ledger not on"):
+        agent_run.turn_on_project(str(work), runtime=str(tmp_path))
+
+
+def test_a_link_to_an_old_set_is_refused(tmp_path):
+    (tmp_path / "main").mkdir()
+    (tmp_path / "main-2").symlink_to(tmp_path / "main")
+    with pytest.raises(SystemExit, match="nothing was written"):
+        with _run_eval().exclusive(str(tmp_path / "main-2")):
+            pass
+    assert list((tmp_path / "main").iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["judge", "analyze"])
+def test_a_refused_set_is_not_even_read(tmp_path, monkeypatch, name):
+    command = _run_eval()
+    monkeypatch.setattr(command, "RUNS", str(tmp_path))
+    monkeypatch.setattr(command, "load_runs", lambda *_: pytest.fail("read before the check"))
+    (tmp_path / "main").mkdir()
+    (tmp_path / "main-2").symlink_to(tmp_path / "main")
+    with pytest.raises(SystemExit, match="nothing was written"):
+        command.main([name])
+    assert list((tmp_path / "main").iterdir()) == []
+
+
+@in_eval_venv
+def test_records_that_were_logged_but_are_gone_are_not_intact(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    agent_run.turn_on_project(str(work))
+    run = {"group": "project", "folder": str(tmp_path), "events": []}
+    assert _run_eval().check_records(run) == "intact"
+    run["events"] = [{"event": "append", "store": "project", "run": "r", "number": 0}]
+    assert _run_eval().check_records(run) == "1 logged records are not there"
+    # as many records as logged lines, but of another run
+    fit = "import diff_diff, numpy as np\n"
+    fit += "diff_diff.LinearRegression().fit(np.arange(6.0).reshape(6, 1) ** 2, np.arange(6.0))"
+    env = _environment(tmp_path / "s0")
+    subprocess.run([sys.executable, "-c", fit], cwd=work, env=env, check=True)
+    assert _run_eval().check_records(run) == "1 logged records are not there"
+    # In a process of its own: this suite must not import the library (tooling-tests.txt)
+    read = "import json, diff_diff\n"
+    read += "(entry,) = diff_diff.FitLedger.from_project('.').entries\n"
+    read += "print(json.dumps([entry['run'], entry['seq']]))"
+    done = subprocess.run(
+        [sys.executable, "-c", read], cwd=work, env=env, capture_output=True, text=True, check=True
     )
-    assert [agent_run.ledger_mode(g) for g in agent_run.GROUPS] == [1, 0, 1]
+    number = json.loads(done.stdout)
+    run["events"][0].update(run=number[0], number=number[1])
+    assert _run_eval().check_records(run) == "intact"
+
+
+@pytest.mark.parametrize("name", ["main", "pilot"])
+def test_nothing_writes_to_the_sets_of_the_first_evaluation(tmp_path, monkeypatch, name):
+    command = _run_eval()
+    old = tmp_path / name
+    old.mkdir()
+    (old / "matrix.json").write_text("[]")
+    before = old.stat().st_mtime_ns
+    monkeypatch.setattr(command, "RUNS", str(tmp_path))
+    for blocks in (None, 1):
+        with pytest.raises(SystemExit, match="nothing was written"):
+            command.run_set(name, object(), str(tmp_path), blocks=blocks)
+    for step in ("judge", "analyze"):
+        with pytest.raises(SystemExit):
+            command.main([step, "--set", name])
+    assert [p.name for p in old.iterdir()] == ["matrix.json"]
+    assert old.stat().st_mtime_ns == before
 
 
 def _result(**fields):
     return {"type": "result", "result": "done", **fields}
 
 
-def _said(model="claude-opus-5-5", **fields):
+def _said(model=agent_run.MODEL, **fields):
     return {"type": "assistant", "message": {"model": model, "content": []}, **fields}
 
 
@@ -1680,9 +2446,9 @@ def test_a_failed_cleanup_shows_no_token_and_saves_nothing(fake_agent, monkeypat
 
     monkeypatch.setattr(agent_run.os, "remove", refused)
     assert sum(r.ok for r in run()) == 2
-    log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
+    log = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))
     assert log[0]["outcome"] == "harness error" and "<token>.txt" in log[0]["detail"]
-    assert len(list((root / "pilot" / "attempts").iterdir())) == 2
+    assert len(list((root / "pilot-2" / "attempts").iterdir())) == 2
     for path in root.rglob("*"):
         assert token not in path.name
         if path.is_file():
@@ -1745,6 +2511,7 @@ def fake_agent(tmp_path, monkeypatch):
     token.write_text("fake-token-1234567890123")
     token.chmod(0o600)
     state = {"calls": [], "fail": {}, "frozen": "f1", "python": True, "during": None}
+    state["projects"] = 0
 
     def process(argv, cwd, env, prompt, out, err, timeout, on_start=None):
         state["calls"].append(prompt)
@@ -1770,7 +2537,12 @@ def fake_agent(tmp_path, monkeypatch):
             state["during"](base)
         return 0, False
 
+    def turn_on(work, runtime):
+        assert os.listdir(os.path.join(os.path.dirname(work), "log")) == []
+        state["projects"] += 1
+
     monkeypatch.setattr(agent_run, "run_process", process)
+    monkeypatch.setattr(agent_run, "turn_on_project", turn_on)
     monkeypatch.setattr(agent_run, "frozen_hash", lambda: state["frozen"])
     data = tmp_path / "harness"
     (data / "data").mkdir(parents=True)
@@ -1781,7 +2553,7 @@ def fake_agent(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_run, "HARNESS", str(data))
     monkeypatch.setattr(agent_run.AgentRunner, "cli_version", lambda self: agent_run.CLI_VERSION)
 
-    def run(name="pilot", blocks=1, parallel=1):
+    def run(name="pilot-2", blocks=1, parallel=1):
         root = str(tmp_path / "runs")
         runner = agent_run.AgentRunner(os.path.join(root, name), str(runtime), str(token))
         return _run_eval().run_set(
@@ -1795,12 +2567,13 @@ def test_resume_reruns_only_what_is_missing_or_changed(fake_agent):
     run, state, root, runtime = fake_agent
     assert all(r.ok for r in run())
     assert len(state["calls"]) == 3 and list(runtime.iterdir()) == []
+    assert state["projects"] == 2
     run()
     assert len(state["calls"]) == 3
     state["frozen"] = "f2"
     run()
     assert len(state["calls"]) == 6
-    runs, missing = _run_eval().load_runs("pilot", str(root))
+    runs, missing = _run_eval().load_runs("pilot-2", str(root))
     assert len(runs) == 3 and not missing
     assert {r["group"] for r in runs.values()} == set(agent_run.GROUPS)
 
@@ -1808,7 +2581,7 @@ def test_resume_reruns_only_what_is_missing_or_changed(fake_agent):
 def test_everything_the_agent_made_is_saved(fake_agent):
     run, state, root, _ = fake_agent
     run()
-    for attempt in (root / "pilot" / "attempts").iterdir():
+    for attempt in (root / "pilot-2" / "attempts").iterdir():
         assert (attempt / "t" / "draft.py").exists() and not (attempt / "t" / "pipe").exists()
         saved = attempt / "home" / ".claude" / "projects" / "p" / "tool-results" / "long.txt"
         assert saved.read_text() == "long output"
@@ -1822,17 +2595,17 @@ def test_evidence_is_kept_when_copying_fails(fake_agent, monkeypatch):
 
     monkeypatch.setattr(agent_run.shutil, "copytree", broken)
     assert not any(r.ok for r in run())
-    log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
+    log = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))
     assert [a["outcome"] for a in log] == ["harness error"] * 3
     assert all(Path(a["kept"], "work", "REPORT.md").exists() for a in log)
-    assert list((root / "pilot" / "attempts").iterdir()) == []
+    assert list((root / "pilot-2" / "attempts").iterdir()) == []
 
 
 def test_an_agent_that_never_starts_python_is_a_result(fake_agent):
     run, state, root, _ = fake_agent
     state["python"] = False
     assert all(r.ok for r in run())
-    runs, _ = _run_eval().load_runs("pilot", str(root))
+    runs, _ = _run_eval().load_runs("pilot-2", str(root))
     got = [metrics.measure_run(r) for r in runs.values()]
     assert all(g["no_python"] and g["coverage"] is None for g in got)
 
@@ -1938,7 +2711,7 @@ def test_a_resumed_set_with_gaps_starts_in_the_drawn_order(timed_agent):
     run, _, root, seen = timed_agent
     run(blocks=3, parallel=4)
     gaps = [_drawn(3)[n] for n in (1, 4, 5, 8)]
-    for path in (root / "pilot" / "results").iterdir():
+    for path in (root / "pilot-2" / "results").iterdir():
         if path.name.rsplit(".r0.", 1)[0] in gaps:
             path.unlink()
     seen.clear()
@@ -1964,7 +2737,7 @@ def test_the_start_order_is_the_order_of_the_pool_past_99_blocks(tmp_path):
             raise agent_run.HarnessFailure("claude failed")
 
     runner = Runner()
-    results = _run_eval().run_set("main", runner, str(tmp_path), progress=None, blocks=101)
+    results = _run_eval().run_set("main-2", runner, str(tmp_path), progress=None, blocks=101)
     assert {r.infra_error for r in results} == {"HarnessFailure: claude failed"}
     assert runner.seen == sorted(runner.seen, key=lambda name: name.split(".")[0])
 
@@ -1999,9 +2772,9 @@ def test_a_link_in_place_of_a_saved_folder_fails_the_run(fake_agent, tmp_path, p
     state["during"] = swap
     results = run()
     assert sorted(r.ok for r in results) == [False, True, True]
-    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    first = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))[0]
     assert first["outcome"] == "linked folder" and first["detail"].endswith(", ".join(lost))
-    saved = root / "pilot" / "attempts" / first["folder"]
+    saved = root / "pilot-2" / "attempts" / first["folder"]
     names = {"work", "log", "t", "home", "transcript.jsonl", "stderr.txt"}
     assert {p.name for p in saved.iterdir()} == names - {lost[0].split(os.sep)[0]}
     assert away.exists() and not any(p.is_symlink() for p in saved.iterdir())
@@ -2023,7 +2796,7 @@ def test_a_link_in_place_of_a_scored_file_fails_the_run(fake_agent, tmp_path, na
 
     state["during"] = swap
     assert sorted(r.ok for r in run()) == [False, True, True]
-    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    first = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))[0]
     assert first["outcome"] == "linked folder" and first["detail"].endswith(": " + name)
     state["during"] = None
     assert all(r.ok for r in run())  # it is run again
@@ -2040,7 +2813,7 @@ def test_a_linked_folder_that_names_the_token_is_reported_as_the_token(fake_agen
 
     state["during"] = swap
     assert sum(r.ok for r in run()) == 2
-    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    first = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))[0]
     assert (first["outcome"], first["detail"]) == ("token in output", "token in output: work")
     assert "report" not in json.dumps(first)
 
@@ -2059,26 +2832,15 @@ def test_preflight_checks_for_linked_folders(fake_agent, tmp_path, monkeypatch, 
     monkeypatch.setattr(agent_run, "SHARED_TMP", str(tmp_path))  # CI also runs on Linux
     checks = agent_run.preflight(str(tmp_path / "out"), str(runtime), str(tmp_path / "token"))
     found = [passed for check, passed, _ in checks if "is a link" in check]
-    assert found == [not swapped] * 2
-
-
-def test_the_disclosed_list_also_names_fits_the_ledger_missed(tmp_path):
-    events = call(1, att(0.1), recorded=True) + call(2, att(0.2))
-    events += call(3, att(0.3), package="statsmodels")
-    place = [["/w/a.py", 7, "f"]]
-    events += [{"event": "capped", "package": "diff_diff", "function": "X.fit", "chain": place}]
-    agent_run.write_fits_list(events, str(tmp_path / "FITS.md"))
-    seen, missed = (tmp_path / "FITS.md").read_text().split("## Not in the ledger")
-    assert "att=0.1" in seen and "0.2" in missed and "0.3" not in missed
-    assert "More calls of X.fit than listed" in missed
+    assert found == [not swapped] * 3
 
 
 def test_pilot_runs_never_enter_the_main_set(fake_agent):
     run, state, root, _ = fake_agent
-    run("pilot")
-    run("main", blocks=2)
-    runs, _ = _run_eval().load_runs("main", str(root))
-    assert len(runs) == 6 and all("/main/" in r["folder"] for r in runs.values())
+    run("pilot-2")
+    run("main-2", blocks=2)
+    runs, _ = _run_eval().load_runs("main-2", str(root))
+    assert len(runs) == 6 and all("/main-2/" in r["folder"] for r in runs.values())
 
 
 def test_a_leaked_token_fails_the_run_and_attempts_are_kept(fake_agent):
@@ -2087,9 +2849,9 @@ def test_a_leaked_token_fails_the_run_and_attempts_are_kept(fake_agent):
     results = run()
     assert sum(r.ok for r in results) == 2
     run()
-    log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
+    log = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))
     assert [a["outcome"] for a in log] == ["token in output"] + ["finished"] * 3
-    assert len(list((root / "pilot" / "attempts").iterdir())) == 4
+    assert len(list((root / "pilot-2" / "attempts").iterdir())) == 4
     assert "<token>.txt" in log[0]["detail"]
     for path in root.rglob("*"):
         assert "fake-token-1234567890123" not in path.name
@@ -2102,18 +2864,18 @@ def test_a_usage_limit_stops_the_runs_that_follow(fake_agent):
     state["fail"] = {1: "limit"}
     results = run(blocks=2)
     assert len(state["calls"]) == 1 and not any(r.ok for r in results)
-    log = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))
+    log = agent_run.read_jsonl(str(root / "pilot-2" / "attempts.jsonl"))
     assert len(log) == 1 and log[0]["outcome"] == "usage limit"
 
 
 def test_a_second_process_on_the_same_folder_is_refused(tmp_path):
     fcntl = pytest.importorskip("fcntl")
-    folder = tmp_path / "pilot"
+    folder = tmp_path / "pilot-2"
     folder.mkdir()
     with open(folder / "lock", "a") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         with pytest.raises(SystemExit):
-            _run_eval().run_set("pilot", object(), str(tmp_path))
+            _run_eval().run_set("pilot-2", object(), str(tmp_path))
 
 
 # --------------------------------------------------------------------------- #

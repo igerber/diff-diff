@@ -1723,7 +1723,7 @@ class CallawaySantAnna(
             control_rows = positive(control_idx)
             if not exempt(control_rows):
                 if _n_sampling_units(control_rows, units) < 2:
-                    unidentified = True
+                    unidentified = info["lone_comparison"] = True
                 elif regressed and not (
                     self.estimation_method == "ipw" and info.get("pscore_fallback")
                 ):
@@ -5387,6 +5387,7 @@ class CallawaySantAnna(
         lone_labels: Set[Any] = set()
         fixed_groups: Set[int] = set()
         variance_unidentified = ""  # which group, and why
+        lone_comparison = False
         # Under ipw the leverage check waits for the propensity fit: a fit that
         # fell back to the unconditional propensity uses no covariates.
         ipw_deferred: List[Tuple[int, np.ndarray, Any]] = []
@@ -5409,8 +5410,12 @@ class CallawaySantAnna(
                 lone_labels.add(row if rc_psu is None else rc_psu[row])
                 continue
             if n_units < 2:
-                variance_unidentified = f"{group_names[k]} (fewer than two units or clusters)"
-                break
+                lone_comparison = lone_comparison or k >= 2
+                variance_unidentified = (
+                    variance_unidentified or f"{group_names[k]} (fewer than two units or clusters)"
+                )
+            if variance_unidentified:  # the first reason is the one reported
+                continue
             if k in regressed_designs and self.estimation_method == "ipw":
                 ipw_deferred.append((k, mask, w))
             elif k in regressed_designs:
@@ -5420,7 +5425,6 @@ class CallawaySantAnna(
                     >= _HC_LEVERAGE_THRESHOLD
                 ):
                     variance_unidentified = f"{group_names[k]} (leverage 1)"
-                    break
 
         if has_covariates and self.estimation_method == "reg":
             att, se, inf_func_all, idx_all = self._outcome_regression_rc(
@@ -5531,6 +5535,8 @@ class CallawaySantAnna(
             inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
             inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
             inf_func_info["variance_unidentified"] = variance_unidentified
+            if lone_comparison:
+                inf_func_info["lone_comparison"] = True
             se = np.nan
         elif lone_labels:
             # A panel fitted by this route (allow_unbalanced_panel) has the unit as its PSU.

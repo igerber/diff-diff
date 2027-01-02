@@ -84,6 +84,13 @@ design even when it is available. Supply
 ``precomputed={'parallel_trends': <dict>}`` with a survey-aware
 pretest result to opt in.
 
+The event-study pre-trend check leaves out the event times that rest on a single
+treated or comparison unit (or cluster) and names them (``periods_left_out``).
+With 2 to 11 units it compares the estimate with a t distribution
+(``few_unit_periods``), and the report says that it can hardly detect a violation
+there. If no event time is left, the verdict is ``inconclusive``. See "Few units
+behind a pre-period" in :doc:`/methodology/REPORTING`.
+
 The schema also carries a top-level ``design_reconciliation`` block, ``None``
 unless ``design_reconciliation=`` is passed: the
 :class:`~diff_diff.DesignReconciliationResults` returned by

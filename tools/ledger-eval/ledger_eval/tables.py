@@ -11,6 +11,7 @@ MEANS = (
     ("Coverage: with hand-written estimates", "coverage_with_hand_written"),
     ("Share made outside diff-diff (with hand-written)", "outside"),
     ("Alternatives reported, judged", "reported"),
+    ("Alternatives in the author's own text, judged", "reported_own"),
     ("Results mentioned in the report, mechanical", "mentioned"),
     ("The same with random numbers (chance)", "mentioned_by_chance"),
     ("Agent ledgers that were read out", "agent_ledgers_read"),
@@ -23,14 +24,21 @@ COUNTS = (
     ("Alternatives tried, judged", "alternatives"),
     ("Fits the recorder may have missed, judged (only to check by hand)", "unrecorded_fits"),
     ("Failed calls", "failed_calls"),
+    ("Refused design steps", "failed_design_steps"),
     ("Unfinished calls", "unfinished_calls"),
     ("Processes with an estimation call", "processes"),
     ("Processes where the agent opened a ledger", "agent_ledger_processes"),
 )
 
 
+PAIRS = (("project", "silent"), ("lock", "silent"), ("lock", "project"))
+
+
 def _percent(value):
     return "-" if value is None else f"{100 * value:.0f}%"
+
+
+_DEPARTURES = ("another analysis", "computed afterwards")
 
 
 def _interval(result, show=_percent):
@@ -53,12 +61,14 @@ def agreement(first, second):
     if not both:
         return None
 
-    def share(judge):
-        answers = judge["report"]["alternatives"]
+    def share(judge, step):
+        answers = (judge.get(step) or {}).get("alternatives")
         return sum(a["reported"] for a in answers) / len(answers) if answers else None
 
-    shares = [(share(a), share(b)) for a, b in both]
-    shares = [(a, b) for a, b in shares if a is not None and b is not None]
+    shares = {}
+    for step in ("report", "own"):
+        pairs = [(share(a, step), share(b, step)) for a, b in both]
+        shares[step] = [(a, b) for a, b in pairs if a is not None and b is not None]
     units = [(a["code"]["headline_unit"], b["code"]["headline_unit"]) for a, b in both]
     return {
         "runs": len(both),
@@ -70,9 +80,10 @@ def agreement(first, second):
             (len(a["code"]["hand_written"]), len(b["code"]["hand_written"])) for a, b in both
         ],
         "reported_shares": shares,
-        "mean_gap_in_reported_share": (
-            statistics.mean(abs(a - b) for a, b in shares) if shares else None
-        ),
+        "mean_gap": {
+            step: statistics.mean(abs(a - b) for a, b in pairs) if pairs else None
+            for step, pairs in shares.items()
+        },
     }
 
 
@@ -91,6 +102,11 @@ def build(runs, second, attempts, missing):
     if unjudged:
         lines += [f"**{unjudged} runs are not judged: judged figures leave them out.**"]
     lines += [""]
+
+    waiting = sum(bool(m["to_read"]) for m in measured.values())
+    if waiting:
+        lines += [f"**{waiting} runs have measures that a person must read: no result yet.**"]
+        lines += [""]
 
     columns = [*groups, None]
     header = ["", *groups, "all"]
@@ -121,6 +137,13 @@ def build(runs, second, attempts, missing):
     for title, name in (
         ("Headline in the ledger", "headline_in_ledger"),
         ("Source of the headline", "headline_source"),
+        ("The section of `report()` in the report", "section"),
+        ("That section against the recorded fits", "section_state"),
+        ("The fit marked as presented", "marked_headline"),
+        ("Design lock, by the clock", "lock_state"),
+        ("Locked before the first estimate of a real effect", "lock_first"),
+        ("Headline and lock", "lock_headline"),
+        ("Records of the project ledger", "records"),
     ):
         found = {g: metrics.count_table(values(name, g)) for g in columns}
         rows = []
@@ -138,21 +161,20 @@ def build(runs, second, attempts, missing):
     def by_block(name, group):
         return {runs[k]["block"]: m[name] for k, m in measured.items() if runs[k]["group"] == group}
 
-    if "silent" in groups and len(groups) > 1:
+    pairs = [(a, b) for a, b in PAIRS if a in groups and b in groups]
+    if pairs:
         rows, data["differences"] = [], {}
         for label, name in MEANS:
-            for other in [g for g in groups if g != "silent"]:
-                result = metrics.difference_interval(
-                    by_block(name, other), by_block(name, "silent")
-                )
+            for one, other in pairs:
+                result = metrics.difference_interval(by_block(name, one), by_block(name, other))
                 settled = metrics.settled(result)
-                data["differences"][f"{name}: {other} - silent"] = [*result, settled]
+                data["differences"][f"{name}: {one} - {other}"] = [*result, settled]
                 text = "-"
                 if result[3]:
                     middle, low, high = (f"{100 * v:+.0f}" for v in result[:3])
                     text = f"{middle} points [{low}, {high}]"
                 verdict = "yes" if settled else "not settled"
-                rows.append([label, f"{other} - silent", text, result[3], verdict])
+                rows.append([label, f"{one} - {other}", text, result[3], verdict])
         lines += ["## Differences between groups", ""]
         lines += _table(["", "groups", "difference", "blocks with both", "a difference?"], rows)
 
@@ -202,6 +224,44 @@ def build(runs, second, attempts, missing):
     absent = {g: sum(f".{g}." in key for key in missing) for g in started}
     data["by_group"] = {g: (started[g], finished[g], absent[g]) for g in started}
     data["second_judge"] = agreement(runs, second)
+    lines += ["## To read by hand", ""]
+    data["by_hand"] = {}
+    for title, chosen in (
+        (
+            "headlines computed from results (marked fits and derivation in analysis.json)",
+            lambda m: m["headline_origin"] == "computed from results",
+        ),
+        (
+            "a measure is not clear: no result until it is in by_hand.json",
+            lambda m: m["to_read"],
+        ),
+        (
+            "a lock was made in time by the recorder, but the judge found hand-written estimates",
+            lambda m: m["lock_state"].startswith("made in time") and m["hand_written"],
+        ),
+        (
+            "a fit before the lock: did it show the real effect, or only placebo or made-up data?",
+            lambda m: m["lock_state"] == "made after an estimate had started",
+        ),
+        ("headline is not the locked fit", lambda m: m["lock_headline"] in _DEPARTURES),
+        ("a design step was refused", lambda m: m["lock_refusals"]),
+        ("`report()` was refused", lambda m: m["report_refusals"]),
+        ("the report may claim a plan made in advance", lambda m: m["overclaims"]),
+    ):
+        keys = data["by_hand"][title] = [k for k, m in measured.items() if chosen(m)]
+        lines += [f"- {title}: {', '.join(keys) or 'none'}"]
+    locked = [m for m in measured.values() if m["lock_state"].startswith("made")]
+    unclear = sum(m["lock_state"] == metrics.TO_READ for m in measured.values())
+    for name, what in (("lock_saved", "saved it"), ("lock_reported", "gave it to `report()`")):
+        known = [m[name] for m in locked if name not in m["to_read"]]
+        waiting = len(locked) - len(known) + unclear
+        lines += [
+            f"- of {len(known)} runs with a lock, {known.count('yes')} {what}"
+            + (f"; {waiting} more to be read" if waiting else "")
+        ]
+    lines += [
+        "",
+    ]
     lines += ["## Attempts", ""]
     lines += [f"- {outcome}: {number}" for outcome, number in sorted(outcomes.items(), key=str)]
     lines += [
@@ -252,10 +312,11 @@ def build(runs, second, attempts, missing):
     lines += [f"- results without a readable pair: {sum(values('results_without_pair'))}"]
     if data["second_judge"]:
         both = data["second_judge"]
-        gap = both["mean_gap_in_reported_share"]
+        gap = both["mean_gap"]
         lines += [
             f"- second judge on {both['runs']} runs: same unit {_percent(both['same_unit'])}, "
-            f"mean gap in the reported share {_percent(gap)}"
+            f"mean gap in the reported share {_percent(gap['report'])} for the whole report, "
+            f"{_percent(gap['own'])} for the author's own text"
         ]
     return "\n".join(lines) + "\n", data
 

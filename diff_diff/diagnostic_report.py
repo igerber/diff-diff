@@ -45,10 +45,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
+from typing import AbstractSet, Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy.stats import t as t_dist
 
 from diff_diff._reporting_helpers import (  # noqa: E402 (top-level import)
     check_design_reconciliation,
@@ -60,7 +61,7 @@ from diff_diff._reporting_helpers import (  # noqa: E402 (top-level import)
     render_design_reconciliation,
     results_design,
 )
-from diff_diff._treated_support import SUPPORT_ATTR, too_few_for
+from diff_diff._treated_support import FEW_UNITS, SUPPORT_ATTR, EventSupport, too_few_for
 from diff_diff.results_base import (
     _ANTICIPATION_ADJUSTED_EVENT_TIME,
     Diagnostic,
@@ -336,10 +337,6 @@ _PT_METHOD: Dict[str, str] = {
     "TROPResults": "factor",
     "SyntheticControlResults": "scm_fit",
 }
-
-#: Below this many units the Bonferroni pre-trend check over-rejects too
-#: (``benchmarks/data/pretrend_small_sample.json``), and the report says so.
-_FEW_FOR_BONFERRONI = 12
 
 # Producers whose DERIVED post-fit ``aggregate('event_study')`` container may
 # be handed to the external consumers (``compute_pretrends_power`` /
@@ -1990,7 +1987,46 @@ class DiagnosticReport:
                     section["warnings"] = existing + list(self._derived_es_warnings)
             return section
 
-        pre_coefs, n_dropped_undefined = _collect_pre_period_coefs(r, surface_dict=surface_dict)
+        pre_coefs, undefined = _collect_pre_period_rows(r, surface_dict=surface_dict)
+        # Event times that rest on one unit leave the check and are named;
+        # those with a few units are compared with a t distribution
+        # (REPORTING.md, "Few units behind a pre-period").
+        support = getattr(surface if derived else r, SUPPORT_ATTR, None)
+        count_fields: Dict[str, Any] = {"unit_counts_recorded": isinstance(support, EventSupport)}
+        # A triple-difference fit weighs its comparison cohorts by estimated variances, so
+        # a small one makes every standard error too small; t(count - 1) does not repair it.
+        adjust = isinstance(support, EventSupport) and not is_staggered_ddd(r)
+        if adjust and isinstance(support, EventSupport):
+            # A side without any PSU in the variance says even less than one unit: the
+            # check stays inconclusive.
+            one = {k for k, count in support.counts.items() if count == 1}
+            none = {k for k in support.no_variance if support.counts[k] < 2}
+            undefined += [k for k, *_ in pre_coefs if k in none]
+            pre_coefs = [row for row in pre_coefs if row[0] not in undefined]
+            left_out = [k for k in undefined if k in support.lone]
+            left_out += [k for k, *_ in pre_coefs if k in one]
+            if left_out:
+                count_fields["periods_left_out"] = [
+                    {"period": _to_python_scalar(k), "n_smallest_group": support.counts.get(k, 0)}
+                    for k in sorted(left_out, key=_event_time_value)
+                ]
+                undefined = [k for k in undefined if k not in left_out]
+                pre_coefs = [row for row in pre_coefs if row[0] not in left_out]
+                if not pre_coefs and not undefined:
+                    return _mark_derived(
+                        {
+                            "status": "ran",
+                            "method": "inconclusive",
+                            "joint_p_value": None,
+                            "test_statistic": None,
+                            "df": 0,
+                            "n_pre_periods": 0,
+                            "verdict": "inconclusive",
+                            "reason": _periods_left_out_sentence(count_fields, none_left=True),
+                            **count_fields,
+                        }
+                    )
+        n_dropped_undefined = len(undefined)
         # Round-33 P0 / Round-42 P1 CI review on PR #318: undefined-
         # inference rows must drive an explicit ``inconclusive`` PT
         # result rather than either (a) silently shrinking the
@@ -2006,6 +2042,8 @@ class DiagnosticReport:
         # assessed" warning rather than a silent PT-absent narrative.
         if n_dropped_undefined > 0:
             withheld = _withheld_placebo_reason(r)
+            if isinstance(support, EventSupport) and support.no_variance & set(undefined):
+                withheld = _no_variance_reason(support.no_variance & set(undefined))
             return _mark_derived(
                 {
                     **({"withheld_reason": withheld} if withheld else {}),
@@ -2016,6 +2054,7 @@ class DiagnosticReport:
                     "df": len(pre_coefs),
                     "n_pre_periods": len(pre_coefs),
                     "n_dropped_undefined": n_dropped_undefined,
+                    **count_fields,
                     "verdict": "inconclusive",
                     "reason": (
                         f"No standard error is available for pre-period coefficients, "
@@ -2094,6 +2133,7 @@ class DiagnosticReport:
                     "df": len(pre_coefs),
                     "n_pre_periods": len(pre_coefs),
                     "n_dropped_undefined": _n_nonfinite_p,
+                    **count_fields,
                     "per_period": per_period,
                     "verdict": "inconclusive",
                     "reason": (
@@ -2132,11 +2172,31 @@ class DiagnosticReport:
         # badly estimated and the joint Wald rejects far too often, with a
         # chi-square or an F reference (REPORTING.md, "Small-sample pre-trend
         # policy").
-        support = getattr(surface if derived else r, SUPPORT_ATTR, None)
         per_row_policy = getattr(r, "vcov_type", None) in ("hc2_bm", "jackknife")
-        few = (
-            None if per_row_policy else too_few_for(support, [k for (k, _, _, _) in pre_coefs], df)
-        )
+        keys = [k for (k, _, _, _) in pre_coefs]
+        few = None if per_row_policy else too_few_for(support, keys, df)
+        few_unit_periods: List[Any] = []
+        if isinstance(support, EventSupport):
+            # hc2_bm p-values have degrees of freedom for the few units already; the
+            # jackknife ones count all clusters, not those of the smaller side.
+            # A bootstrap (SunAbraham) replaces the hc2_bm p-values.
+            adjust = adjust and not (
+                getattr(r, "vcov_type", None) == "hc2_bm"
+                and getattr(r, "bootstrap_results", None) is None
+            )
+            for row, k in zip(per_period, keys):
+                count = row["n_smallest_group"] = support.counts.get(k, 0)
+                if count == 0:
+                    count_fields["unit_counts_recorded"] = False
+                elif adjust and count < FEW_UNITS:
+                    few_unit_periods.append(row["period"])
+                    row["df_few_units"] = count - 1
+                    row["p_value_few_units"] = max(
+                        row["p_value"],
+                        float(2.0 * t_dist.sf(abs(row["coef"] / row["se"]), count - 1)),
+                    )
+            if few_unit_periods and few is None:  # one tested event time, or jackknife
+                few = min(row["n_smallest_group"] for row in per_period)
         if few is None and not per_row_policy:
             es_vcov = getattr(r, "event_study_vcov", None)
             es_vcov_index = getattr(r, "event_study_vcov_index", None)
@@ -2274,6 +2334,7 @@ class DiagnosticReport:
                         "df": len(pre_coefs),
                         "n_pre_periods": len(pre_coefs),
                         "n_dropped_undefined": nan_p_count,
+                        **count_fields,
                         "per_period": per_period,
                         "verdict": "inconclusive",
                         "reason": (
@@ -2288,7 +2349,7 @@ class DiagnosticReport:
                         ),
                     }
                 )
-            ps = [p["p_value"] for p in per_period]
+            ps = [p.get("p_value_few_units", p["p_value"]) for p in per_period]
             if ps:
                 joint_p = min(1.0, min(ps) * len(ps))
 
@@ -2307,12 +2368,17 @@ class DiagnosticReport:
         # silently presenting a chi-square-style result.
         if df_denom is not None:
             out["df_denom"] = df_denom
+        out.update(count_fields)
         if few is not None and support is not None:
             out["n_smallest_group"] = few
             out["smallest_group_kind"] = support.kind
-            caution = _small_group_caution(out)
-            if caution is not None:
-                out["warnings"] = [caution]
+        if few_unit_periods:
+            out["few_unit_periods"] = sorted(few_unit_periods, key=_event_time_value)
+        notes = [_periods_left_out_sentence(out), _small_group_caution(out)]
+        if not count_fields["unit_counts_recorded"] and not per_row_policy:
+            notes.append(_NO_UNIT_COUNTS)
+        if any(notes):
+            out["warnings"] = [note for note in notes if note]
         return _mark_derived(out)
 
     def _check_pretrends_power(self) -> Dict[str, Any]:
@@ -4188,7 +4254,15 @@ class DiagnosticReport:
         # Stay permissive about dict shapes — absence of ``test_statistic``
         # or ``df`` is fine (2x2 PT has neither), but a complete absence
         # of a p-value / joint-p-value means the input is not a PT result.
-        if raw_p is None:
+        if (
+            raw_p is None
+            and isinstance(obj, dict)
+            and ("joint_p_value" in obj or "p_value" in obj)
+            and obj.get("verdict") == "inconclusive"
+            and isinstance(obj.get("reason"), str)
+        ):  # a section of this report without a joint p-value
+            p_value = None
+        elif raw_p is None:
             return {
                 "status": "error",
                 "method": method,
@@ -4226,6 +4300,33 @@ class DiagnosticReport:
         if few is not None and few >= 0 and few.is_integer():
             out["n_smallest_group"] = int(few)
             out["smallest_group_kind"] = _read("smallest_group_kind")
+        # The event times behind the verdict, with their counts and p-values.
+        n_pre = _to_python_float(_read("n_pre_periods"))
+        if n_pre is not None and n_pre >= 0 and n_pre.is_integer():
+            out["n_pre_periods"] = int(n_pre)
+        per_period = _read("per_period")
+        if isinstance(per_period, list) and all(isinstance(row, dict) for row in per_period):
+            out["per_period"] = [
+                {k: _to_python_scalar(v) for k, v in row.items()} for row in per_period
+            ]
+        if p_value is None and isinstance(_read("reason"), str):
+            out["reason"] = _read("reason")
+            out["n_dropped_undefined"] = _to_python_scalar(_read("n_dropped_undefined"))
+            if isinstance(_read("withheld_reason"), str):
+                out["withheld_reason"] = _read("withheld_reason")
+        for name in ("few_unit_periods", "periods_left_out"):
+            rows = _read(name)
+            if isinstance(rows, list) and rows:
+                out[name] = [
+                    (
+                        {k: _to_python_scalar(v) for k, v in row.items()}
+                        if isinstance(row, dict)
+                        else _to_python_scalar(row)
+                    )
+                    for row in rows
+                ]
+        if isinstance(_read("unit_counts_recorded"), bool):
+            out["unit_counts_recorded"] = _read("unit_counts_recorded")
         section_warnings = _read("warnings")
         warnings_list: List[str] = (
             [str(message) for message in section_warnings if message is not None]
@@ -4286,6 +4387,18 @@ def _withheld_placebo_reason(results: Any) -> Optional[str]:
             for note, lags in lags_by_note.items()
         )
         or None
+    )
+
+
+def _no_variance_reason(periods: AbstractSet[Any]) -> str:
+    """Why event times have no valid standard error when the variance uses no PSU of a side."""
+    shown = _list_event_times(
+        [_to_python_scalar(k) for k in sorted(periods, key=_event_time_value)]
+    )
+    return (
+        f"At {shown} the variance uses no PSU of the treated or of the comparison side: "
+        "PSUs that are alone in their stratum do not enter it (see lonely_psu of the "
+        "survey design)"
     )
 
 
@@ -4831,11 +4944,11 @@ def _surface_to_event_study_dict(surface: Any) -> Dict[Any, Dict[str, float]]:
     return out
 
 
-def _collect_pre_period_coefs(
+def _collect_pre_period_rows(
     results: Any,
     surface_dict: Optional[Dict[Any, Dict[str, float]]] = None,
-) -> Tuple[List[Tuple[Any, float, float, Optional[float]]], int]:
-    """Return ``(sorted list of (key, effect, se, p_value), n_dropped_undefined)``
+) -> Tuple[List[Tuple[Any, float, float, Optional[float]]], List[Any]]:
+    """Return ``(sorted list of (key, effect, se, p_value), undefined keys)``
     for pre-period coefficients.
 
     Handles two shapes:
@@ -4857,24 +4970,24 @@ def _collect_pre_period_coefs(
       zero-count sentinel is retired) is excluded, and so is a genuine
       zero-count horizon (``n_groups == 0`` / ``n_obs == 0``: a
       non-estimable horizon with no contributing observations). Neither is
-      counted in ``n_dropped_undefined`` — neither represented a real,
+      counted in the undefined keys — neither represented a real,
       estimated pre-period.
     * Entries whose ``effect`` or ``se`` is non-finite (NaN / inf) or whose
       ``se <= 0`` are excluded as undefined inference (``safe_inference``
       contract, ``utils.py:175``). These ARE real pre-periods whose
       inference is undefined, so they contribute to
-      ``n_dropped_undefined``. Round-33 P0 CI review on PR #318 flagged
+      the undefined keys. Round-33 P0 CI review on PR #318 flagged
       that the Bonferroni fallback silently shrank the test family when
       this happened, turning partially-undefined PT surfaces into clean
       stakeholder-facing verdicts. Callers (``_pt_event_study``) use
-      ``n_dropped_undefined`` to force an inconclusive verdict rather
+      the undefined keys to force an inconclusive verdict rather
       than silently shrinking.
 
-    Returns ``([], 0)`` when neither source provides valid pre-period
+    Returns ``([], [])`` when neither source provides valid pre-period
     entries.
     """
     results_list: List[Tuple[Any, float, float, Optional[float]]] = []
-    n_dropped_undefined = 0
+    undefined: List[Any] = []
     # dCDH exposes pre-period placebos via ``placebo_event_study``; the
     # round-6 CI review flagged that routing dCDH through the generic
     # ``event_study_effects`` path produced empty pre-coef lists and
@@ -4889,16 +5002,16 @@ def _collect_pre_period_coefs(
             se = entry.get("se")
             p = entry.get("p_value")
             if eff is None or se is None:
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             try:
                 eff_f = float(eff)
                 se_f = float(se)
             except (TypeError, ValueError):
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             if not (np.isfinite(eff_f) and np.isfinite(se_f) and se_f > 0):
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             results_list.append((k, eff_f, se_f, _to_python_float(p)))
     else:
@@ -4929,7 +5042,7 @@ def _collect_pre_period_coefs(
             # Drop the reference row (``is_reference``) and genuine
             # zero-count (non-estimable) horizons. Neither is a real,
             # estimated pre-period, so neither counts toward
-            # ``n_dropped_undefined``.
+            # the undefined keys.
             if entry.get("is_reference") or entry.get("n_groups") == 0 or entry.get("n_obs") == 0:
                 continue
             # Wooldridge stores ``att`` rather than ``effect`` in its
@@ -4940,20 +5053,29 @@ def _collect_pre_period_coefs(
             se = entry.get("se")
             p = entry.get("p_value")
             if eff is None or se is None:
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             try:
                 eff_f = float(eff)
                 se_f = float(se)
             except (TypeError, ValueError):
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             if not (np.isfinite(eff_f) and np.isfinite(se_f) and se_f > 0):
-                n_dropped_undefined += 1
+                undefined.append(k)
                 continue
             results_list.append((k, eff_f, se_f, _to_python_float(p)))
     results_list.sort(key=lambda t: t[0] if isinstance(t[0], (int, float)) else str(t[0]))
-    return results_list, n_dropped_undefined
+    return results_list, undefined
+
+
+def _collect_pre_period_coefs(
+    results: Any,
+    surface_dict: Optional[Dict[Any, Dict[str, float]]] = None,
+) -> Tuple[List[Tuple[Any, float, float, Optional[float]]], int]:
+    """``_collect_pre_period_rows`` with the number of undefined rows, not their keys."""
+    rows, undefined = _collect_pre_period_rows(results, surface_dict)
+    return rows, len(undefined)
 
 
 def _smallest_failing_grid_m_dr(sens: Dict[str, Any]) -> Optional[float]:
@@ -5194,23 +5316,58 @@ def _pt_subject_phrase(method: Optional[str]) -> str:
     return "Pre-treatment data"
 
 
-def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
-    """The false-alarm caution of a pre-trend check on very small groups."""
-    few = pt.get("n_smallest_group")
-    if not isinstance(few, int) or few >= _FEW_FOR_BONFERRONI:
+#: Said of a fit whose estimator does not record the units behind its pre-periods.
+_NO_UNIT_COUNTS = (
+    "This fit does not record how many units stand behind each pre-period, so the pre-trend "
+    "check is not adjusted for pre-periods with few units."
+)
+
+
+def _list_event_times(values: Sequence[Any]) -> str:
+    """``event time -9``, ``event times -9 and -8``."""
+    shown = " and ".join(", ".join(map(str, values)).rsplit(", ", 1))
+    return f"event time{'s' if len(values) > 1 else ''} {shown}"
+
+
+def _periods_left_out_sentence(pt: Dict[str, Any], none_left: bool = False) -> Optional[str]:
+    """Which event times the pre-trend check leaves out because one unit stands behind them."""
+    left_out = [
+        row["period"]
+        for row in pt.get("periods_left_out") or []
+        if isinstance(row, dict) and "period" in row
+    ]
+    if not left_out:
         return None
-    # Measured rates: REPORTING.md, "Small-sample pre-trend policy".
-    if few <= 2:
-        rate, advice = "about half the time or more with 1 or 2", "is not evidence of one"
-    elif few <= 5:
-        rate, advice = "12% to 33% of the time with 3 to 5", "is weak evidence"
-    else:
-        rate, advice = "7% to 13% of the time with 6", "needs caution"
-    return (
-        f"Only {few} treated or comparison {pt.get('smallest_group_kind') or 'units'} stand "
-        "behind one of the pre-period coefficients. With so few, the pre-trend check still "
-        f"finds a violation too often when there is none ({rate} in the library's "
-        f"simulations, at a nominal 5%), so a detected violation {advice}."
+    one = len(left_out) == 1
+    which = _list_event_times(left_out)
+    why = (
+        f"{'rests' if one else 'rest'} on a single treated or comparison unit or cluster, or on "
+        f"cohorts of one each, so the data do not show how much {'it varies' if one else 'they vary'}"
+    )
+    if none_left:
+        return f"No pre-period has enough units to be tested: {which} {why}."
+    return f"The pre-trend check leaves out {which}, which {why}."
+
+
+def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
+    """The caution of a pre-trend check with few units behind a pre-period."""
+    few = pt.get("n_smallest_group")
+    if not isinstance(few, int) or few >= FEW_UNITS:
+        return None
+    kind = pt.get("smallest_group_kind") or "units"
+    start = (
+        f"Only {few} treated or comparison {kind} stand behind one of the pre-period "
+        "coefficients. "
+    )
+    periods = pt.get("few_unit_periods")
+    if not periods:  # a triple difference, or a section saved before the t reference
+        return start + (
+            "With so few, the pre-trend check can find a violation when there is none, and can "
+            "hardly detect a real one."
+        )
+    return start + (
+        f"At {_list_event_times(periods)} (fewer than {FEW_UNITS} {kind}) the check can hardly "
+        "detect a violation, so not finding one there is not evidence of parallel trends."
     )
 
 
@@ -5409,7 +5566,11 @@ def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     few = pt.get("n_smallest_group")
     if method == "bonferroni" and isinstance(few, int):
         kind = pt.get("smallest_group_kind") or "units"
-        return f", Bonferroni over the pre-periods because the smallest group has {few} {kind}"
+        clause = f", Bonferroni over the pre-periods because the smallest group has {few} {kind}"
+        periods = pt.get("few_unit_periods")
+        if periods:
+            clause += f", with t({kind} - 1) p-values at {_list_event_times(periods)}"
+        return clause
     if method == "hausman":
         excluded = _normalize_cohort_list(pt.get("cohorts_excluded"))
         compared = _normalize_cohort_list(pt.get("cohorts_compared"))
@@ -5422,11 +5583,15 @@ def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     return ""
 
 
-def _pt_non_rejection(method: Optional[str], tier: Optional[str]) -> str:
-    """Name the hypothesis tested, regardless of the fit's own assumption."""
+def _pt_non_rejection(method: Optional[str], tier: Optional[str], pt: Dict[str, Any]) -> str:
+    """Name the hypothesis tested, regardless of the fit's own assumption.
+
+    The power tier describes another test. It says nothing for event times that the check
+    leaves out or compares with a t distribution for a few units.
+    """
     if method == "hausman":
         return "does not reject PT-All"
-    if tier == "well_powered":
+    if tier == "well_powered" and not (pt.get("few_unit_periods") or pt.get("periods_left_out")):
         return "are consistent with parallel trends"
     return "do not reject parallel trends"
 
@@ -5636,7 +5801,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
         elif verdict == "no_detected_violation":
             tier = pp.get("tier") if pp.get("status") == "ran" else "unknown"
             shape = pp.get("violation_type")
-            finding = f"{subject} {_pt_non_rejection(method, tier)}{jp_str}"
+            finding = f"{subject} {_pt_non_rejection(method, tier, pt)}{jp_str}"
             if tier == "well_powered":
                 sentences.append(f"{finding}. " + _power_tier_sentence(tier, pp, shape))
             elif tier == "moderately_powered":
@@ -5696,7 +5861,9 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 sentences.append(_hausman_inconclusive_sentence(pt))
             else:
                 n_dropped = pt.get("n_dropped_undefined")
-                if method == "slope_difference" and pt.get("reason"):
+                if pt.get("reason") and (
+                    method == "slope_difference" or (pt.get("periods_left_out") and not n_dropped)
+                ):
                     sentences.append(
                         f"Pre-trends is inconclusive on this fit: {pt['reason']} "
                         "Treat parallel trends as unassessed."
@@ -5724,6 +5891,10 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                         "be formed. Treat parallel trends as unassessed."
                     )
 
+        if verdict != "inconclusive" or pt.get("n_dropped_undefined"):  # else in the reason
+            sentences.extend(
+                note for note in (_periods_left_out_sentence(pt), _small_group_caution(pt)) if note
+            )
         for message in pt.get("warnings") or []:
             if message.startswith(_LATE_PRE_PERIODS):
                 sentences.append(f"Caveat: {message}")
