@@ -12,6 +12,11 @@ from scipy.special import expit
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import (
+    is_poor_overlap,
+    poor_overlap_message,
+    share_outside_range,
+)
 from diff_diff._lone_clusters import (
     AVERAGES_THAT_KEEP_THEIR_SE,
     ONE_TREATED_UNIT,
@@ -379,6 +384,7 @@ class ChainedDiD(BaseEstimator):
         cluster_labels = None if cluster is None else registry[cluster].to_numpy()
         lone_cells: Dict[Any, LoneSide] = {}  # withheld with every average over them
         one_cluster_cells: Dict[Any, LoneSide] = {}  # averages with other cohorts keep an SE
+        poor_overlap: Dict[Any, float] = {}  # cells that use a pair with poor overlap
         for g in cohorts:
             in_one_cluster = cluster_labels is not None and _all_equal(
                 pd.factorize(cluster_labels[memberships == g])[0]
@@ -389,6 +395,8 @@ class ChainedDiD(BaseEstimator):
             pair_epv = []
             pair_lone: List[Optional[LoneSide]] = []
             lone_by_units: Dict[bytes, Optional[LoneSide]] = {}
+            pair_outside: List[float] = []
+            outside_by_units: Dict[bytes, float] = {}
             for s, t in combinations(range(len(times)), 2):
                 observed = np.isfinite(y[:, s]) & np.isfinite(y[:, t])
                 target = memberships == g
@@ -467,6 +475,7 @@ class ChainedDiD(BaseEstimator):
                 rows.append(row)
                 if x is None and cluster_labels is None:
                     pair_lone.append(None)  # two sides of 20 or more units each
+                    pair_outside.append(0.0)
                 else:
                     units = np.packbits(mask).tobytes()
                     if units not in lone_by_units:
@@ -476,7 +485,13 @@ class ChainedDiD(BaseEstimator):
                             cluster,
                             None if cluster_labels is None else cluster_labels[mask],
                         )
+                        outside_by_units[units] = (
+                            share_outside_range(x[mask & target], x[mask & controls])
+                            if x is not None
+                            else 0.0
+                        )
                     pair_lone.append(lone_by_units[units])
+                    pair_outside.append(outside_by_units[units])
                 differences.append(estimate)
                 pair_if.append(full_q)
                 pair_epv.append({"s": times[s], "t": times[t], **epv} if epv else None)
@@ -532,6 +547,9 @@ class ChainedDiD(BaseEstimator):
                         **{key: weakest[key] for key in ("epv", "n_events", "k", "is_low")},
                         "pairs": used_epv,
                     }
+                outside = max((s for used, s in zip(active, pair_outside) if used), default=0.0)
+                if reason is None and is_poor_overlap(outside):
+                    poor_overlap[g, label] = outside
                 lone = [side for used, side in zip(active, pair_lone) if used and side]
                 if in_one_cluster:
                     lone = [side for side in lone if side.side == "comparison"]
@@ -573,6 +591,17 @@ class ChainedDiD(BaseEstimator):
                 f"({weakest['s']}, {weakest['t']})); epv_threshold={self.epv_threshold:g}. "
                 "Consider reducing the number of covariates. See results.epv_diagnostics "
                 "and diagnostics['links'] for details.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if poor_overlap:
+            warnings.warn(
+                poor_overlap_message(
+                    "ChainedDiD",
+                    [(f"({g}, {t})", share) for (g, t), share in poor_overlap.items()],
+                    "A cell can combine several pairs of dates; the largest share among them "
+                    "is given.",
+                ),
                 UserWarning,
                 stacklevel=2,
             )

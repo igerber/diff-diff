@@ -28,7 +28,10 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._covariate_support import (
     covariate_names,
+    is_poor_overlap,
     lone_for_covariates,
+    poor_overlap_message,
+    share_outside_range,
     uncovered_message,
     unidentified_covariates,
 )
@@ -1388,6 +1391,7 @@ class LWDiD(BaseEstimator):
         # outcome, so the surface is populated at fit time, exactly like
         # the staggered path.
         lone_events: Dict[Any, LoneSide] = {}
+        poor_overlap: List[Tuple[str, float]] = []
         (
             event_effects,
             reference_periods,
@@ -1399,7 +1403,7 @@ class LWDiD(BaseEstimator):
             cband_n_bootstrap,
             uncovered_periods,
         ) = self._common_timing_event_study(
-            df, unit, time, cluster, controls, post_periods, treated_set, lone_events
+            df, unit, time, cluster, controls, post_periods, treated_set, lone_events, poor_overlap
         )
 
         # Step 3: Take post-treatment cross-section of transformed outcomes
@@ -1474,13 +1478,13 @@ class LWDiD(BaseEstimator):
             )
         lone_names = {"overall": "the overall ATT", **{k: f"event time {k}" for k in lone_events}}
         # One warning for the event times and the overall ATT that the control
-        # units do not cover.
+        # units do not cover, and one for those with poor overlap.
         uncovered = [
             (f"event time {r}", covariate_names(positions, controls) or ())
             for r, positions in uncovered_periods
         ]
 
-        def warn_uncovered() -> None:
+        def warn_support() -> None:
             if uncovered:
                 warnings.warn(
                     uncovered_message(
@@ -1492,11 +1496,17 @@ class LWDiD(BaseEstimator):
                     UserWarning,
                     stacklevel=4,
                 )
+            if poor_overlap:
+                warnings.warn(
+                    poor_overlap_message(type(self).__name__, poor_overlap, what="estimate(s)"),
+                    UserWarning,
+                    stacklevel=4,
+                )
 
         if len(cs_df) == 0:
             warn_lone_sides("LWDiD", lone_events, lone_names)
             nan = float("nan")
-            warn_uncovered()
+            warn_support()
             warnings.warn(
                 f"All units have NaN transformed outcomes for rolling='{self.rolling}'. "
                 "Likely insufficient pre-treatment periods. Cannot estimate ATT.",
@@ -1567,7 +1577,7 @@ class LWDiD(BaseEstimator):
 
         # Guard: if transformation produced all-NaN outcomes, return NaN result
         if np.all(np.isnan(y)):
-            warn_uncovered()
+            warn_support()
             warnings.warn(
                 f"All transformed outcomes are NaN (likely insufficient "
                 f"pre-treatment periods for '{self.rolling}' transformation). "
@@ -1653,7 +1663,9 @@ class LWDiD(BaseEstimator):
             uncovered.append(
                 ("the overall ATT", covariate_names(info["uncovered"], controls) or ())
             )
-        warn_uncovered()
+        if "poor_overlap" in info and np.isfinite(att):
+            poor_overlap.append(("the overall ATT", info["poor_overlap"]))
+        warn_support()
         if "contributing" in info:  # matching: treated units without a match do not count
             n_treated = int(treat[info["contributing"]].sum())
             n_obs = n_treated + n_control
@@ -1851,6 +1863,7 @@ class LWDiD(BaseEstimator):
         post_periods: List[Any],
         treated_set: set,
         lone_events: Dict[Any, LoneSide],
+        poor_overlap: List[Tuple[str, float]],
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Tuple[int, ...],
@@ -1879,7 +1892,8 @@ class LWDiD(BaseEstimator):
         event time is never synthesized.
 
         ``lone_events`` receives the event times whose inference is withheld
-        because one arm is a single unit or cluster.
+        because one arm is a single unit or cluster. ``poor_overlap`` receives
+        the event times with poor overlap and their share of treated units.
 
         Returns
         -------
@@ -2001,6 +2015,8 @@ class LWDiD(BaseEstimator):
             if not np.isfinite(att):
                 skipped.append((relative_time, "non_finite_estimate"))
                 continue
+            if "poor_overlap" in info:
+                poor_overlap.append((f"event time {relative_time}", info["poor_overlap"]))
 
             if "contributing" in info:
                 n_treated = int(treatment_vec[info["contributing"]].sum())
@@ -3032,7 +3048,9 @@ class LWDiD(BaseEstimator):
             If provided, ``estimation_method='psm'`` sets ``"contributing"``:
             see ``_estimate_psm``. The other methods use every row. Any other
             method sets ``"uncovered"``, the positions of the covariates that
-            the control units do not cover, and then returns NaN.
+            the control units do not cover, and then returns NaN. ``"ipw"`` and
+            ``"dr"`` set ``"poor_overlap"``, the share of treated units outside
+            the range of the control units, when it is at least one half.
         separate_slopes : bool, optional
             Whether ``"reg"`` fits a slope for each group. None applies the
             sample-size rule of ``_fit_used_interactions``; bootstrap draws pass
@@ -3114,6 +3132,12 @@ class LWDiD(BaseEstimator):
                 if diagnostics_out is not None:
                     diagnostics_out["uncovered"] = uncovered
                 return np.nan, np.nan, None, None, 2, None
+            if diagnostics_out is not None and self.estimation_method in ("ipw", "dr"):
+                share = share_outside_range(
+                    controls_matrix[treatment == 1], controls_matrix[treatment == 0]
+                )
+                if is_poor_overlap(share):
+                    diagnostics_out["poor_overlap"] = share
 
         if self.estimation_method == "reg":
             return self._estimate_reg(

@@ -66,8 +66,10 @@ Assumptions and scope
   attrition correction is fitted.
 - Every treated unit needs comparable never-treated units: covariate values
   among the treated must also occur among the controls (overlap). The
-  propensity logit can fit well when they do not, so check the covariate
-  ranges yourself.
+  propensity logit can fit well when they do not. A warning names the cells
+  that use a pair of dates in which at least half of the treated units have a
+  covariate value outside the range of the controls. A smaller share, or a gap
+  inside the range, gives no warning, so check the covariates yourself as well.
 - With covariates, the propensity logit must be correctly specified in the
   columns you supply: include the powers or interactions the selection needs
   (for example both ``x`` and ``x**2``). A well-converged fit does not show

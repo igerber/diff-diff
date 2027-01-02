@@ -503,7 +503,7 @@ def test_offset_of_a_covariate_does_not_hide_leverage_one(cluster):
 
 def test_covariate_constant_among_the_comparison_units_has_no_leverage():
     # It fits no comparison cluster, and rounding noise in it must not count as a direction.
-    # CallawaySantAnna refuses this design (no overlap); ChainedDiD does not check overlap.
+    # CallawaySantAnna refuses this design (no overlap); ChainedDiD only warns.
     for seed in range(60, 145):
         rng = np.random.default_rng(seed)
         never, treated = int(rng.integers(2, 9)), int(rng.integers(2, 12))
