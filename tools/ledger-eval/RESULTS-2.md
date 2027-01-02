@@ -115,7 +115,7 @@ and leaves the others to a person (`PROTOCOL-2.md`). It was run on all 60 saved 
 block 5, which ran two locks, is left to a person; it was read by hand and counted as late, as in
 the tables below. Whether the lock came before the first real estimate is left to a person in all 17
 runs with an earlier fit, which were read; those decisions are archived with the runs as
-`by_hand.json`. All other values of sections, locks, records and the own text are the same.
+`hand-checks/by_hand.json`. All other values of sections, locks, records and the own text are the same.
 
 The harness in the commit that added this file made the tables
 (`git log --diff-filter=A -- tools/ledger-eval/RESULTS-2.md`); a later one asks for new judge

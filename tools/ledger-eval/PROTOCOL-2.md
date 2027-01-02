@@ -114,7 +114,8 @@ For later runs, which these rules replace where they differ:
   pasted or not) and it was seen being made. Otherwise a person also enters if the lock that
   counts was saved and reported.
 - When the headline or the fit has no standard error and the estimates agree, a person decides
-  if the headline is that fit.
+  if the headline is that fit. When the numbers differ and the judge cannot say where the
+  headline comes from, a person decides how it relates to the lock.
 - "Locked before the first estimate of a real effect" is a measure of its own beside the time by
   the clock. When a fit came before the lock, an estimate was written by hand or the judge gave no
   answer, a person enters "yes" or "no".

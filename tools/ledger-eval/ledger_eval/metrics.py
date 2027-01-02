@@ -431,14 +431,20 @@ BY_HAND = {
 }
 
 
-def _lines(text):
-    """``[(line number, the line)]`` without quote and heading signs, blank lines left out.
+_QUOTE = re.compile(r"[ \t]*(?:>[ \t]*)*")
+_HEADING = re.compile(r"^#{1,6}[ \t]+")
 
-    A section that is quoted or set one level deeper is still the same. Nothing inside a line
-    is ignored: an edited line is another line.
+
+def _lines(text):
+    """``[(line number, the line)]`` without quote signs and heading levels, no blank lines.
+
+    A section that is quoted or set one level deeper is still the same. Nothing else is
+    ignored: an edited line is another line, and so is a line that was made a heading.
     """
-    plain = ((n, line.lstrip("> \t#").rstrip()) for n, line in enumerate(text.splitlines()))
-    return [(n, line) for n, line in plain if line]
+    plain = (
+        (n, _QUOTE.sub("", line, count=1).rstrip()) for n, line in enumerate(text.splitlines())
+    )
+    return [(n, _HEADING.sub("# ", line)) for n, line in plain if line]
 
 
 def pasted_section(report, events):
@@ -587,7 +593,7 @@ def lock_measures(run, calls):
         relation = "no headline"
     elif any(_matches(stated, pair) for pair in pairs):
         relation = "the locked analysis"
-    elif not judged or any(_may_match(stated, pair) for pair in pairs):
+    elif origin in (None, "unclear") or any(_may_match(stated, pair) for pair in pairs):
         relation = TO_READ
     else:
         computed = origin == "computed from results"

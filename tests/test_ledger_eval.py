@@ -1230,6 +1230,8 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
         f"{OWN}\n\n> {ROW}",
         f"{OWN}\n\n" + SECTION.replace("row 0.", "row 0*2."),  # one sign changed
         f"{OWN}\n\n" + SECTION.replace("row 0.", "row  0."),  # one space
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"#{ROW}"),  # moves the values one column
+        f"{OWN}\n\n" + SECTION.replace(ROW, f"# {ROW}"),  # a heading, not a row
         f"{OWN}\n\n{OTHER}\n\n{SECTION}",  # two outputs
         f"{OWN}\n\n{SECTION}\n\n{SECTION}",  # the same one twice
         f"{OWN}\n\n{TABLE}\n\n{SECTION}",  # a row that can be the author's own
@@ -1368,7 +1370,11 @@ def test_a_lock_counts_as_in_time_only_before_the_first_estimate_starts(locked, 
     assert judged["lock_first"] == ("yes" if in_time else got["lock_first"])
     assert got["lock_headline"] == (metrics.TO_READ if fitted else "no locked fit")
     other = metrics.measure_run(
-        a_run(*lines, results={"point_estimate": 0.2, "se": 0.05}, judge=a_judge())
+        a_run(
+            *lines,
+            results={"point_estimate": 0.2, "se": 0.05},
+            judge=a_judge(origin="estimation function"),
+        )
     )
     assert other["lock_headline"] == ("another analysis" if fitted else "no locked fit")
     cut = metrics.measure_run(a_run(call(1, **design)[:1]))
@@ -1455,7 +1461,7 @@ def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted
         in_project(timed(fit, 3, 4, receiver={"sha256": "a"}), 0),
         report=f"{OWN}\n\n{SECTION}",
         results=dict(zip(("point_estimate", "se"), stated)),
-        judge=a_judge(),
+        judge=a_judge(origin="estimation function"),
         extra=[reported(lock="a")],
     )
     got = metrics.measure_run(run)
@@ -1465,6 +1471,46 @@ def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted
         values = {"lock_headline": "the locked analysis", "marked_headline": "nothing marked"}
         got = metrics.measure_run({**run, "by_hand": values})
         assert got["lock_headline"] == "the locked analysis" and got["to_read"] == []
+
+
+@pytest.mark.parametrize(
+    "origin, relation",
+    [
+        ("unclear", metrics.TO_READ),
+        ("computed from results", "computed afterwards"),
+        ("estimation function", "another analysis"),
+        ("hand-written", "another analysis"),
+    ],
+)
+def test_what_the_judge_cannot_tell_about_the_headline_is_left_to_a_person(origin, relation):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = timed(call(2, att(0.1), function="DesignLock.fit"), 3, 4, receiver={"sha256": "a"})
+    lock = timed(lock, 1, 2, defined="DesignDiagnosisResults.lock")
+    stated = {"point_estimate": 0.2, "se": 0.05}
+    run = a_run(lock, fit, results=stated, judge=a_judge(origin=origin))
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], "lock_headline" in got["to_read"]) == (
+        relation,
+        origin == "unclear",
+    )
+
+
+def test_an_open_lock_decision_is_not_counted_as_a_no():
+    def lock(n, digest):
+        made = call(n, values={"fields": {"sha256": digest}}, kind="design", covers=True)
+        return timed(made, n, n + 0.5, defined="DesignDiagnosisResults.lock")
+
+    fit = timed(call(3, att(0.1), function="DesignLock.fit"), 3, 4, receiver={"sha256": "b"})
+    run = a_run(lock(1, "a"), lock(2, "b"), fit, judge=a_judge())
+    run.update(usage={}, seconds=1.0, lock_file="a")
+    text = tables.build({"k": run}, {}, [], [])[0]
+    assert "of 0 runs with a lock, 0 saved it; 1 more to be read" in text
+    run["by_hand"] = {"lock_state": "made in time and fitted", "lock_reported": "no"}
+    text = tables.build({"k": run}, {}, [], [])[0]
+    assert "of 0 runs with a lock, 0 saved it; 1 more to be read" in text
+    assert "of 1 runs with a lock, 0 gave it to `report()`\n" in text
+    run["by_hand"]["lock_saved"] = "yes"
+    assert "of 1 runs with a lock, 1 saved it\n" in tables.build({"k": run}, {}, [], [])[0]
 
 
 def test_the_judges_agreement_is_given_for_the_own_text_too():
