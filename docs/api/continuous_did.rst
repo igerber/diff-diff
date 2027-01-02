@@ -27,6 +27,8 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    replicate leaves without treated or control units. The overall ACRT has none either when
    one PSU holds a cohort or, where the slope differs between doses, a replicate leaves it without
    weight.
+   Under frequency weights without a PSU each copy of a unit is a PSU, but a cohort whose only treated unit is
+   stored once with a frequency above 1 has no standard errors, also with weights only.
    A cohort in one PSU of a census or certainty stratum is exempt (REGISTRY ContinuousDiD Note #21).
 5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): ATT(d) averages the effect at dose
    d over the covariates of all treated units. The curve comes from a regression among the treated
