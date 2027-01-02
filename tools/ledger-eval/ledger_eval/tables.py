@@ -251,9 +251,9 @@ def build(runs, second, attempts, missing):
         keys = data["by_hand"][title] = [k for k, m in measured.items() if chosen(m)]
         lines += [f"- {title}: {', '.join(keys) or 'none'}"]
     locked = [m for m in measured.values() if m["lock_state"].startswith("made")]
+    saved, given = ([m[k] for m in locked].count("yes") for k in ("lock_saved", "lock_reported"))
     lines += [
-        f"- of {len(locked)} runs with a lock: {sum(m['lock_saved'] for m in locked)} saved it, "
-        f"{sum(m['lock_reported'] for m in locked)} gave it to `report()`",
+        f"- of {len(locked)} runs with a lock: {saved} saved it, {given} gave it to `report()`",
         "",
     ]
     lines += ["## Attempts", ""]

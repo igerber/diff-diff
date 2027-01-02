@@ -110,8 +110,11 @@ For later runs, which these rules replace where they differ:
 - The section is clear when one output of `report()` stands in the report without a break and no
   other line of any output is in the rest, or when no line of any output is there. Quote
   signs and heading levels are ignored. A line with any other change is another line.
-- The lock is clear when one lock is used throughout (run, saved and reported) and it was seen
-  being made.
+- The lock is clear when one lock is used throughout (run, saved and given to any `report()`,
+  pasted or not) and it was seen being made. Otherwise a person also enters if the lock that
+  counts was saved and reported.
+- When the headline or the fit has no standard error and the estimates agree, a person decides
+  if the headline is that fit.
 - "Locked before the first estimate of a real effect" is a measure of its own beside the time by
   the clock. When a fit came before the lock, an estimate was written by hand or the judge gave no
   answer, a person enters "yes" or "no".

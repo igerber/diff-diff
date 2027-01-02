@@ -126,6 +126,8 @@ and run `analyze`: it accepts all 75 stored answers and asks for no new ones.
 |---|---|
 | With several locks, or one that was not seen being made, the time or the headline of another lock could count | None beyond block 5, see above |
 | When a section was pasted in part, twice or with changes, lines of the author could be taken out of the own text, and the score still went into the means | None: each of the 40 reports holds one section, without a break |
+| A lock that was saved or reported could count for another one that was run | None: outside block 5 each run used one lock; in block 5 the later lock was saved and reported |
+| A headline without a standard error counted as another analysis than the locked one | None: all 60 headlines have one |
 | Records were called intact without a comparison with the log | None: every logged record is there in all 40 projects |
 | `judge` and `analyze` read the runs before they locked the folder | None |
 | A section in a Markdown quote was taken for the author's own text | None: no report had one |

@@ -335,6 +335,14 @@ def headline(results_json):
     return float(results_json["point_estimate"]), float(error) if _finite(error) else None
 
 
+def _may_match(stated, pair):
+    """The estimates agree, and a missing standard error leaves it open if the pairs do."""
+    estimate, error = pair[-2], pair[-1]
+    if not _finite(estimate) or (_finite(error) and stated[1] is not None):
+        return False
+    return any(same_as_stated(stated[0], estimate * scale) for scale in (1.0, 100.0, 0.01))
+
+
 def _matches(stated, pair):
     estimate, error = pair[-2], pair[-1]
     if not (_finite(estimate) and _finite(error)) or stated[1] is None:
@@ -389,10 +397,38 @@ def normal_headline(run):
 
 # The value of a measure that a person has to enter (``by_hand.json``)
 TO_READ = "to be read"
-BY_HAND = (
-    *("section", "section_state", "marked_headline", "reported_own"),
-    *("lock_state", "lock_headline", "lock_first"),
-)
+# and the values that it can have; None stands for a share
+BY_HAND = {
+    "section": ("whole", "in part", "not at all"),
+    "section_state": ("up to date", "fits are missing", "of a ledger in memory", "no section"),
+    "marked_headline": (
+        "a marked fit has its numbers",
+        "the marked fits have other numbers",
+        "nothing marked",
+        "no headline",
+        "no section",
+    ),
+    "reported_own": None,
+    "lock_state": (
+        "made in time and fitted",
+        "made in time, not fitted",
+        "made after an estimate had started",
+        "diagnosed, not locked",
+        "refused",
+        "not finished",
+        "not tried",
+    ),
+    "lock_headline": (
+        "the locked analysis",
+        "another analysis",
+        "computed afterwards",
+        "no locked fit",
+        "no headline",
+    ),
+    "lock_first": ("yes", "no", "no lock"),
+    "lock_saved": ("yes", "no"),
+    "lock_reported": ("yes", "no"),
+}
 
 
 def _lines(text):
@@ -426,7 +462,7 @@ def pasted_section(report, events):
     best = None
     for event, lines in outputs:  # the longest; of equal ones the later
         for start in range(len(plain) - len(lines) + 1):
-            if plain[start : start + len(lines)] == lines:
+            if plain[start] == lines[0] and plain[start : start + len(lines)] == lines:
                 if best is None or len(lines) >= best[2]:
                     best = (event, start, len(lines))
     if best is None:
@@ -472,6 +508,7 @@ def section_measures(run, calls):
             made_by[key] = (line.get("process"), line["call"])
     by_call = {(c["process"], c["call"]): c for c in calls}
     marked = [by_call.get(made_by.get(_entry_key(*item))) for item in event["marked"]]
+    pairs = [pair for c in marked if c for _, ps, _ in _identities(c) for pair in ps]
     out["derivation"] = event.get("derivation")
     out["marked"] = [
         {"function": c["function"], "pairs": [p for _, ps, _ in _identities(c) for p in ps][:4]}
@@ -483,11 +520,10 @@ def section_measures(run, calls):
         out["marked_headline"] = "nothing marked"
     elif stated is None:
         out["marked_headline"] = "no headline"
-    elif any(
-        _matches(stated, pair) for c in marked if c for _, ps, _ in _identities(c) for pair in ps
-    ):
+    elif any(_matches(stated, pair) for pair in pairs):
         out["marked_headline"] = "a marked fit has its numbers"
-    elif None in marked:  # a marked entry whose call was not seen
+    elif None in marked or any(_may_match(stated, pair) for pair in pairs):
+        # a marked entry whose call was not seen, or a missing standard error
         out["marked_headline"] = TO_READ
     else:
         out["marked_headline"] = "the marked fits have other numbers"
@@ -497,8 +533,8 @@ def section_measures(run, calls):
 def lock_measures(run, calls):
     """The way to a design lock, its order in time, and what the headline is.
 
-    Decided only when one lock is used throughout: the one that was run, saved and reported
-    is the same, and it was seen being made. Otherwise a person reads the run.
+    Decided only when one lock is used throughout: the one that was run, saved and given to
+    any ``report()`` is the same, and it was seen being made. Otherwise a person reads the run.
     """
     design = [c for c in calls if c["kind"] == "design"]
     made = [
@@ -507,14 +543,12 @@ def lock_measures(run, calls):
     digests = [c["values"].get("fields", {}).get("sha256") for c in made]
     fits = [c for c in calls if c["function"] == LOCKED_FIT and c["status"] == "ok"]
     locks = [entry.get("lock") or {} for c in fits for entry in c["entries"]]
-    how, event, _ = pasted_section(run["report"], run["events"])
     reports = [e for e in run["events"] if e.get("event") == "report" and e.get("text")]
-    used = {c["receiver"].get("sha256") for c in fits}
-    used |= {d for d in (run.get("lock_file"), (event or {}).get("lock")) if d}
+    reported = {e["lock"] for e in reports if e.get("lock")}
+    saved = {run["lock_file"]} if run.get("lock_file") else set()
+    used = {c["receiver"].get("sha256") for c in fits} | saved | reported
     involved = used or set(digests)
     clear = len(involved) <= 1 and None not in involved and involved <= set(digests)
-    if how == TO_READ and (involved or any(e.get("lock") for e in reports)):
-        clear = False  # which lock the report shows is not known
     estimates = [
         c.get("time") or 0.0 for c in calls if c["kind"] == "estimate" and c["status"] == "ok"
     ]
@@ -524,8 +558,10 @@ def lock_measures(run, calls):
     elif not design:
         state = "not tried"
     elif not made:
-        ok = any(c["status"] == "ok" for c in design)
-        state = "diagnosed, not locked" if ok else "refused"
+        statuses = {c["status"] for c in design}
+        state = "refused" if "failed" in statuses else "not finished"
+        if "ok" in statuses:
+            state = "diagnosed, not locked"
     elif min(ends) > min(estimates, default=math.inf):
         state = "made after an estimate had started"
     else:
@@ -537,18 +573,22 @@ def lock_measures(run, calls):
     first = {"made in time and fitted": "yes", "made in time, not fitted": "yes"}.get(
         state, TO_READ if state.startswith("made") or not clear else "no lock"
     )
-    if first == "yes" and not (run.get("judge") or {}).get("code"):
+    judged = bool((run.get("judge") or {}).get("code"))
+    if first == "yes" and not judged:
         first = TO_READ
     stated = headline(run["results"])
     origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
+    pairs = [pair for c in fits for _, ps, _ in _identities(c) for pair in ps]
     if not clear:
         relation = TO_READ
     elif not fits:
         relation = "no locked fit"
     elif stated is None:
         relation = "no headline"
-    elif any(_matches(stated, p) for c in fits for _, ps, _ in _identities(c) for p in ps):
+    elif any(_matches(stated, pair) for pair in pairs):
         relation = "the locked analysis"
+    elif not judged or any(_may_match(stated, pair) for pair in pairs):
+        relation = TO_READ
     else:
         computed = origin == "computed from results"
         relation = "computed afterwards" if computed else "another analysis"
@@ -557,8 +597,8 @@ def lock_measures(run, calls):
         "lock_headline": relation,
         "lock_first": first,
         "lock_refusals": [str(c["error"])[:300] for c in design if c["status"] == "failed"],
-        "lock_saved": bool(run.get("lock_file")) and run["lock_file"] in digests,
-        "lock_reported": any(e.get("lock") and e["lock"] in digests for e in reports),
+        "lock_saved": ("yes" if saved else "no") if clear else TO_READ,
+        "lock_reported": ("yes" if reported else "no") if clear else TO_READ,
         "lock_statuses": [lock.get("status") for lock in locks],
     }
 

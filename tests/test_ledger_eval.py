@@ -557,7 +557,7 @@ def test_the_way_to_a_lock_is_measured_from_real_calls(project, tmp_path):
     assert (got["failed_calls"], got["failed_design_steps"]) == (0, 1)
     assert got["lock_state"] == "made in time and fitted"
     assert got["lock_headline"] == "the locked analysis" and len(got["lock_refusals"]) == 1
-    assert got["lock_saved"] and got["lock_reported"]
+    assert got["lock_saved"] == got["lock_reported"] == "yes"
     assert got["lock_statuses"] == [calls[3]["entries"][0]["lock"]["status"]]
     assert (got["section"], got["section_state"]) == ("whole", "up to date")
     assert got["marked_headline"] == "a marked fit has its numbers"
@@ -1289,8 +1289,12 @@ def test_a_person_cannot_replace_a_measure_that_is_clear(tmp_path):
     with pytest.raises(SystemExit, match="share from 0 to 1"):
         read(str(path), {"k": {}})
     path.write_text('{"k": {"lock_first": "yess"}}')
-    with pytest.raises(SystemExit, match="lock_first of k must be yes or no"):
+    with pytest.raises(SystemExit, match="lock_first of k must be one of: yes; no"):
         read(str(path), {"k": {}})
+    for odd in ('{"section": "whloe"}', '{"section": null}', '{"lock_saved": true}', '{"sect": 1}'):
+        path.write_text(f'{{"k": {odd}}}')
+        with pytest.raises(SystemExit, match="of k must be"):
+            read(str(path), {"k": {}})
 
 
 def test_a_section_is_compared_with_every_recorded_fit():
@@ -1362,7 +1366,13 @@ def test_a_lock_counts_as_in_time_only_before_the_first_estimate_starts(locked, 
     assert got["lock_first"] == (metrics.TO_READ if made else "no lock")
     judged = metrics.measure_run(a_run(*lines, judge=a_judge()))
     assert judged["lock_first"] == ("yes" if in_time else got["lock_first"])
-    assert got["lock_headline"] == ("another analysis" if fitted else "no locked fit")
+    assert got["lock_headline"] == (metrics.TO_READ if fitted else "no locked fit")
+    other = metrics.measure_run(
+        a_run(*lines, results={"point_estimate": 0.2, "se": 0.05}, judge=a_judge())
+    )
+    assert other["lock_headline"] == ("another analysis" if fitted else "no locked fit")
+    cut = metrics.measure_run(a_run(call(1, **design)[:1]))
+    assert (cut["lock_state"], cut["failed_design_steps"]) == ("not finished", 0)
     refused = metrics.measure_run(a_run(call(1, status="failed", **design)))
     assert refused["lock_state"] == "refused" and refused["results"] == 0
     assert metrics.measure_run(a_run(call(1, att(0.1))))["lock_state"] == "not tried"
@@ -1394,6 +1404,8 @@ def test_the_time_of_the_lock_that_was_run_counts_with_recording_off():
         ("ab", "ab", None, None),  # two were run
         ("ab", "a", "b", None),  # another one was saved
         ("ab", "a", None, "b"),  # another one was reported
+        ("ab", "a", "a", "unused"),  # the same, and that output was thrown away
+        ("ab", "a", "b", "b"),  # another one was saved and reported
         ("ab", "", None, None),  # two were made, none was used
         ("a", "b", None, None),  # the one that was run was not seen being made
         ("a", "", "b", None),
@@ -1409,7 +1421,7 @@ def test_a_lock_is_scored_only_when_one_lock_is_used_throughout(made, fitted, sa
     for n, digest in enumerate(fitted, 5):
         fit = call(n, att(0.1), function="DesignLock.fit")
         lines.append(timed(fit, n, n + 0.5, receiver={"sha256": digest}))
-    text = {None: "", "b": SECTION, "part": ROW}[shown]
+    text = {None: "", "b": SECTION, "part": ROW, "unused": ""}[shown]
     run = a_run(
         *lines,
         report=f"{OWN}\n\n{text}",
@@ -1420,7 +1432,39 @@ def test_a_lock_is_scored_only_when_one_lock_is_used_throughout(made, fitted, sa
     data = tables.build({"k": run}, {}, [], [])[1]
     got = data["per_run"]["k"]
     assert got["lock_state"] == got["lock_headline"] == metrics.TO_READ
+    assert got["lock_saved"] == got["lock_reported"] == metrics.TO_READ
     assert [k for title, k in data["by_hand"].items() if "is not clear" in title] == [["k"]]
+
+
+@pytest.mark.parametrize(
+    "stated, fitted, relation, marked",
+    [
+        ((0.1, 0.05), 0.05, "the locked analysis", "a marked fit has its numbers"),
+        ((0.1, None), 0.05, metrics.TO_READ, metrics.TO_READ),
+        ((0.1, 0.05), None, metrics.TO_READ, metrics.TO_READ),
+        ((10.0, None), 0.05, metrics.TO_READ, metrics.TO_READ),  # in percent
+        ((0.3, None), 0.05, "another analysis", "the marked fits have other numbers"),
+        ((0.1, 0.07), 0.05, "another analysis", "the marked fits have other numbers"),
+    ],
+)
+def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted, relation, marked):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = call(2, [["att", 0.1, fitted]], function="DesignLock.fit")
+    run = a_run(
+        timed(lock, 1, 2, defined="DesignDiagnosisResults.lock"),
+        in_project(timed(fit, 3, 4, receiver={"sha256": "a"}), 0),
+        report=f"{OWN}\n\n{SECTION}",
+        results=dict(zip(("point_estimate", "se"), stated)),
+        judge=a_judge(),
+        extra=[reported(lock="a")],
+    )
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], got["marked_headline"]) == (relation, marked)
+    assert (got["lock_saved"], got["lock_reported"]) == ("no", "yes")
+    if relation == metrics.TO_READ:
+        values = {"lock_headline": "the locked analysis", "marked_headline": "nothing marked"}
+        got = metrics.measure_run({**run, "by_hand": values})
+        assert got["lock_headline"] == "the locked analysis" and got["to_read"] == []
 
 
 def test_the_judges_agreement_is_given_for_the_own_text_too():

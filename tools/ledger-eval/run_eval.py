@@ -22,7 +22,7 @@ for _path in (HERE, os.path.join(REPO, "tools")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from ledger_eval import agent_run, judging, panel  # noqa: E402
+from ledger_eval import agent_run, judging, metrics, panel  # noqa: E402
 
 RUNS = os.path.join(HERE, "runs")
 PINS = os.path.join(HERE, "data_pins.json")
@@ -366,8 +366,11 @@ def read_by_hand(path, runs):
         share = values.get("reported_own", 0)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 1:
             sys.exit(f"{path}: reported_own of {key} must be a share from 0 to 1")
-        if values.get("lock_first", "yes") not in ("yes", "no"):
-            sys.exit(f"{path}: lock_first of {key} must be yes or no")
+        for name, value in values.items():
+            allowed = metrics.BY_HAND.get(name, ())
+            if allowed is not None and value not in allowed:
+                known = f"one of: {'; '.join(allowed)}" if allowed else "left out: no such measure"
+                sys.exit(f"{path}: {name} of {key} must be {known}")
     return given
 
 
