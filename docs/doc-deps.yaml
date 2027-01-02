@@ -94,6 +94,9 @@ groups:
   duration_did:
     - diff_diff/duration_did.py
     - diff_diff/duration_did_results.py
+  forecasted_effects:
+    - diff_diff/forecasted_effects.py
+    - diff_diff/forecasted_effects_results.py
   lwdid:
     - diff_diff/lwdid.py
     - diff_diff/lwdid_results.py
@@ -1020,6 +1023,78 @@ sources:
       - path: docs/methodology/REPORTING.md
         section: "Module (DurationDiDResults rejected by type)"
         type: methodology
+
+  # ── ForecastedTreatmentEffects (forecasted_effects group) ───────────
+
+  diff_diff/forecasted_effects.py:
+    drift_risk: medium
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "ForecastedTreatmentEffects"
+        type: methodology
+      - path: docs/methodology/papers/botosaru-giacomini-weidner-2026-review.md
+        type: methodology
+        note: "Source review"
+      - path: docs/methodology/variance-conventions.md
+        section: "forecasted_* inventory rows"
+        type: methodology
+      - path: docs/input-contract.md
+        section: "IC-14"
+        type: design_spec
+      - path: docs/api/forecasted_effects.rst
+        type: api_reference
+      - path: README.md
+        section: "Estimators (one-line catalog entry)"
+        type: user_guide
+      - path: docs/references.rst
+        type: user_guide
+      - path: diff_diff/guides/llms.txt
+        section: "Estimators"
+        type: user_guide
+      - path: diff_diff/guides/llms-full.txt
+        section: "ForecastedTreatmentEffects"
+        type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        section: "Step 4 decision tree"
+        type: user_guide
+      - path: diff_diff/guides/llms-autonomous.txt
+        section: "Estimator-support matrix; 4.4 No never-treated group"
+        type: user_guide
+      - path: docs/choosing_estimator.rst
+        type: user_guide
+      - path: docs/practitioner_decision_tree.rst
+        type: user_guide
+      - path: docs/survey-roadmap.md
+        section: "Current Limitations"
+        type: user_guide
+      - path: docs/index.rst
+        section: "Supported Estimators (one-line catalog row)"
+        type: user_guide
+
+  diff_diff/forecasted_effects_results.py:
+    drift_risk: low
+    docs:
+      - path: docs/api/forecasted_effects.rst
+        type: api_reference
+      - path: docs/methodology/REGISTRY.md
+        section: "ForecastedTreatmentEffects"
+        type: methodology
+      - path: docs/methodology/REPORTING.md
+        section: "Module (ForecastedTreatmentEffectsResults rejected by type)"
+        type: methodology
+      - path: diff_diff/guides/llms-full.txt
+        section: "ForecastedTreatmentEffectsResults"
+        type: user_guide
+
+  diff_diff/_placebo_calibration.py:
+    drift_risk: medium
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "ForecastedTreatmentEffects"
+        type: methodology
+      - path: docs/api/forecasted_effects.rst
+        section: "Standard errors"
+        type: api_reference
 
   # ── ChangesInChanges (method='cic'|'qdid'; changes_in_changes group) ──
 

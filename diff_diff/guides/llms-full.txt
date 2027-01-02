@@ -1533,6 +1533,33 @@ Key contracts:
 - `results.aggregate('event_study')` returns the unified `EventStudyResults` (event time 0 = first post-treatment date, reference -1, `n_kind='units'`); no pre-treatment ATT rows exist (the pretest is not an event study). `results.aggregate('simple')` relays the stored headline quintet verbatim (`n = n_units`, `df` NaN - bootstrap-only inference). Do NOT run `check_parallel_trends` or HonestDiD on this estimator; `DiagnosticReport`/`BusinessReport` reject `DurationDiDResults` by type; `practitioner_next_steps` has a dedicated handler.
 - Not supported in this version: covariates, staggered adoption, censoring, survey weights, cluster dependence, repeated cross-sections.
 
+### ForecastedTreatmentEffects
+
+Botosaru, Giacomini & Weidner (2027, *J. Econometrics* 259, 106358) forecasted average treatment effect (FAT), experimental: the effect of a launch that reached every unit on one date, with NO untreated group. Each unit's outcome without the launch is forecast from its own last `forecast_window` periods with a polynomial trend; `att` is the average of actual minus forecast over units and event times `0..horizon_max`.
+
+```python
+ForecastedTreatmentEffects(
+    forecast_window: int,                     # REQUIRED: pre-launch periods each forecast is fitted on (>= trend_degree + 1)
+    trend_degree: int = 0,                    # 0-5; 0 = mean of the window
+    season_length: int | None = None,         # e.g. 52 for weekly data: work on changes from one season earlier; >= horizon_max + 1
+    horizon_max: int | None = None,           # last event time averaged (0 = launch period); None = all observed
+    variance_method: str = "placebo_dates",   # or "cross_sectional" (the paper's SE; always warns)
+    alpha: float = 0.05,
+).fit(
+    data: pd.DataFrame,
+    outcome: str,
+    unit: str,
+    time: str,                                # periods one apart; balanced through the last period averaged
+    first_treat: str,                         # the SAME launch period for every unit; never-treated units raise
+) -> ForecastedTreatmentEffectsResults
+```
+
+- `placebo_dates` (library addition, default): repeats the calculation at non-overlapping earlier dates; SE^2 = their mean squared miss, plus the excess of the cross-sectional variance at the launch over its mean at those dates; t distribution with `n_placebo_dates` df. Captures shocks shared by units. Needs 12 placebo dates, i.e. `forecast_window + season_length + 12 * (horizon_max + 1)` pre-launch periods; with fewer the estimate is kept and SE/p-value/interval are NaN with a `UserWarning`. Accepts a single unit.
+- `cross_sectional`: the paper's SE, normal inference, needs two or more units. Assumes independent units, so shocks shared by units are left out and false alarms can be frequent. Do not switch to it to obtain a p-value.
+- Assumes: nothing else changed from the launch on, the forecast is right on average, the launch date is unrelated to the untreated path, no anticipation, and post-launch periods as hard to forecast as earlier ones. The interval is for the average effect on the units in the data; responses shared by groups of units are not in the SE, so do not extend it to a wider population without saying so.
+- If any unit is untreated use a DiD estimator; for several launch dates use a staggered one. No covariates, clustering or survey weights.
+- HonestDiD, PreTrendsPower, `check_parallel_trends`, `BusinessReport` and `DiagnosticReport` do not apply; `practitioner_next_steps` has a dedicated handler.
+
 ### TROP
 
 Triply Robust Panel estimator (Athey, Imbens, Qu & Viviano 2025). Combines nuclear norm regularization, distance-based unit weights, and time decay weights.
@@ -1941,6 +1968,21 @@ Returned by `ChainedDiD.fit()`.
 
 **Methods:** `aggregate("simple"|"event_study")` (event study returns `EventStudyResults`), `get_aggregation_weights_df(level)`, `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`skip_reason` missing for estimable cells; test with `pd.isna`), `to_dict()`.
 
+### ForecastedTreatmentEffectsResults
+
+Returned by `ForecastedTreatmentEffects.fit()`.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `att`, `se`, `t_stat`, `p_value`, `conf_int` | | Average of actual minus forecast; inference is NaN with fewer than 12 placebo dates under `placebo_dates` |
+| `n_placebo_dates` | `int` | Placebo launches run (under either variance method) |
+| `df_inference` | `int | None` | Degrees of freedom of the headline; None with normal or withheld inference |
+| `n_obs`, `n_units` | `int` | Rows and units used, through the last period averaged |
+| `first_treat`, `horizon_max` | | Launch period; last event time averaged |
+| `forecast_window`, `trend_degree`, `season_length`, `variance_method`, `alpha` | | Settings of the fit |
+
+**Methods:** `aggregate("simple"|"event_study")`, `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"simple"|"placebo_dates")` (`placebo_dates` has columns `date, is_launch, target, event_time, gap, cross_sectional_se`), `to_dict()`.
+
 ### SunAbrahamResults
 
 Returned by `SunAbraham.fit()`.
@@ -2141,7 +2183,7 @@ Individual 2x2 DiD comparison (used in BaconDecompositionResults).
 
 ### Common Results Pattern for Staggered Estimators
 
-**`to_dataframe(level="event_study")`:** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call). Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are available; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference raises with a pointer to `aggregate('group')`.
+**`to_dataframe(level="event_study")`:** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD, ForecastedTreatmentEffects) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call). Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are available; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference raises with a pointer to `aggregate('group')`.
 
 ImputationDiDResults, TwoStageDiDResults, StackedDiDResults, and EfficientDiDResults share a similar structure:
 
@@ -3638,7 +3680,7 @@ DIFF_DIFF_BACKEND=rust pytest     # Force Rust (fail if unavailable)
 
 ## BusinessReport
 
-Plain-English stakeholder narrative from a fitted estimator result (every scalar estimator result except the two rejected by type: `EventStudyResults` surfaces and `DurationDiDResults`).
+Plain-English stakeholder narrative from a fitted estimator result (every scalar estimator result except the three rejected by type: `EventStudyResults` surfaces, `DurationDiDResults` and `ForecastedTreatmentEffectsResults`).
 Renders `summary()` (short paragraph), `full_report()` (multi-section
 markdown), and `to_dict()` (stable AI-legible schema — single source of
 truth; prose renders from the dict).

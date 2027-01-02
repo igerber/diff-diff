@@ -57,7 +57,8 @@ pytestmark = pytest.mark.skipif(
 
 THIS_TEST_REF = "tests/test_v4_diagnostic_family_docs.py"
 
-# The 23 cut estimators of spec section 3.1, plus estimators added since (ChainedDiD, 4.2).
+# The 23 cut estimators of spec section 3.1, plus estimators added since (ChainedDiD, 4.2;
+# ForecastedTreatmentEffects, 4.6).
 ESTIMATOR_ROSTER = {
     "DifferenceInDifferences",
     "TwoWayFixedEffects",
@@ -82,6 +83,7 @@ ESTIMATOR_ROSTER = {
     "LWDiD",
     "DMLDiD",
     "DurationDiD",
+    "ForecastedTreatmentEffects",
     "RegressionDiscontinuity",
 }
 

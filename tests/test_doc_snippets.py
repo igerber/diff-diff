@@ -31,6 +31,7 @@ RST_FILES = [
     "quickstart.rst",
     "index.rst",
     "api/datasets.rst",
+    "api/forecasted_effects.rst",
     "api/diagnostics.rst",
     "api/utils.rst",
     "api/prep.rst",

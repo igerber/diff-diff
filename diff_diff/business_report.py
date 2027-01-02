@@ -2,9 +2,9 @@
 BusinessReport — plain-English stakeholder narrative from a diff-diff result.
 
 Wraps the fitted result types it dispatches on (every scalar estimator
-result except the two rejected by type: ``EventStudyResults`` surfaces and
-``DurationDiDResults`` — see the constructor's rejection branches) and
-produces:
+result except the three rejected by type: ``EventStudyResults`` surfaces,
+``DurationDiDResults`` and ``ForecastedTreatmentEffectsResults`` — see the
+constructor's rejection branches) and produces:
 
 - ``summary()``: a short paragraph block suitable for an email or Slack message.
 - ``full_report()``: a multi-section markdown report with headline, assumptions,
@@ -118,9 +118,10 @@ class BusinessContext:
 class BusinessReport:
     """Produce a stakeholder-ready narrative from a diff-diff results object.
 
-    Accepts every scalar estimator result except the two rejected by type:
-    ``EventStudyResults`` surfaces and ``DurationDiDResults`` (see the
-    constructor's rejection branches).
+    Accepts every scalar estimator result except the three rejected by type:
+    ``EventStudyResults`` surfaces, ``DurationDiDResults`` and
+    ``ForecastedTreatmentEffectsResults`` (see the constructor's rejection
+    branches).
 
     Parameters
     ----------
@@ -270,6 +271,18 @@ class BusinessReport:
                 "while DurationDiD identifies off an untreated-hazard "
                 "restriction on an absorbing outcome. Use results.summary(), "
                 "results.pretest, and results.aggregate('event_study') instead."
+            )
+        # Rejected by type too: the narrative compares with an untreated group,
+        # and this estimator has none.
+        from diff_diff.forecasted_effects_results import ForecastedTreatmentEffectsResults
+
+        if isinstance(results, ForecastedTreatmentEffectsResults):
+            raise TypeError(
+                "BusinessReport does not support ForecastedTreatmentEffectsResults: the "
+                "narrative is keyed to parallel trends with an untreated group, and this "
+                "estimator has no untreated group. Use results.summary(), "
+                "results.aggregate('event_study') and "
+                "results.to_dataframe(level='placebo_dates') instead."
             )
         # Marked diagnostic results are rejected BY TYPE (spec section
         # 3.5, ledger row M-091): BusinessReport's primary input is a

@@ -565,6 +565,43 @@ ROWS = [
         ),
     ),
     dict(
+        key="forecasted_cross_sectional",
+        fit=lambda df: diff_diff.ForecastedTreatmentEffects(
+            3, variance_method="cross_sectional"
+        ).fit(df.assign(launch=5), "y", "unit", "time", "launch"),
+        cr1_k=(),
+        # The average and event times 0 and 1, all normal.
+        tail_df=(None, None, None),
+        status="legitimate",
+        reason=(
+            "L3: Botosaru, Giacomini & Weidner (2027) Appendix B: the variance of the unit "
+            "gaps with divisor n, normal critical values"
+        ),
+    ),
+    dict(
+        key="forecasted_placebo_dates",
+        # The shared fixture is too short for 12 placebo dates: 36 periods for each unit.
+        fit=lambda df: diff_diff.ForecastedTreatmentEffects(4, horizon_max=0).fit(
+            pd.DataFrame(
+                {
+                    "unit": np.repeat(np.arange(len(df) // 36), 36),
+                    "time": np.tile(np.arange(1, 37), len(df) // 36),
+                    "y": df["y"].to_numpy()[: len(df) // 36 * 36],
+                    "launch": 20,
+                }
+            ),
+            "y",
+            "unit",
+            "time",
+            "launch",
+        ),
+        cr1_k=(),
+        # The average and event time 0, each with one df per placebo date: 19 - 4.
+        tail_df=(15, 15),
+        status="legitimate",
+        reason="L3: placebo-date variance with a t reference, one df per placebo date",
+    ),
+    dict(
         key="spillover_cluster_unit",
         fit=lambda df: diff_diff.SpilloverDiD(
             rings=[0.0, 100.0], conley_coords=("lat", "lon"), df_convention="residual"
@@ -726,6 +763,8 @@ ROWS = [
 ]
 
 _FAST_KEYS = {
+    "forecasted_cross_sectional",
+    "forecasted_placebo_dates",
     "duration_did",
     "did_absorb_hc1_cluster_unit",
     "did_fixed_effects_hc1_cluster_unit",
