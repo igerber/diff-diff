@@ -10649,10 +10649,10 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   (`f_h = n_h / N_h`) and `lambda_h = 1` without (the plain `(n_h / m_h) * r_hi`).
   Without FPC this is Eq. 3.4, whose `lambda_h = sqrt(m_h / (n_h - 1))` is 1 at this `m_h`.
 - **Note:** (FPC is not in Eq. 3.4) The 1992 paper treats the PSUs as drawn with
-  replacement and has no finite population correction; for PSUs drawn without replacement
-  its variance is too large (p. 210). For stratified simple random sampling without
-  replacement, Rao & Wu (1984, Eq. 4.1, p. 109) multiply the scale of the rescaled data
-  values by `sqrt(1 - f_h)`. This library puts that factor into the `lambda_h` of Eq. 3.4,
+  replacement and has no finite population correction. Under stratified simple random
+  sampling of PSUs without replacement its variance is therefore too large (the paper says
+  so for sampling without replacement in general, p. 210). For that design Rao & Wu (1984,
+  Eq. 4.1, p. 109) multiply the scale of the rescaled data values by `sqrt(1 - f_h)`. This library puts that factor into the `lambda_h` of Eq. 3.4,
   which gives the same replicate of a stratum mean or total. For a linear estimator with weighted PSU totals
   `z_hi` the bootstrap variance is `lambda_h^2 * (n_h / m_h) * sum_i (z_hi - zbar_h)^2`,
   which equals the first-stage (between-PSU) variance estimator for PSUs drawn by simple

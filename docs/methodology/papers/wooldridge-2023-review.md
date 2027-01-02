@@ -180,7 +180,7 @@ Two approaches:
 
 *Shipped API (`WooldridgeDiD.fit` in `diff_diff/wooldridge.py`):* users provide outcome, unit ID, time, and `first_treat` (the cohort). The model derives `W_{it}` internally from `first_treat` and `time` via `_build_interaction_matrix` — users do NOT pass `W_{it}` as a column.
 
-*Covariates (richer than paper notation):* `exovar` (time-invariant), `xtvar` (time-varying), `xgvar` (covariates whose slope differs by cohort). The names only describe the kind of covariate: all three get the terms of Eq. 3.12 (p. C48), that is the covariate itself and its interactions with the cohorts, the periods and the treatment cells. Only the cell terms are centred, at the cohort×period means (in OLS fits when `demean_covariates=True`, the default; always in logit and Poisson fits). See `docs/methodology/REGISTRY.md` under WooldridgeDiD "Covariates".
+*Covariates (richer than paper notation):* `exovar` (time-invariant), `xtvar` (time-varying), `xgvar` (covariates whose slope differs by cohort). The names only describe the kind of covariate: all three get the terms of Eq. 3.12 (p. C48), that is the covariate itself and its interactions with the cohorts, the periods and the treatment cells. Only the cell terms are centred. Eq. 3.12 centres them at the cohort means; the library uses the cohort×period means of Wooldridge (2025), Eqs. 10.2-10.3 (in OLS fits when `demean_covariates=True`, the default; always in logit and Poisson fits). See `docs/methodology/REGISTRY.md` under WooldridgeDiD "Covariates".
 
 *Other contracts:*
 - Balanced or unbalanced panel: N units observed over T fixed time periods.

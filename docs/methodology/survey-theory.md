@@ -809,8 +809,9 @@ Two bootstrap strategies interact with survey designs:
 - **Rao-Wu rescaled bootstrap** (SunAbraham, TROP): Draws PSUs
   with replacement within strata and rescales observation weights (Rao, Wu &
   Yue 1992, Eq. 3.4; with the FPC factor of Rao & Wu 1984, Eq. 4.1). Each draw
-  fits the original panel again: SunAbraham with the rescaled weights in the
-  regression, TROP with them in the average of the treatment effects only.
+  fits the model again: SunAbraham on the rows with a positive rescaled weight,
+  with these weights in the regression and the aggregation, TROP on the original
+  panel, with them in the average of the treatment effects only.
 - **Hybrid pairs-bootstrap + Rao-Wu rescaling** (SyntheticDiD, PR #355):
   SDID's full-design bootstrap is NOT a standalone Rao-Wu bootstrap. Each
   draw first performs the unit-level pairs-bootstrap resampling that
