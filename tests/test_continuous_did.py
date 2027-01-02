@@ -2695,10 +2695,15 @@ class TestLeverageCorrection:
 
         load = np.array([[1.0, 2.0], [0.5, 0.0], [0.0, 3.0]])
 
-        def cell(resid, units):
+        def cell(resid, units, count=None):
             return {
                 "absorbed_error": dict(
-                    unit=load, target=np.eye(3)[1:], sigma=1.0, pool_units=units, pool_resid=resid
+                    unit=load,
+                    target=np.eye(3)[1:],
+                    sigma=1.0,
+                    pool_units=units,
+                    pool_resid=resid,
+                    pool_count=count,
                 )
             }
 
@@ -2717,6 +2722,17 @@ class TestLeverageCorrection:
             rows = _absorbed_error_rows([cell(x, u), cell(other, units)], [1.0, 1.0])
             np.testing.assert_allclose((rows**2).sum(axis=0), np.r_[0, factor * one], atol=1e-12)
         assert _absorbed_error_rows([{"absorbed_error": None}], [1.0]).size == 0
+        # Frequencies stand for copies of the residuals.
+        z, count = np.array([1.0, 2.0, -1.0, 0.5]), np.array([1.0, 3.0, 2.0, 2.0])
+        at = np.repeat(u, count.astype(int))
+        stored, copies = (
+            _absorbed_error_rows(cells, [1.0, 1.0])
+            for cells in (
+                [cell(x, u, count), cell(z, u, count)],
+                [cell(x[at], np.arange(len(at))), cell(z[at], np.arange(len(at)))],
+            )
+        )
+        np.testing.assert_allclose((stored**2).sum(axis=0), (copies**2).sum(axis=0), rtol=1e-12)
 
     @pytest.mark.parametrize("n_boot", [0, 199])
     def test_rounding_residuals_are_not_corrected(self, n_boot):
@@ -3046,6 +3062,15 @@ class TestDesignMissingVariance:
             )
 
     @staticmethod
+    def _sampled(unit, y, design):
+        """The units as the design samples them: frequency weights without a PSU count
+        every copy, so the independent versions see each copy as a unit."""
+        if design.weight_type != "fweight" or design.psu or design.replicate_weights:
+            return unit, y
+        at = np.repeat(np.arange(len(unit)), unit[design.weights].to_numpy().astype(int))
+        return unit.iloc[at].assign(**{design.weights: 1.0}).reset_index(drop=True), y[at]
+
+    @staticmethod
     def _dose_ses(res):
         return np.r_[res.overall_acrt_se, res.dose_response_att.se, res.dose_response_acrt.se]
 
@@ -3100,6 +3125,7 @@ class TestDesignMissingVariance:
 
     def _dense(self, unit, y, periods, design, at, levels=None):
         """The added variance by explicit matrices, per target, summed over cohorts."""
+        unit, y = self._sampled(unit, y, design)
         A, code = self._dense_form(unit, design)
         w = unit[design.weights].to_numpy() if design.weights else np.ones(len(unit))
         precision = design.weight_type != "pweight"
@@ -3254,8 +3280,12 @@ class TestDesignMissingVariance:
     @pytest.mark.parametrize("mse", [False, True])
     def test_the_root_gives_the_design_variance(self, name, mse):
         from diff_diff import SurveyDesign
-        from diff_diff.continuous_did import _DesignRoot, _resolve_design
-        from diff_diff.survey import compute_replicate_if_variance, compute_survey_if_variance
+        from diff_diff.continuous_did import _DesignRoot
+        from diff_diff.survey import (
+            _resolve_survey_for_fit,
+            compute_replicate_if_variance,
+            compute_survey_if_variance,
+        )
 
         unit, _, _ = self._frame((2,))
         if name in self.TAYLOR:
@@ -3263,7 +3293,7 @@ class TestDesignMissingVariance:
         else:
             columns, args = self._replicates(unit, name)
             unit, args = unit.assign(**columns), {**args, "mse": mse}
-        resolved = _resolve_design(SurveyDesign(**args), unit)[0]
+        resolved = _resolve_survey_for_fit(SurveyDesign(**args), unit, "analytical")[0]
         rng = np.random.default_rng(1)
         idx = rng.permutation(len(unit))[:25]  # scores of some units, in any order
         X = rng.normal(size=(25, 3)) * [1.0, 1e-3, 1e3]
@@ -3335,18 +3365,19 @@ class TestDesignMissingVariance:
     @pytest.mark.parametrize("n_boot", [0, 199])
     @pytest.mark.parametrize("treatment", ["continuous", "discrete"])
     def test_frequency_weights_are_not_residual_df(self, treatment, n_boot):
-        """Few treated units of frequency 8 leave few residuals, whatever their
-        frequencies: the controls estimate the error, also for a unit that is alone
+        """In a named PSU, few treated units of frequency 8 leave few residuals, whatever
+        their frequencies: the controls estimate the error, also for a unit that is alone
         at its dose, and without them there is no variance."""
         from diff_diff import SurveyDesign
 
         dose_t = [1.0, 1, 2, 2, 3, 3, 4.2] if treatment == "continuous" else [1.0, 2, 3, 4]
-        design = SurveyDesign(weights="w", strata="s", weight_type="fweight")
+        design = SurveyDesign(weights="w", strata="s", psu="p", weight_type="fweight")
 
         def fit(n_c, scale=1.0):
             dose = np.r_[dose_t, np.zeros(n_c)]
             unit = pd.DataFrame(dict(first_treat=np.where(dose > 0, 2, 0), dose=dose))
             unit["w"], unit["s"] = np.where(dose > 0, 8.0, 1.0), np.arange(len(dose)) % 2
+            unit["p"] = np.arange(len(dose))
             y = np.random.default_rng(0).normal(size=(len(dose), 2))
             y[dose == 0] *= scale
             data = pd.concat(
@@ -3887,6 +3918,7 @@ class TestJackknifeVariance:
     _frame = staticmethod(TestDesignMissingVariance._frame)
     _fit = staticmethod(TestDesignMissingVariance._fit)
     _dose_ses = staticmethod(TestDesignMissingVariance._dose_ses)
+    _sampled = staticmethod(TestDesignMissingVariance._sampled)
 
     # -- independent versions ----------------------------------------------------
 
@@ -3973,6 +4005,7 @@ class TestJackknifeVariance:
         return np.sqrt(factor @ changes**2)
 
     def _expected(self, unit, y, periods, design, **kw):
+        unit, y = self._sampled(unit, y, design)
         W, factor, centred = self._samples(unit, design)
         w = unit[design.weights].to_numpy() if design.weights else np.ones(len(unit))
         full = self._means(w, unit, y, periods, **kw)
@@ -4091,6 +4124,7 @@ class TestJackknifeVariance:
     def _dose_expected(self, unit, y, periods, design, at, *, discrete, control="never_treated"):
         """Overall ACRT, ATT(d) and ACRT(d) at the doses ``at``: the coefficients move
         linearly, the control mean, the doses' mix and the cohorts' shares exactly."""
+        unit, y = self._sampled(unit, y, design)
         W, factor, centred = self._samples(unit, design)
         w = unit[design.weights].to_numpy() if design.weights else np.ones(len(unit))
         if design.replicate_weights:
@@ -4830,6 +4864,25 @@ class TestJackknifeVariance:
         self._assert_acrt(res, False)
         shared = np.isfinite(apart.dose_response_att.se) & np.isnan(res.dose_response_att.se)
         assert shared.any()
+
+    @pytest.mark.parametrize("together", [False, True])
+    def test_a_replicate_without_any_cohort(self, together):
+        """Two cohorts with different slopes. When some replicates leave neither, no dose
+        target has a standard error; when each leaves one, ``ATT(d)`` and ``ACRT(d)`` do."""
+        from diff_diff import SurveyDesign
+
+        unit, y, periods, _ = self._two_cohorts([8, 8], [8, 8], [2] * 16, doses=[1.0, 2.0])
+        treated, late = unit["first_treat"] > 0, unit["first_treat"] == 3
+        psu = 2 * (np.arange(len(unit)) // 2 % 2) + (0 if together else late)
+        unit["psu"] = np.where(treated, psu, unit["psu"] + 4)
+        unit, args = self._replicates(unit, "BRR")
+        left = unit.loc[treated, args["replicate_weights"]].sum()
+        assert (left == 0).any() == together
+        kw = dict(treatment_type="discrete")
+        res, said = self._fit_and_warnings(unit, y, periods, SurveyDesign(**args), **kw)
+        assert ("no cohort is left" in said) == together
+        assert np.isfinite(res.dose_response_acrt.effects).all()
+        assert (np.isnan(self._dose_ses(res)[1:]) == together).all()
 
     def test_a_cohort_without_doses_between_two_knots(self):
         """Its coefficients are NaN for a basis column its doses do not reach; overall

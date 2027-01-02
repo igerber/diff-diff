@@ -974,6 +974,9 @@ of a cohort; if noise is larger or more persistent at those doses, intervals the
 survey design with strata, `fpc`, PSUs or replicate weights the SEs instead add the part of the design variance
 that the residuals miss, from a model with unit noise and a shock shared within a PSU, also with the same noise
 at all doses; if nothing in the data estimates that shock, the curve's inference is NaN with a warning.
+With `weight_type='fweight'` and no `psu`, each copy of a unit is a PSU. A cohort whose only treated unit is
+stored once with a frequency above 1 then gets NaN inference for every estimate it enters, with a warning,
+unless the unit is in a census stratum.
 The overall ATT and event study do not use the dose regression.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
@@ -3433,7 +3436,7 @@ print(results.survey_metadata.effective_n)  # Effective sample size
 print(results.survey_metadata.df_survey)    # Survey degrees of freedom
 ```
 
-**Frequency weights:** `weight_type='fweight'` takes whole-number counts. Without `psu` (or a named `cluster=`), each copy of a row is a sampling unit: analytical standard errors, `df_survey`, `n_psu`, the `fpc` check and the singleton rule equal those of the same data written out, for the same fitted model (weights-only bootstrap standard errors of SunAbraham differ slightly, by about `1/(2n)` for `n` units). Two estimators tune on stored units and can fit a different model to the written-out data, with another estimate and standard error: EfficientDiD with covariates, and ContinuousDiD with its default knots and dose grid. All exceptions are in the Methodology Registry, "Weight Type Effects on Inference". A named `psu` or `cluster=` keeps all copies of its rows together, so `cluster='unit'` counts each stored unit once; SunAbraham's default clustering counts the copies. ContinuousDiD follows this only for weights-only designs; with `strata` or `fpc` it counts stored units and gives standard errors that are too large.
+**Frequency weights:** `weight_type='fweight'` takes whole-number counts. Without `psu` (or a named `cluster=`), each copy of a row is a sampling unit: analytical standard errors, `df_survey`, `n_psu`, the `fpc` check and the singleton rule equal those of the same data written out, for the same fitted model (weights-only bootstrap standard errors of SunAbraham differ slightly, by about `1/(2n)` for `n` units). Two estimators tune on stored units and can fit a different model to the written-out data, with another estimate and standard error: EfficientDiD with covariates, and ContinuousDiD with its default knots and dose grid. All exceptions are in the Methodology Registry, "Weight Type Effects on Inference". A named `psu` or `cluster=` keeps all copies of its rows together, so `cluster='unit'` counts each stored unit once; SunAbraham's default clustering counts the copies. In ContinuousDiD, a cohort with one stored treated unit of frequency above 1 has NaN inference (except in a census stratum), unlike the written-out data: identical copies do not show how treated units vary.
 
 **Replicate weight designs:**
 

@@ -1203,8 +1203,9 @@ different model to the written-out data, because they tune on stored units: ``Ef
 and ``ContinuousDiD`` with its default knots and dose grid. *Weight Type Effects on Inference* in the
 :doc:`Methodology Registry </methodology/REGISTRY>` lists these and other exceptions. With weights only, the bootstrap standard errors of
 ``SunAbraham`` can differ slightly from those of the written-out data, by about 1% with 40 units. Name a
-``psu`` or ``cluster`` to keep all copies of its rows together. ``ContinuousDiD`` does not do this yet with
-``strata`` or ``fpc``.
+``psu`` or ``cluster`` to keep all copies of its rows together. Without one, a single stored treated unit
+of frequency above 1 gives its cohort no standard error in ``ContinuousDiD``, except in a census stratum: its copies
+do not show how treated units vary.
 
 - **--**: Not supported
 
