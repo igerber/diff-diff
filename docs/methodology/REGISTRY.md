@@ -5998,7 +5998,7 @@ functions across comparison groups. Minimizes asymptotic variance subject to `su
     cohort left out cannot stop the fit or cause warnings about its propensity model or its
     covariates. A cell with one usable comparison (`control_group="never_treated"` always)
     keeps it with weight 1, and warns per cell if an eligibility group has fewer than 5 units
-    (units, also with a `psu`).
+    of positive weight (units, also with a `psu`).
   - *Reported.* `gmm_weights` has 0 for a cohort left out (the solve can also give 0 to a
     cohort in use); `comparison_group_counts`, `n_control` (units whose influence on the
     cell is not 0) and the EPV diagnostics cover the cohorts used. One warning per fit names the cohorts left out or weighted by size.
@@ -6107,7 +6107,8 @@ confidence bands (sup-t) for event study.
   sample covariance (ddof=1). On fits WITHOUT a PSU or replicate-weight
   survey design, the per-(g,t) SE uses R's GMM formula
   `sqrt(1 / (n * sum(Omega_inv)))` for multiple comparison groups, or
-  `sqrt(sum(IF^2) / n^2)` for single comparison group; under a PSU or
+  `sqrt(sum(IF^2) / n^2)` for single comparison group and for the weighted IF of
+  comparison groups that are all small and weighted by size; under a PSU or
   replicate design it is design-based (see the survey Note below).
   Here `n` counts all units, and each IF is scaled to the full sample
   (`n / n_cell`) before Omega is formed, as in R since 0.3.0; earlier R versions

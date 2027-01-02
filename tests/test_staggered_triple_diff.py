@@ -782,6 +782,20 @@ class TestSmallComparisonCohorts:
         assert res.gmm_weights[(5, 5)] == {0: 1.0} and not _fit_cohorts(data)[1]
         assert len(messages) == len(res.group_time_effects)
 
+    @pytest.mark.parametrize("psu", [None, "psu"])
+    @pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+    def test_zero_weight_units_do_not_hide_a_small_single_comparison(self, psu, control_group):
+        """One of 8 eligible never-treated units is left in the subpopulation."""
+        data = _cohort_panel({5: (20, 20), 0: (8, 8)})
+        never = (data["cohort"] == 0) & (data["eligible"] == 1)
+        keep = ~never | (data["unit"] == data.loc[never, "unit"].min())
+        data["psu"] = data["psu"] * 2 + data["eligible"]
+        design, data = SurveyDesign(weights="w", psu=psu).subpopulation(data, keep)
+        kwargs = {"survey_design": design, "control_group": control_group}
+        res, messages = _fit_cohorts(data, match="Small cell size", **kwargs)
+        assert res.gmm_weights[(5, 5)] == {0: 1.0}
+        assert len(messages) == len(res.group_time_effects)
+
     @pytest.mark.slow
     def test_coverage_in_the_fifty_state_design(self):
         """Before, the intervals of ATT(7, 8) covered the effect in about 40% of panels."""

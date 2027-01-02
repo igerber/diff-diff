@@ -93,6 +93,7 @@ class _ComparisonSize(NamedTuple):
 
     smaller_group: int  #: units or PSUs in the smaller of its two eligibility groups
     share: float  #: ``n1 * n0 / (n1 + n0)``: inverse variance at equal noise
+    units: int  #: units in the smaller group, also when the design names PSUs
 
 
 def _comparison_size(precomputed: "PrecomputedData", cohort: Any) -> _ComparisonSize:
@@ -105,7 +106,7 @@ def _comparison_size(precomputed: "PrecomputedData", cohort: Any) -> _Comparison
     psu = getattr(precomputed["resolved_survey_unit"], "psu", None)
     groups = [len(r) if psu is None else len(np.unique(psu[r])) for r in rows]
     n1, n0 = (len(r) for r in rows)
-    return _ComparisonSize(min(groups), n1 * n0 / max(n1 + n0, 1))
+    return _ComparisonSize(min(groups), n1 * n0 / max(n1 + n0, 1), min(n1, n0))
 
 
 def _small_cell_message(g: Any, g_c: Any, t: Any) -> str:
@@ -573,14 +574,11 @@ class _StaggeredTripleDiffEngineMixin:
                     if len(gc_labels) == 1:
                         # A single comparison keeps its weight of 1, with the warning that
                         # _compute_ddd_gt_gc gives for a small cohort g.
-                        own, other = (
-                            min(
-                                np.sum((unit_cohorts == c) & (eligibility_per_unit == q))
-                                for q in (0, 1)
-                            )
-                            for c in (g, gc_labels[0])
+                        own = min(
+                            np.sum((unit_cohorts == g) & (eligibility_per_unit == q))
+                            for q in (0, 1)
                         )
-                        if other < 5 <= own:
+                        if comparison_sizes[gc_labels[0]].units < 5 <= own:
                             warnings.warn(
                                 _small_cell_message(g, gc_labels[0], t),
                                 UserWarning,
