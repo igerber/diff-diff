@@ -432,7 +432,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     the outcome's magnitude, with p = 7e-23 for an ATT of `7e-11` (#1083).
   - The overall ATT of `StackedDiD` and `SunAbraham` averages the post-period effects. When their
     errors offset each other to about 1 part in `1e7`, its standard error is unreliable and is not
-    withheld (`StackedDiD`: #1163, `SunAbraham`: #1079).
+    withheld (`StackedDiD`: #1163, `SunAbraham`: #1528).
   - An estimate whose inference is already NaN for another reason (undefined survey degrees
     of freedom) keeps its standard error, whatever its size, without this warning. `PreTrendsPower` refuses such an event study, except a `StackedDiD` container, which it reads with a warning.
   - A standard error of exactly 0 is not withheld, because a zero variance can be genuine
