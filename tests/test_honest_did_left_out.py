@@ -242,14 +242,14 @@ def test_event_time_that_only_the_other_fit_has():
 
 @pytest.mark.parametrize("single_m", [False, True])
 def test_other_weights_with_the_same_estimate_are_another_target(single_m):
-    # 20, 10 and 1 treated units at event times 0, 1 and 2: the headline of the fit without the
-    # last date weights event times 0 and 1 by 2/3 and 1/3, HonestDiD equally. Both average 1.
-    data = staggered(20).query("g != 4 and (g == 0 or time < 4 or unit == 0 or unit < 10)")
-    data = data.query("g == 0 or time < 5 or unit == 0").reset_index(drop=True)
+    # Without the last date cohort 3 has event times 0 and 1 and cohort 4 only event time 0: the
+    # headline of that fit weights event time 0 more, HonestDiD both equally. Both average 1.
+    # Event time 2 rests on one unit.
+    data = staggered(20).query("g == 0 or time < 5 or unit == 0").reset_index(drop=True)
     effects = fit_cs(data).group_time_effects
-    for time in (3, 4):
-        shift = 1.0 - effects[(3, time)]["effect"]
-        data.loc[(data.g == 3) & (data.time == time), "y"] += shift
+    for g, time in ((3, 3), (3, 4), (4, 4)):
+        shift = 1.0 - effects[(g, time)]["effect"]
+        data.loc[(data.g == g) & (data.time == time), "y"] += shift
     full, short = fit_cs(data), fit_cs(data[data.time < 5])
     honest = HonestDiD(method="relative_magnitude", M=5.0)
     surface = full.aggregate("event_study")

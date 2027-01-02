@@ -4957,7 +4957,7 @@ Not the SC / S17 "parallel trends for X" estimand.
   `R = [xt, xb, Z]` for every unit and the score validator rejects
   non-finite entries), not only for ATT_X. The unbalanced-input warning
   names the bad-control columns. With or without `cluster=`, a treated unit dropped
-  for a non-finite `xt` makes `aggregate("total")` raise the existing
+  for a non-finite `xt` from a finite cell of the overall ATT makes `aggregate("total")` raise the existing
   "incomplete treated support" `NotImplementedError` (the `_cs_total_mass`
   coincidence guard).
 - **Note:** Time-invariant bad control. If `xt − xb` is constant within a
