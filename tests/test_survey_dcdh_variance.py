@@ -1115,6 +1115,29 @@ def test_band_is_bonferroni_over_the_horizons_with_inference(cell_psus, alpha):
         assert low < rows[h]["conf_int"][0] and high > rows[h]["conf_int"][1]
 
 
+@pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+def test_honest_bounds_per_horizon_skip_a_withheld_horizon(method):
+    """The design of the test above, without the bootstrap: horizon 3 has no standard error."""
+    rows = _groups(3, [4] * 10, 0, last=4) + _groups(4, [2], 10, last=6)
+    data = _panel(rows + _groups(NEVER, [2] * 8, 11, last=6), n_periods=7)
+    data.loc[(data["group"] == 0) & (data["period"] == 4), "psu"] = 1
+    r, _ = _fit(data, L_max=3)
+    assert np.isnan(r.event_study_effects[3]["se"])
+    assert r.event_study_df[1] != r.event_study_df[2]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        got = HonestDiD(method=method, M=0.5).fit(r, event_study=True)
+        alone = [HonestDiD(method=method, M=0.5, l_vec=row).fit(r) for row in np.eye(2)]
+    assert got.post_periods_used == [1, 2] and list(got.event_study_bounds) == [1, 2]
+    for horizon, expected in zip((1, 2), alone):
+        bounds = got.event_study_bounds[horizon]
+        values = [bounds[k] for k in ("lb", "ub", "ci_lb", "ci_ub")]
+        assert np.isfinite(values).all()
+        np.testing.assert_allclose(
+            values, [expected.lb, expected.ub, expected.ci_lb, expected.ci_ub], rtol=1e-12
+        )
+
+
 def test_band_counts_all_horizons_with_inference():
     """Four horizons: ``alpha / 8``. Without an explicit PSU the groups are the
     PSUs, and the band is Bonferroni's as well."""

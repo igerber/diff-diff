@@ -284,11 +284,12 @@ class TestEventStudyBounds:
                 [row["lb"], row["ub"]], [estimate - radius, estimate + radius], atol=1e-12
             )
 
-    def test_custom_target_and_survey_df(self, mock_event_study_results):
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    def test_custom_target_and_survey_df(self, mock_event_study_results, method):
         es = mock_event_study_results
         covariance = es.vcov + 0.01 * (1 - np.eye(len(es.vcov)))
         es = replace(es, vcov=covariance, df_survey=4.0)
-        honest = HonestDiD(method="smoothness", M=1.0, l_vec=[0.5, 0, -0.5, 1])
+        honest = HonestDiD(method=method, M=1.0, l_vec=[0.5, 0, -0.5, 1])
         got = honest.fit(es, event_study=True)
         default = honest.fit(es)
         assert got.df_survey == 4.0
@@ -296,7 +297,7 @@ class TestEventStudyBounds:
         assert got.to_dict() == default.to_dict()
         normal = honest.fit(replace(es, df_survey=None), event_study=True)
         for period, selector in zip(got.post_periods_used, np.eye(4)):
-            expected = HonestDiD(method="smoothness", M=1.0, l_vec=selector).fit(es)
+            expected = HonestDiD(method=method, M=1.0, l_vec=selector).fit(es)
             row = got.event_study_bounds[period]
             np.testing.assert_allclose(
                 [row[k] for k in ("lb", "ub", "ci_lb", "ci_ub")],
