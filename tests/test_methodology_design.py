@@ -1866,3 +1866,17 @@ class TestSteadierHalfEvidence:
         pd.testing.assert_frame_equal(script.split_long_week(table[:1]), table[:1])
         with pytest.raises(ValueError, match="week 53"):
             script.split_long_week(found)
+
+    def test_no_launch_between_the_two_halves_of_a_period(self, script):
+        names = ["CA", "NY", *(f"S{i}" for i in range(20))]
+        weeks = pd.MultiIndex.from_tuples(
+            [(year, week) for year in range(2018, 2022) for week in range(1, 53)],
+            names=["Year", "Week"],
+        )
+        values = np.exp(np.random.default_rng(13).normal(size=(len(weeks), 22)))
+        # Start so that a launch falls on the second half: 104 weeks and two steps before it.
+        table = script.split_long_week(pd.DataFrame(values, index=weeks, columns=names))[40:]
+        between = table.index.get_loc((2020, 53))
+        assert (between - script.HISTORY) % script.STEPS["applications"] == 0
+        launches = script.prepare("applications", table)["launches"]
+        assert between not in launches and {between - 6, between + 6} <= set(launches)

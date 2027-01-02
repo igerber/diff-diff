@@ -13,7 +13,8 @@ Deciding panels (logs of weekly totals)
                 (Business Formation Statistics, U.S. Census Bureau), 50
                 states, 2006 to week 47 of 2026. The one period of 14 days
                 (December 20, 2020 to January 2, 2021) is split into two
-                equal weeks.
+                equal weeks; no launch date lies between the two, because
+                the week before it would hold part of the campaign.
   groceries     Weekly Retail Food Sales (USDA Economic Research Service, from
                 Circana data), dollars of all categories, the 43 states in the
                 file, October 2019 to May 2023.
@@ -131,6 +132,7 @@ BLOCK_WEEKS, RESAMPLES = 26, 500
 NEW = ("claims", "applications", "groceries", "iowa")
 OLD = ("claims_old", "iowa_old")
 STEPS = dict(claims=2, applications=6, groceries=2, iowa=2, claims_old=9, iowa_old=2)
+SECOND_HALF = (2020, 53)  # of the 14-day period of the business applications
 DRAWS = ("all", "steadier_half")
 SCORINGS = ("all_dates", "without_flagged")
 
@@ -173,10 +175,10 @@ def split_long_week(table):
     """
     if (2020, 52) not in table.index:
         return table
-    if (2020, 53) in table.index:
+    if SECOND_HALF in table.index:
         raise ValueError("the source now has a week 53 of 2020: check its calendar")
     half = table.loc[[(2020, 52)]] / 2
-    second = half.set_axis(pd.MultiIndex.from_tuples([(2020, 53)], names=table.index.names))
+    second = half.set_axis(pd.MultiIndex.from_tuples([SECOND_HALF], names=table.index.names))
     return pd.concat([table.drop(index=(2020, 52)), half, second]).sort_index()
 
 
@@ -285,6 +287,7 @@ def prepare(name, table):
             names.index(next(s for s in pair if s in names))
             for pair in (("CA", "California"), ("NY", "New York"))
         ]
+    launches = range(HISTORY, len(values) - N_POST + 1, STEPS[name])
     return dict(
         values=values,
         errors=errors,
@@ -292,7 +295,7 @@ def prepare(name, table):
         sets=sets,
         always=always,
         filled=filled,
-        launches=range(HISTORY, len(values) - N_POST + 1, STEPS[name]),
+        launches=[t for t in launches if table.index[t] != SECOND_HALF],
     )
 
 
