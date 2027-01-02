@@ -730,9 +730,7 @@ def add_reference_cells(
     # `pg` numerator: the survey-weighted sum (else the unit / observation
     # count) over the WHOLE cohort, read straight from the cohort column.
     # NOT a single cell's valid-treated count (which under-weights the
-    # reference on unbalanced panels). Reference and RCS cells carry it as
-    # `agg_weight`; other panel cells read `n_treated`; survey aggregation
-    # overrides both with the cohort survey mass. The displayed `n_treated`
+    # reference on unbalanced panels). The displayed `n_treated`
     # counts what is observed at the base, as in the other cells.
     unit_cohorts = precomputed.get("unit_cohorts")
     survey_w = precomputed.get("survey_weights")

@@ -113,8 +113,7 @@ _SCALE_HINTS = {
         "results.aggregate('total') instead - its single row is the "
         "estimator-owned total incremental outcome and needs no scale; on fits "
         "it does not support it raises with the reason (repeated-cross-section, "
-        "declared survey_design, cluster-mass fits with incomplete treated "
-        "cells, or pre-upgrade results) - there, pass a numeric scale (a "
+        "declared survey_design, or pre-upgrade results) - there, pass a numeric scale (a "
         "caller-defined estimand, not the estimator-owned complete-case total)."
     ),
     "DMLDiD": (
@@ -125,9 +124,8 @@ _SCALE_HINTS = {
         "estimator-owned total incremental outcome over the per-cell "
         "complete-case treated units and needs no scale. "
         "PANEL fits support the total route (bootstrapped fits replay) except "
-        "declared-survey_design fits and bare-cluster fits whose kept cells "
-        "have incomplete treated support (both raise with the reason - the "
-        "same CS exclusions); repeated-cross-section fits "
+        "declared-survey_design fits, which raise with the reason (the same CS "
+        "exclusion); repeated-cross-section fits "
         "(panel=False) fail aggregate('total') closed on EVERY adopter "
         "(CallawaySantAnna's RCS fits included) - estimator-owned totals need "
         "per-unit tracking; on RCS fits pass a caller-defined numeric scale, "
@@ -560,9 +558,9 @@ def to_pymc_marketing_lift_test(
         ``summary()`` prints - and every per-row sequence kwarg (``scale``, ``x``,
         ``delta_x``, ``dims``, ...) aligns to that order. Raw results objects and
         ``EventStudyResults`` are rejected; this function never calls
-        ``aggregate()`` itself. On a bootstrapped fit, ``aggregate('simple')``
-        and, where supported, ``aggregate('total')`` relay the stored percentile
-        SE, which is used as-is. Group-container
+        ``aggregate()`` itself. On a bootstrapped fit, the SE of
+        ``aggregate('simple')`` and, where supported, ``aggregate('total')`` is
+        the bootstrap SE, which is used as-is. Group-container
         cautions: (1) cohort rows come from ONE fit sharing controls and windows,
         yet each emitted lift row is scored by PyMC-Marketing as an independent
         observation with only its marginal ``sigma`` - the omitted cross-cohort

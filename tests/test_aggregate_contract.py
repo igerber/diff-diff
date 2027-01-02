@@ -6083,10 +6083,9 @@ class TestTotalCallawaySantAnna:
             assert tot.df[0] == expected_df
         assert np.allclose(tot.att[0], tot.n[0] * res.aggregate("simple").att[0], rtol=1e-12)
 
-    def test_cluster_divergence_fails_closed(self, panel):
-        """Bare-cluster fit whose kept cells have INCOMPLETE treated support:
-        the cohort-mass weighting (full cohort per period) disagrees with the
-        complete-case count, so the total is ambiguous and fails closed."""
+    def test_incomplete_treated_cells_count_the_rows_used(self, panel):
+        """The overall ATT weights cells by full cohorts; the total counts the
+        treated rows the cells use, with and without ``cluster=``."""
         holed = panel.copy()
         treated_rows = holed.index[
             (holed["first_treat"] > 0) & (holed["time"] >= holed["first_treat"])
@@ -6096,12 +6095,16 @@ class TestTotalCallawaySantAnna:
             warnings.simplefilter("ignore")
             plain = CallawaySantAnna().fit(holed.dropna(), **FIT_KW)
             clustered = CallawaySantAnna(cluster="unit").fit(holed.dropna(), **FIT_KW)
-        # The plain fit is admitted at the complete-case count...
-        tot_plain = plain.aggregate("total")
-        assert tot_plain.n[0] < _raw_treated_obs(panel)
-        # ...while the cluster fit's masses branch diverges and refuses.
-        with pytest.raises(NotImplementedError, match="incomplete treated support"):
-            clustered.aggregate("total")
+        by_hand = sum(
+            cell["n_treated"] * cell["effect"]
+            for (g, t), cell in plain.group_time_effects.items()
+            if t >= g
+        )
+        for res in (plain, clustered):
+            total = res.aggregate("total")
+            assert total.n[0] == _raw_treated_obs(panel) - 3
+            assert total.att[0] == pytest.approx(by_hand, rel=1e-12)
+            assert np.isfinite(total.se[0])
 
     def test_rcs_fails_closed(self):
         data = _rcs()

@@ -644,20 +644,27 @@ exact relay `C x overall` CONDITIONAL on the realized aggregation mass,
 where `C` is the adopter's finite-masked complete-case aggregation support
 (CallawaySantAnna: the kept post-anticipation finite cells' mass, replayed
 from a fit-time kit snapshot; DMLDiD: the same kit-snapshot replay via the
-inherited CS channel — per-cell complete-case `n_treated` on no-design
-fits, cohort masses once a survey/cluster design populates the kit's
-`survey_weights` (3.11 survey support);
+inherited CS channel; both as amended below for cells that lack units;
 ImputationDiD: the finite-tau support -
 fixing the documented raw-|Omega_1| overcount of the MMM `scale="auto"`
 route for total exports; TwoStageDiD: the post-filter treatment-indicator
 support; EfficientDiD: the kept cells' integer `n_treated` sum). Adopters:
 those five, panel non-survey fits only - repeated-cross-section-routed
-fits, fits declaring a `survey_design=`, and CS/DMLDiD bare-`cluster=`
-fits whose cohort-mass weighting diverges from the complete-case count all raise
-`NotImplementedError` naming the reason (DEFERRED tracks the survey/RC
+fits and fits declaring a `survey_design=` raise
+`NotImplementedError` naming the reason (issue #1534 tracks the survey/RC
 remainder and its att*dC mass-uncertainty variance term). StackedDiD is
 staged out (estimand ill-defined under `weighting=` variants; DEFERRED).
 Non-adopters keep the fail-closed vocabulary error.
+
+**(Amended 2027-01-02, cohort-size weights.)** On CS and DMLDiD panels with
+units missing from some cells, the overall ATT weights cells by cohort size, so
+`C x overall` is no longer the total. There `"total"` is computed from the cells
+(`Σ n_treated x effect`) with inference of the fit's own kind: analytical, a
+bootstrap replay, or the jackknife. CS and DMLDiD bare-`cluster=` fits with
+incomplete treated cells, refused until then, are therefore ADMITTED. Analytical
+and bootstrapped fits whose kept cells use their whole cohorts keep the relay;
+CS jackknife fits always compute it from the cells, with the SE from the same
+average in each delete-one sample.
 
 **Heterogeneous-`target` rendering** (added with [M-025], the first
 producer of a mixed-target `AggregationResult` - ContinuousDiD's att/acrt

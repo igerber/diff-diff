@@ -15,8 +15,7 @@
   - A cell with no treated or no comparison unit left is NaN and named in the warning. A covariate
     recorded only once, for example at baseline, has to be filled into every period.
   - Such data can now be refused: a cohort with no complete covariates at its universal base period,
-    a covariate with no value at all, `attgt_weights()` on a fit in which a unit left a cell, and
-    `aggregate("total")` with `cluster=` when a treated unit left one.
+    a covariate with no value at all, and `attgt_weights()` on a fit in which a unit left a cell.
 - **`CallawaySantAnna` with fewer comparison units than coefficients in a cell**: `dr`, and `reg`
   with `cluster=` or a survey design, stopped the whole fit. Only that cell is now NaN, with
   `skip_reason="non_finite_regression"`. With a survey design only units with a positive weight

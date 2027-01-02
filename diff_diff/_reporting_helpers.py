@@ -320,7 +320,8 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             "name": "overall ATT (cohort-size-weighted average of ATT(g,t))",
             "definition": (
                 "A cohort-size-weighted average of group-time ATTs "
-                "``ATT(g, t)`` across post-treatment cells (``t >= g``). "
+                "``ATT(g, t)`` across post-anticipation cells "
+                "(``t >= g - anticipation``; ``t >= g`` when anticipation=0). "
                 "``att`` is the simple-aggregation headline regardless "
                 "of aggregation choices; event-study and group tables are "
                 "produced post-fit via "
@@ -363,15 +364,14 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
             weight_clause = (
                 "cell weights are cohort masses (survey masses on declared "
                 "designs; full-cohort counts on bare ``cluster=`` fits — "
-                "NOT the no-design per-cell complete-case ``n_treated``; "
+                "NOT the per-cell complete-case ``n_treated``; "
                 "REGISTRY DMLDiD survey Note)"
             )
         else:
-            weight_name = "valid-treated-count-weighted"
+            weight_name = "cohort-size-weighted"
             weight_clause = (
-                "cell weights are the per-cell "
-                "complete-case ``n_treated`` (full cohort masses enter only "
-                "the aggregation weight influence function; REGISTRY DMLDiD "
+                "cell weights are the number of units in each cohort (NOT the "
+                "per-cell complete-case ``n_treated``; REGISTRY DMLDiD "
                 "complete-case Note)"
             )
         _bad_control = getattr(results, "bad_control", None)

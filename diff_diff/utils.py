@@ -669,6 +669,7 @@ class RoundingScreen:
 
     _NAMES = {
         "overall": "the overall ATT",
+        "total": "the total",
         "cell": "ATT(g,t)",
         "event": "event time",
         "group": "group",

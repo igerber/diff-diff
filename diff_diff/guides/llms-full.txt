@@ -1906,11 +1906,12 @@ with no
 refit, returning a NEW object and leaving the result unchanged.
 `"event_study"` returns `EventStudyResults`; the others return
 `AggregationResult`. `"total"` is the estimator-owned total
-incremental outcome - an exact relay C x overall over the finite-masked
-complete-case support (single `target="total"` row; panel non-survey fits
+incremental outcome: the sum of `n_treated` x effect over the estimated
+post-treatment cells (single `target="total"` row, `n` = treated rows used).
+Without units missing from a cell it equals `n` x overall ATT; with them it does
+not, because the overall ATT weights cells by cohort size. Panel non-survey fits
 only: repeated-cross-section-routed and declared-`survey_design` fits raise
-`NotImplementedError` with the reason, as do bare-`cluster=` fits whose
-cohort-mass weighting diverges from the complete-case count).
+`NotImplementedError` with the reason.
 `balance_e=` applies to `"event_study"` only. Raises on
 `"calendar"` (CS has no calendar aggregator). On a bootstrapped fit the
 recompute levels (`"event_study"`/`"group"`) replay the fit-time multiplier
@@ -1919,7 +1920,8 @@ fails closed only for pre-replay legacy pickles, cross-weight-backend
 artifacts, and survey-design fits saved before the survey multiplier
 bootstrap centered its multipliers within strata) - `"simple"` and, where
 supported, `"total"` relay
-the stored bootstrap inference with a NaN df column (the per-level rule).
+the stored bootstrap inference with a NaN df column (the per-level rule); `"total"`
+replays the bootstrap too when units are missing from some cells.
 A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be told
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an

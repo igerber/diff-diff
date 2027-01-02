@@ -727,10 +727,8 @@ class TestAggregationBootstrap:
         assert np.isfinite(tot["att"].iloc[0])
 
     def test_total_mass_matches_kit_cell_selection(self, data):
-        # Behavioral total-mass test on a DGP with per-cell missingness:
-        # aggregate('total') treated mass == sum of per-cell valid-mask
-        # n_treated over exactly the cells _cs_total_mass selects —
-        # post-anticipation (t >= g - anticipation) AND finite-effect.
+        # With a missing outcome: the total sums n_treated x effect over the
+        # cells with t >= g - anticipation AND a finite effect.
         df = data.copy()
         victim = int(df.loc[df["first_treat"] == 2001, "unit"].iloc[0])
         df.loc[(df["unit"] == victim) & (df["time"] == 2003), "y"] = np.nan
@@ -738,12 +736,14 @@ class TestAggregationBootstrap:
             warnings.simplefilter("ignore")
             res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
         tot = res.aggregate("total").to_dataframe()
-        expected_mass = sum(
-            e["n_treated"]
+        kept = [
+            e
             for (g, t), e in res.group_time_effects.items()
             if t >= g - res.anticipation and np.isfinite(e["effect"])
-        )
-        np.testing.assert_allclose(tot["att"].iloc[0] / res.att, expected_mass, rtol=1e-10)
+        ]
+        assert tot["n"].iloc[0] == sum(e["n_treated"] for e in kept)
+        by_hand = sum(e["n_treated"] * e["effect"] for e in kept)
+        np.testing.assert_allclose(tot["att"].iloc[0], by_hand, rtol=1e-10)
 
     def test_bootstrap_override_wired(self, data):
         with warnings.catch_warnings():
@@ -1264,9 +1264,8 @@ class TestReportingWeightingLabel:
         from diff_diff._reporting_helpers import describe_target_parameter
 
         desc = describe_target_parameter(fitted)
-        assert "valid-treated-count" in desc["name"]
-        assert "complete-case" in desc["definition"]
-        assert "cohort-size-weighted" not in desc["definition"]
+        assert "cohort-size-weighted" in desc["name"]
+        assert "number of units in each cohort" in desc["definition"]
 
     def test_summary_surfaces_entropy_when_seed_none(self, data):
         with warnings.catch_warnings():
@@ -2019,7 +2018,7 @@ class TestRCSResultsSurface:
         rcs_block = describe_target_parameter(rcs_fitted)
         assert "cohort-mass-weighted" in rcs_block["name"]
         panel_block = describe_target_parameter(fitted)
-        assert "valid-treated-count-weighted" in panel_block["name"]
+        assert "cohort-size-weighted" in panel_block["name"]
 
     def test_diagnostic_report_bacon_skipped_on_rcs(self, rcs_fitted, rcs_data):
         from diff_diff import DiagnosticReport
@@ -2765,15 +2764,20 @@ class TestBadControlAPI:
             df_a = boot.aggregate(level).to_dataframe()
             assert np.isfinite(df_a["att"]).any()
 
-    def test_total_raises_on_incomplete_treated_support_under_cluster(self, bc_data):
+    def test_total_with_incomplete_treated_support_under_cluster(self, bc_data):
         df = bc_data.copy()
         treated_unit = df.loc[df["first_treat"] == 2001, "unit"].unique()[0]
         df.loc[(df["unit"] == treated_unit) & (df["time"] == 2002), "xbad"] = np.nan
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = DMLDiD(seed=0, cluster="unit").fit(df, **FIT_KW, **COV, **BC_KW)
-        with pytest.raises(NotImplementedError, match="incomplete treated support"):
-            res.aggregate("total")
+        total = res.aggregate("total")
+        cells = [c for (g, t), c in res.group_time_effects.items() if t >= g]
+        cells = [c for c in cells if np.isfinite(c["effect"])]
+        assert total.n[0] == sum(c["n_treated"] for c in cells)
+        by_hand = sum(c["n_treated"] * c["effect"] for c in cells)
+        np.testing.assert_allclose(total.att[0], by_hand, rtol=1e-12)
+        assert np.isfinite(total.se[0])
 
     # ---- time-invariant bad control -------------------------------------------
     def test_time_invariant_bad_control(self, bc_data):

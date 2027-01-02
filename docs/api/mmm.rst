@@ -107,8 +107,8 @@ Deriving totals from a fitted aggregation
 The primary route is ``results.aggregate('total')`` - the
 estimator-owned total incremental outcome on CallawaySantAnna, EfficientDiD,
 ImputationDiD, and TwoStageDiD (panel non-survey fits): its single row is
-already ``C x overall`` over the estimator's finite-masked complete-case
-support, so the exporter takes the container alone and rejects any ``scale``.
+already the sum of treated observations times effect over the estimator's
+finite-masked complete-case support, so the exporter takes the container alone and rejects any ``scale``.
 For overall-total exports this supersedes ``scale="auto"``; ``"auto"`` remains
 the route for ImputationDiD/TwoStageDiD ``group``-level (per-cohort)
 containers. Either way the outcome must be in additive levels (see the

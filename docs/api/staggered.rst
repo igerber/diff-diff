@@ -194,8 +194,14 @@ Results container for Callaway-Sant'Anna estimation.
 
    ``aggregate()`` levels: ``'simple'``, ``'event_study'``, ``'group'``, and
    ``'total'`` - the estimator-owned total incremental outcome
-   (``C x overall`` over the finite-masked complete-case support; panel
-   non-survey fits only, consumed by :mod:`diff_diff.mmm` with no scale).
+   (the sum of ``n_treated`` times effect over the estimated post-treatment
+   cells; panel non-survey fits only, consumed by :mod:`diff_diff.mmm` with no
+   scale).
+
+   The overall ATT and the event study weight each ATT(g,t) by the size of its
+   whole cohort, also when units are missing from some cells. The total counts
+   only the treated observations used, so on such a panel it is not the overall
+   ATT times a count, and it has a standard error of its own.
 
 GroupTimeEffect
 ---------------
