@@ -351,7 +351,19 @@ class TestLockFit:
             with pytest.raises(Exception):
                 lock.fit(data.drop(columns="y"), first_treat="g")
         found = [entry["lock"] for entry in ledger.entries]
-        assert found[0] == {"sha256": lock.sha256, "status": done.status}
+        # The diagnosis had 15 placebo units and adoption in period 5; the study has 20 and 7.
+        assert found[0] == {
+            "sha256": lock.sha256,
+            "status": "deviates",
+            "choices": "match",
+            "design": "deviates",
+            "differs": {
+                "choices": [],
+                "design": [{"item": "n_treated", "locked": 15, "realized": 20}],
+            },
+            "not_checked": [],
+        }
+        assert done.status == "deviates"
         assert found[1:] == [{"sha256": lock.sha256, "status": None}] * 2
         assert ledger.verify() is None
         # The arguments are still those of the fit.
@@ -550,8 +562,9 @@ class TestSection:
             f"lock (not checked): {dd._ledger_report.code(made.estimand)}.",
             "",
             "- Lock made: row 2. 1 call of `diagnose_design` is recorded before it.",
-            "- Locked analysis: row 3, run by `DesignLock.fit`; its checks against the lock: "
-            f"{result.status}.",
+            "- Locked analysis: row 3, run by `DesignLock.fit` with the locked estimator, "
+            "settings and columns. Its data differ from the diagnosed panel in: treated units "
+            "(20, diagnosed 15).",
             "- Same settings, fitted outside the lock: row 0, before the lock; row 5, after the "
             "lock. Their data and realized design are not compared here; "
             "`DesignLock.reconcile` does that.",
@@ -624,12 +637,132 @@ class TestSection:
 
     def test_two_locked_fits(self, data, lock):
         with FitLedger() as ledger:
-            first = lock.fit(data, first_treat="g")
+            lock.fit(data, first_treat="g")
             lock.fit(data[data["unit"] != 0], first_treat="g")
+        start = "run by `DesignLock.fit` with the locked estimator, settings and columns. Its data"
+        lines = part(ledger.report(lock=lock)).splitlines()
+        assert [line for line in lines if line.startswith("- Locked analysis")] == [
+            f"- Locked analysis: row 0, {start} differ from the diagnosed panel in: treated "
+            "units (20, diagnosed 15).",
+            f"- Locked analysis: row 1, {start} differ from the diagnosed panel in: the rows of "
+            "the diagnosed periods, units (39, diagnosed 40), treated units (19, diagnosed 15).",
+        ]
+
+    def test_an_entry_without_the_details(self, data, lock, monkeypatch):
+        """The details cannot be built: the fit still returns, and the entry has the status."""
+
+        def broken(self):
+            raise RuntimeError("no")
+
+        monkeypatch.setattr(dd.DesignReconciliationResults, "_ledger_record", broken)
+        with FitLedger() as ledger:
+            done = lock.fit(data, first_treat="g")
+        assert np.isfinite(done.results.att)
+        (entry,) = ledger.entries
+        assert entry["lock"] == {"sha256": lock.sha256, "status": "deviates"}
+        assert "lock: RuntimeError" in entry["recorder_error"] and ledger.verify() is None
         assert (
-            "- Locked analysis, run by `DesignLock.fit`, with its checks against the lock: "
-            f"row 0, {first.status}; row 1, deviates." in part(ledger.report(lock=lock))
+            "- Locked analysis: row 0, run by `DesignLock.fit`; its checks against the lock: "
+            "deviates.\n" in part(ledger.report(lock=lock))
         )
+
+    def test_the_same_fit_before_and_after_the_details_is_one_row(self, data, lock):
+        with FitLedger() as ledger:
+            lock.fit(data, first_treat="g")
+            lock.fit(data, first_treat="g")
+
+        def older(entries):
+            for name in ("choices", "design", "differs", "not_checked"):
+                del entries[0]["lock"][name]
+
+        assert "| 0, 1 |" in part(edited(ledger, older).report(), "Specifications")
+
+    @pytest.mark.parametrize(
+        "details, text",
+        [
+            (
+                dict(status="match", choices="match", design="match"),
+                " with the locked estimator, settings and columns. Its data and design match the "
+                "diagnosed panel on the checks that were run.",
+            ),
+            (
+                dict(
+                    choices="deviates",
+                    design="match",
+                    differs={"choices": ["alpha"], "design": []},
+                    not_checked=["n_pre"],
+                ),
+                ", but it differs from the lock in: `alpha`. Its data and design match the "
+                "diagnosed panel on the checks that were run. Not checked: `n_pre`.",
+            ),
+            (
+                dict(
+                    differs={
+                        "choices": [],
+                        "design": [
+                            {"item": "is_balanced", "locked": True, "realized": False},
+                            {"item": "a later item", "locked": 1, "realized": 2},
+                            {"item": "n_cohorts", "explained": True},
+                        ],
+                    }
+                ),
+                " with the locked estimator, settings and columns. Its data differ from the "
+                "diagnosed panel in: balanced panel (no, diagnosed yes), `a later item` (2, "
+                "diagnosed 1). Not matching the lock for a reason that `DesignLock.reconcile` "
+                "gives: adoption cohorts.",
+            ),
+        ],
+    )
+    def test_what_the_line_says(self, study, details, text):
+        ledger, made, _result = study
+        empty = {"choices": [], "design": []}
+        if details.get("status") == "match":
+            details = {**details, "differs": empty}
+        report = edited(ledger, lambda e: e[3]["lock"].update(details)).report(lock=made)
+        assert f"- Locked analysis: row 3, run by `DesignLock.fit`{text}\n" in part(report)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda held: held.pop("differs"),
+            lambda held: held.update(design="fine"),
+            lambda held: held.update(design="match"),
+            lambda held: held.update(choices="deviates"),
+            lambda held: held.update(status="match"),
+            lambda held: held.update(not_checked=[1]),
+            lambda held: held["differs"].update(design=["n_units"]),
+            lambda held: held["differs"]["design"][0].pop("locked"),
+            lambda held: held["differs"]["design"][0].update(locked="<b>"),
+            lambda held: held["differs"]["design"][0].update(locked=2**70),
+            lambda held: held["differs"]["design"][0].update(locked=[1] * 21),
+        ],
+    )
+    def test_details_that_cannot_be_right(self, study, change):
+        ledger, made, _result = study
+        text = edited(ledger, lambda e: change(e[3]["lock"])).report(lock=made)
+        assert "- Row 3" in part(text, "Entries that cannot be read")
+
+    def test_no_unit_name_or_error_text_in_the_details(self):
+        frame = make_data(n_periods=40, adoption=39)
+        frame["unit"] = [f"secret{unit}" for unit in frame["unit"]]
+        units = [f"secret{unit}" for unit in range(5)]
+        made = diagnose(
+            frame.loc[frame["period"] < 39, ["unit", "period", "y"]],
+            first_treat=None,
+            cohort_periods=[37],
+            n_treated=None,
+            treated_units=units,
+            n_pre=4,
+            n_simulations=90,
+        ).lock(progress=False)
+        frame["g"] = np.where(frame["unit"].isin(units[1:] + ["secret9"]), 39, 0)
+        with FitLedger() as ledger:
+            made.fit(frame, first_treat="g")
+            made.fit(frame[~frame["unit"].eq("secret1")], first_treat="g")
+        first, second = (entry["lock"]["differs"]["design"] for entry in ledger.entries)
+        assert first == [{"item": "treated_units"}]
+        assert {"item": "treated_units"} in second
+        assert "secret" not in json.dumps([entry["lock"] for entry in ledger.entries])
 
     def test_two_locks_never_share_a_row(self, data, lock):
         with FitLedger() as ledger:

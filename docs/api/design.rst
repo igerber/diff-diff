@@ -414,7 +414,14 @@ returns a :class:`~diff_diff.DesignReconciliationResults` with the status
 ``match`` or ``deviates`` and the estimate in ``results``. The configuration is
 the locked one by construction; what can still deviate is the realized design
 (how many units, how many treated, how long the post window is) and the data in
-the diagnosed periods. Inside an open :class:`~diff_diff.FitLedger`, or in
+the diagnosed periods. Two fields keep these apart: ``choices_status`` says whether
+the analysis is the locked one (estimator, settings, columns, alpha), and
+``design_status`` whether the data and the realized design are those that were
+diagnosed. The diagnosis uses untreated periods only, so a study with more adoption
+periods or a longer follow-up than the placebo design has ``design_status``
+``deviates`` although the locked analysis was run. The size and power of the
+diagnosis then belong to the design it used, not to the one you analysed.
+Inside an open :class:`~diff_diff.FitLedger`, or in
 a project that records, the call records one entry for the locked estimator (a call started from a debugger may
 not be recorded; see the FitLedger page). ``diagnose_design`` and ``lock`` record one
 entry each as well, and ``ledger.report(lock=lock)`` says which recorded fit is the
@@ -628,6 +635,8 @@ Later, once the study has run:
    lock = DesignLock.from_json(Path("design_lock.json").read_text())
    check = lock.fit(analysis, first_treat="adopted")   # the locked analysis
    print(check.status)                      # "match" or "deviates"
+   print(check.choices_status)              # was the locked analysis run?
+   print(check.design_status)               # are data and design as diagnosed?
    check.to_dataframe()                     # one row per checked item
    check.results.print_summary()            # the estimate
 

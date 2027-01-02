@@ -5375,8 +5375,8 @@ def test_older_schema_exports_load(two_period):
     with FitLedger() as ledger:
         dd.DifferenceInDifferences().fit(two_period, **DID)
     export = json.loads(ledger.to_json())
-    assert export["header"]["schema_version"] == "1.3"
-    for older in ("1.2", "1.1", "1.0"):
+    assert export["header"]["schema_version"] == "1.4"
+    for older in ("1.3", "1.2", "1.1", "1.0"):
         export["header"]["schema_version"] = older
         assert len(FitLedger.from_json(json.dumps(export))) == 1
 

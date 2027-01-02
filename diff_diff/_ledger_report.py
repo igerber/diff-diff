@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from diff_diff import _ledger_files
+from diff_diff._reporting_helpers import design_difference_text
 from diff_diff.results_base import _coverage_pct
 
 _REFERENCE = _ledger_files.REFERENCE
@@ -28,6 +29,7 @@ _GAP = "<not recordable>"
 _MAX_TEXT = 300  # a setting longer than this is cut, with a digest
 _MAX_DEPTH = 6
 _MAX_GRID = 20  # a longer grid is counted, not printed
+MAX_COUNTS = 20  # a longer list of counts in a lock record is left out
 # Text that needs no quotes to be told from a number, None or a recorded object.
 _PLAIN = re.compile(r"[^\W\d][\w.:/-]*\Z")
 _RESERVED = frozenset({"None", "True", "False", "nan", "inf"})
@@ -357,6 +359,73 @@ def _one_by_one(arguments: Dict[str, Any]) -> Dict[str, Any]:
     return found
 
 
+_LOCK_PARTS = ("choices", "design", "differs", "not_checked")
+
+
+def _check_lock_parts(made_by: Mapping[str, Any]) -> None:
+    """Raise unless the ``lock`` key holds none of the parts that schema 1.4
+    added, or all of them, in agreement with one another. Item names are not
+    checked against a list: a later version can add some."""
+
+    def is_count(value: Any) -> bool:
+        if isinstance(value, list):
+            return len(value) <= MAX_COUNTS and all(
+                type(v) is int and abs(v) < 2**63 for v in value
+            )
+        return type(value) is bool or (type(value) is int and abs(value) < 2**63)
+
+    def is_difference(record: Any) -> bool:
+        if not isinstance(record, dict) or not isinstance(record.get("item"), str):
+            return False
+        if "locked" in record or "realized" in record:
+            return is_count(record.get("locked")) and is_count(record.get("realized"))
+        return record.get("explained", True) is True
+
+    def names(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    held = [name in made_by for name in _LOCK_PARTS]
+    if not any(held):
+        return
+    if (
+        not all(held)
+        or not isinstance(made_by["differs"], dict)
+        or not names(made_by["differs"].get("choices"))
+        or not isinstance(made_by["differs"].get("design"), list)
+        or not all(is_difference(record) for record in made_by["differs"]["design"])
+        or not names(made_by["not_checked"])
+        or any(made_by[p] not in ("match", "deviates", "not_checked") for p in _LOCK_PARTS[:2])
+        or any(
+            bool(made_by["differs"][part]) != (made_by[part] == "deviates")
+            for part in _LOCK_PARTS[:2]
+        )
+        or (made_by["status"] == "deviates")
+        != ("deviates" in (made_by["choices"], made_by["design"]))
+    ):
+        raise ValueError("not a design lock")
+
+
+def _locked_fit(row: str, made_by: Mapping[str, Any]) -> str:
+    """The line on a fit that the lock of the report ran: whether it is the
+    locked analysis, and how its data and design relate to the diagnosed panel."""
+    start = f"Locked analysis: row {row}, run by `DesignLock.fit`"
+    if "design" not in made_by:  # an entry of schema 1.3, or one without the details
+        return f"{start}; its checks against the lock: {made_by['status'] or 'not recorded'}."
+    chosen = [code(item, _MAX_TEXT) for item in made_by["differs"]["choices"]]
+    if chosen:
+        line = f"{start}, but it differs from the lock in: {', '.join(chosen)}."
+    else:
+        line = f"{start} with the locked estimator, settings and columns."
+    if made_by["design"] == "match":
+        line += " Its data and design match the diagnosed panel on the checks that were run."
+    elif made_by["design"] == "deviates":
+        line += " " + design_difference_text(made_by["differs"]["design"])
+    if made_by["not_checked"]:
+        skipped = ", ".join(code(item, _MAX_TEXT) for item in made_by["not_checked"])
+        line += f" Not checked: {skipped}."
+    return line
+
+
 def read(entry: Any, row: int) -> _Entry:
     """Raises one of ``UNREADABLE`` for an entry that is not as recorded."""
     _ledger_files.canonical(entry)  # JSON data, and not too deep
@@ -387,6 +456,7 @@ def read(entry: Any, row: int) -> _Entry:
             None,
         ):
             raise ValueError("not a design lock")
+        _check_lock_parts(made_by)
     data: List[Tuple[str, str, int]] = []
     results: List[Dict[str, Any]] = []
     given: Dict[str, Any] = {}
@@ -546,7 +616,7 @@ def _merge(found: Sequence[_Entry], entries: Sequence[Any], sources: _Sources) -
             sources.merged[item.rows[0]] = item.rows[0]
             kept.append(item)
             continue
-        arguments = entry["arguments"]
+        arguments, made_by = entry["arguments"], entry.get("lock")
         key = _ledger_files.canonical(
             [
                 entry["class_name"],
@@ -555,7 +625,8 @@ def _merge(found: Sequence[_Entry], entries: Sequence[Any], sources: _Sources) -
                 entry["params"],
                 arguments and {name: sources.key(value) for name, value in arguments.items()},
                 entry.get("data"),
-                entry.get("lock"),
+                # Not its details: an entry of an older version has none.
+                made_by and [made_by["sha256"], made_by["status"]],
                 item.result,
             ]
         )
@@ -924,17 +995,8 @@ def _locked_design(
             if unknown
             else "The locked analysis is not in the records."
         )
-    else:
-        states = [lock.relations[row].text or "not recorded" for row in locked]
-        if len(locked) == 1:
-            line = (
-                f"Locked analysis: row {place(locked[0])}, run by `DesignLock.fit`; its checks "
-                f"against the lock: {states[0]}."
-            )
-        else:
-            texts = "; ".join(f"row {place(row)}, {state}" for row, state in zip(locked, states))
-            line = f"Locked analysis, run by `DesignLock.fit`, with its checks against the lock: {texts}."
-    out.append(f"- {line}")
+        out.append(f"- {line}")
+    out.extend(f"- {_locked_fit(place(row), entries[row]['lock'])}" for row in locked)
     if unknown:
         out.append(
             f"- Run by a lock that the record does not name: {places(unknown)}. This can be the "

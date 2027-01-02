@@ -3055,12 +3055,19 @@ periods can still deviate. Estimator errors propagate.
 **`lock.reconcile(estimator, outcome=, unit=, time=, first_treat= | treatment=
 (+ post=), estimator_kwargs=, data=, results=)`** returns
 `DesignReconciliationResults` with `status` (`"match"` or `"deviates"`),
+`choices_status` (was the locked analysis run: estimator, settings, columns,
+alpha), `design_status` (are the data and the realized design those that were
+diagnosed: every other item; both also `"not_checked"`),
 `declared=True`, `results` (the `results=` it was given, or `None`)
 and `checks` (one per item: `estimator_name`, `params.<name>`,
 `estimator_kwargs.<key>`, `outcome`, `unit`, `time`, `alpha`, and with `data`:
 `data_sha256`, `n_units`, `is_balanced`, `n_treated`, `n_cohorts`,
 `n_post_by_cohort`, and for declared treated units `treated_units`, `n_pre`).
-Any checked item that differs gives `"deviates"`; items
+Any checked item that differs gives `"deviates"`; a `fit()` keyword passed at
+its default is the same as one left out. A diagnosis uses untreated
+periods, so a study with more cohorts or a longer follow-up has `design_status`
+`"deviates"` although the locked analysis was run: say so, and that the diagnosed
+size and power belong to the diagnosed design. Items
 whose inputs were not passed are `"not_checked"`. It compares what you declare
 with the lock (fitted results do not record their configuration), does not
 compare adoption dates (placebo dates lie inside the diagnosed panel), and
@@ -3731,7 +3738,8 @@ Schema top-level keys (all always present; missing content uses a
 is the `DesignReconciliationResults` from `DesignLock.fit` or
 `DesignLock.reconcile(..., results=...)` made for these very results (anything
 else raises). Fields: `status` (`"match"` | `"deviates"`, the reconcile
-vocabulary, not a check status), `declared`, `label`, `lock_sha256`, `n_checks`,
+vocabulary, not a check status), `choices_status`, `design_status`,
+`design_differences` (one record per design item that deviates), `declared`, `label`, `lock_sha256`, `n_checks`,
 `n_match`, `n_deviates`, `n_not_checked`, `deviations` (item / locked /
 realized), `not_checked`. The report states the status in one sentence and never
 calls an analysis pre-specified (a lock does not record when it was made).
@@ -3915,7 +3923,8 @@ show it: take the SE from `get_se()` of the fit, run again if needed, or leave i
   text, UTC without an offset, or a `datetime` with a time zone) select fits. The
   section says how many are left out.
 - `lock` (a `DesignLock`) adds a part "Locked design": the row where the lock was
-  made, the locked analysis (the fit `lock.fit()` made) with its status, fits with the
+  made, the locked analysis (the fit `lock.fit()` made) with whether its settings are
+  the locked ones and where its data and design differ from the diagnosed panel, fits with the
   same settings made outside the lock, the number of other fits recorded before and
   after the lock, and for each presented row the settings in which it differs. Data
   and realized design are not compared there (`lock.reconcile` does that). The order
@@ -3980,7 +3989,8 @@ error messages.
   (`class_name` `DesignDiagnosis` / `DesignLock`, listed under "Design steps"). Their
   `data` is not read by the recorder. `treated_units` is recorded as values when short,
   as a digest when long or an array. The entry of `DesignLock.fit` has a key `lock`
-  with the lock's `sha256` and the status.
+  with the lock's `sha256`, the status, its two parts (`choices`, `design`), `differs`
+  and `not_checked`; unit names are never in it.
 - Robustness helpers record one entry per call: `HonestDiD.sensitivity_analysis`
   / `breakdown_value` / `power_by_M`, `sensitivity_plot`,
   `PreTrendsPower.power_at` / `sensitivity_to_honest_did`, `run_placebo_test`,

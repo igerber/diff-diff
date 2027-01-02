@@ -273,7 +273,11 @@ what is reconciled.
   schemas, `None` unless the keyword was passed:
 
   ```
-  {"status": "match" | "deviates", "declared": bool,
+  {"status": "match" | "deviates",
+   "choices_status": "match" | "deviates" | "not_checked",
+   "design_status": "match" | "deviates" | "not_checked",
+   "design_differences": [{"item"[, "locked", "realized"][, "explained"]}, ...],
+   "declared": bool,
    "label": str, "lock_sha256": str,
    "n_checks": int, "n_match": int, "n_deviates": int, "n_not_checked": int,
    "deviations": [{"item", "locked", "realized"}, ...],
@@ -285,8 +289,27 @@ what is reconciled.
     agrees with it on all <n> checks that were run."
   - declared, match: "As declared to reconcile(), the analysis agrees with
     design lock '<label>' on all <n> checks that were run."
-  - deviates: the same two openings with "deviates from it on <k> of <n> checks
+  - only the analyst's choices deviate (estimator, settings, columns, alpha):
+    the same two openings with "deviates from it on <k> of <n> checks
     that were run: <first three items> and <m> more".
+  - only the data or the realized design deviate: "The analysis was fitted from
+    design lock '<label>' with the locked estimator, settings and columns."
+    (declared: "As declared to reconcile(), the analysis uses the estimator,
+    settings and columns of design lock '<label>'."), then the differences.
+  - both deviate: "The analysis was fitted from design lock '<label>' but
+    deviates from its choices in: <items>." (declared: "As declared to
+    reconcile(), the analysis deviates from the choices of design lock
+    '<label>' in: <items>."), then the differences.
+  - the differences: "Its data differ from the diagnosed panel in: <item>
+    (<realized>, diagnosed <locked>), ..." for values that were compared, and
+    "Not matching the lock for a reason that `DesignLock.reconcile` gives:
+    <items>." for items whose check ended in a text (`explained`: a column that
+    cannot be read, another calendar, a cohort that the fit left out). Three
+    items each, "and <m> more". `FitLedger.report(lock=)` uses the same wording
+    and lists all items.
+  - A block that an older version saved has no `choices_status`,
+    `design_status` or `design_differences`; it keeps the sentence for
+    choices, whatever deviates.
   - "<m> checks were not run." is appended when some were not, and "The lock
     does not record when it was made." always.
 - **`BusinessReport`.** It forwards the keyword to the `DiagnosticReport` it

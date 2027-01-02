@@ -142,8 +142,11 @@ which recorded fit is the locked analysis and how the others relate to it:
 The part "Locked design" gives, each with its row numbers:
 
 - the row where the lock was made, and the calls of ``diagnose_design`` before it;
-- the locked analysis, which is the fit that ``lock.fit()`` made, with its status
-  ``match`` or ``deviates``;
+- the locked analysis, which is the fit that ``lock.fit()`` made: whether it has the
+  locked estimator, settings and columns, and where its data and realized design
+  differ from the diagnosed panel, with the numbers ("adoption cohorts (3, diagnosed
+  2)"). An entry recorded by an older version shows its status ``match`` or
+  ``deviates`` only;
 - fits with the locked settings that were made outside the lock;
 - how many other fits were recorded before the lock and after it;
 - for each ``presented`` row, whether it is the locked analysis, and if not, the
@@ -335,7 +338,9 @@ diff-diff estimator or diagnostic class (``HonestDiD``, ``PreTrendsPower`` and
 with the function's name in ``source``. :meth:`~diff_diff.DesignLock.fit`
 records one entry for the locked estimator, which ``entry_for`` finds from
 both the reconciliation and its ``results``; its ``lock`` key holds the digest of
-the lock and the status (None when the call failed). :func:`~diff_diff.event_study`
+the lock and the status (None when the call failed), the status of its two parts
+(``choices`` and ``design``), the items that differ and those not checked. The counts
+of units, cohorts and periods stand there as numbers; the names of units do not. :func:`~diff_diff.event_study`
 records one entry for the estimator it fits, which ``entry_for`` finds from the
 returned table.
 
