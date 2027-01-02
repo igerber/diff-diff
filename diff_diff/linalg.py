@@ -3141,11 +3141,10 @@ def _cr2_bm_dof_inner(
             warnings.warn(
                 f"Satterthwaite DOF for {n_degenerate_warn} of {n_warn} contrast(s) is "
                 f"unreliable (at the float64 noise floor, or above the cluster-count "
-                f"bound G={n_clusters}); reporting NaN. This affects high-leverage "
-                f"FE-dummy / collinear nuisance coefficients; the resulting DOF is "
-                f"BLAS-order-dependent / non-physical. The coefficient SEs remain "
-                f"valid — only the Satterthwaite DOF (and any t-test / CI depending "
-                f"on it) is suppressed.",
+                f"bound G={n_clusters}); reporting NaN. This typically affects coefficients "
+                f"with high leverage, such as FE dummies, or nearly collinear ones; the "
+                f"resulting DOF is BLAS-order-dependent / non-physical. Any t-test / CI "
+                f"depending on the DOF is suppressed too; the SE is reported as computed.",
                 UserWarning,
                 stacklevel=3,
             )
@@ -3337,12 +3336,11 @@ def _cr2_bm_dof_inner_weighted(
                 f"Satterthwaite DOF for {n_degenerate} of {n_warn} contrast(s) "
                 f"is at the float64 noise floor (max|P| < noise_floor = "
                 f"max({relative_floor:.3e}, {abs_noise_floor:.3e})); reporting "
-                f"NaN. This typically affects high-leverage FE-dummy "
-                f"coefficients whose contrast vector projects to near-zero on "
-                f"the design — the resulting DOF varies across BLAS "
-                f"implementations and is unreliable. The coefficient SEs "
-                f"remain valid; only the Satterthwaite DOF (and any t-test or "
-                f"CI that depends on it) is suppressed.",
+                f"NaN. This typically affects coefficients with high leverage, "
+                f"such as FE dummies, whose contrast vector projects to near-zero "
+                f"on the design — the resulting DOF varies across BLAS "
+                f"implementations and is unreliable. Any t-test or CI that depends "
+                f"on it is suppressed too; the SE is reported as computed.",
                 UserWarning,
                 stacklevel=3,
             )
