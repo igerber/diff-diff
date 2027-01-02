@@ -53,8 +53,8 @@ def test_heading_follows_the_source_of_the_p_value(estimator, generate, columns)
         assert all(f"{'t-stat':>10} {heading:>10} {'Sig.':>6}" in line for line in tables)
 
 
-@pytest.mark.parametrize("anticipation", [0, 1])
-def test_pre_trend_leads_of_imputation_did_keep_their_t_test(anticipation):
+@pytest.mark.parametrize("anticipation, df_convention", [(0, None), (1, None), (0, "normal")])
+def test_pre_trend_leads_of_imputation_did_are_not_bootstrapped(anticipation, df_convention):
     """The bootstrap leaves out the leads, so one table holds both kinds of p-value."""
     data = generate_staggered_data(n_units=120, seed=1)
     fits = {}
@@ -62,7 +62,11 @@ def test_pre_trend_leads_of_imputation_did_keep_their_t_test(anticipation):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             fits[n_bootstrap] = ImputationDiD(
-                pretrends=True, anticipation=anticipation, n_bootstrap=n_bootstrap, seed=1
+                pretrends=True,
+                anticipation=anticipation,
+                n_bootstrap=n_bootstrap,
+                seed=1,
+                **({"df_convention": df_convention} if df_convention else {}),
             ).fit(data, **COLUMNS)
     boot = fits[50].event_study_effects
     surface = fits[0].aggregate("event_study")
@@ -77,6 +81,6 @@ def test_pre_trend_leads_of_imputation_did_keep_their_t_test(anticipation):
     )
     assert any(f"{'t-stat':>10} {'Boot. p':>10}" in line for line in overall)
     assert any(f"{'t-stat':>10} {'p-value':>10}" in line for line in event_study)
-    note = f"p-value: t-test before period {-anticipation}, bootstrap from there on"
+    note = f"p-value: lead regression before period {-anticipation}, bootstrap from there on"
     assert note in event_study
     assert note not in fits[0].summary() and "p-value" not in fits[0].summary()
