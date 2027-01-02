@@ -559,6 +559,41 @@ class _BwPilot:
     rate: float
 
 
+def _constant_takeup_stop(
+    t_l: np.ndarray, t_r: np.ndarray, pilot_l: np.ndarray, pilot_r: np.ndarray, width: float
+) -> None:
+    """Refuse the fuzzy bandwidth objective where a side's take-up is constant in its pilot window.
+
+    The pilot fits divide by the derivatives of take-up, which are then zero: exactly for a
+    take-up of 0 (no finite bandwidth), up to rounding otherwise (an arbitrary one). R does the
+    same. A side on which ALL take-ups are equal drops take-up from the objective instead
+    (``perf_comp``) and does not get here. ``pilot_l`` / ``pilot_r`` mark the observations with
+    kernel weight in the pilot window, whose half-width is ``width``.
+    """
+    near = {"left": t_l[pilot_l], "right": t_r[pilot_r]}
+    if not all(t.shape[0] for t in near.values()):
+        return  # an empty side has its own error
+    flat = {side: t for side, t in near.items() if bool(np.all(t == t[0]))}
+    if not flat:
+        return
+    if len(flat) == 2 and flat["left"][0] == flat["right"][0]:
+        raise ValueError(
+            "Fuzzy RD: take-up does not vary near the cutoff (all "
+            f"{pilot_l.sum() + pilot_r.sum()} observations within {width:.4g} of it have "
+            f"take-up {flat['left'][0]:g}). They show no jump in take-up to divide by, so no "
+            "bandwidth can be selected and the fuzzy effect cannot be estimated from them."
+        )
+    where = " and ".join(
+        f"{t.shape[0]} on the {side} have take-up {t[0]:g}" for side, t in flat.items()
+    )
+    raise ValueError(
+        f"Fuzzy RD: take-up does not vary near the cutoff on one or both sides (within "
+        f"{width:.4g} of it, all {where}), which leaves the bandwidth objective for the ratio "
+        "undefined. Use sharpbw=True to select the bandwidths for the outcome alone, or set "
+        "h= and b=."
+    )
+
+
 def rdrobust_bw(
     y: np.ndarray,
     x: np.ndarray,
@@ -1043,6 +1078,13 @@ def rdbwselect(
         perf_comp = _var0(T_l_full) or _var0(T_r_full)  # rdbwselect.R:343
         if not (perf_comp or sharpbw):  # rdbwselect.R:344-346 null-out
             T_sel_l, T_sel_r = T_l_full, T_r_full
+            _constant_takeup_stop(
+                T_l_full,
+                T_r_full,
+                rdrobust_kweight(X_l, c, c_bw, kernel) > 0,
+                rdrobust_kweight(X_r, c, c_bw, kernel) > 0,
+                x_sd * c_bw,
+            )
 
     # --- Covariate split (rdbwselect.R:330-332). Z is NEVER nulled by
     # perf_comp/sharpbw - those switches drop only T (rdbwselect.R:344),

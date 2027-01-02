@@ -136,6 +136,23 @@ _MIN_BETWEEN_DF = 10.0
 _REP_CHECK_BLOCK = 16
 
 
+def _resolve_design(survey_design: Any, data: pd.DataFrame) -> Tuple[Any, Any, str, Any]:
+    """``_resolve_survey_for_fit``, with stored rows as the PSUs of strata and FPC designs.
+
+    Frequency weights without a named PSU make each copy of a unit a PSU. The jackknife
+    of designs with strata or an FPC does not count copies yet (#1479), so for these
+    designs no part of the variance does.
+    """
+    resolved, weights, weight_type, metadata = _resolve_survey_for_fit(
+        survey_design, data, "analytical"
+    )
+    if resolved is not None and resolved.psu_copies is not None:
+        if resolved.strata is not None or resolved.fpc is not None:
+            # The metadata are computed from the unit-level design further on.
+            resolved = dataclasses.replace(resolved, psu_copies=None)
+    return resolved, weights, weight_type, metadata
+
+
 def _native(v: Any) -> Any:
     """Return a NumPy scalar as the matching Python scalar (for messages)."""
     return v.item() if hasattr(v, "item") else v
@@ -2733,8 +2750,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_design=survey_design,
         )
 
-        resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
-            _resolve_survey_for_fit(survey_design, data, "analytical")
+        resolved_survey, survey_weights, survey_weight_type, survey_metadata = _resolve_design(
+            survey_design, data
         )
 
         # Validate within-unit constancy for panel survey designs
@@ -3080,8 +3097,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             _kept_row_mask = data[unit].isin(set(df[unit].unique())).to_numpy()
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                resolved_kept, survey_weights, _, _ = _resolve_survey_for_fit(
-                    survey_design, data[_kept_row_mask], "analytical"
+                resolved_kept, survey_weights, _, _ = _resolve_design(
+                    survey_design, data[_kept_row_mask]
                 )
             if resolved_kept is not None and resolved_kept.uses_replicate_variance:
                 # Replicate designs: the retained-row design is already the

@@ -322,15 +322,15 @@ class TestFuzzy:
     def test_degenerate_pilot_first_stage_fails_closed(self):
         # Take-up varies only far from the cutoff (identification passes,
         # no perf_comp) but pilot windows hold zero take-up variation ->
-        # pilot tau_T == 0 -> R flows Inf/NaN; the port fails closed on
-        # the non-finite pilot bandwidth (documented deviation).
+        # pilot tau_T == 0 -> R flows Inf/NaN; the port refuses the
+        # selection (documented deviation).
         rng = np.random.default_rng(21)
         n = 1000
         x = rng.uniform(-1, 1, n)
         t = np.where(np.abs(x) > 0.8, (rng.uniform(size=n) < 0.5).astype(float), 0.0)
         y = 0.4 * x + 0.9 * t + rng.standard_normal(n) * 0.2
         df = pd.DataFrame({"x": x, "y": y, "t": t})
-        with pytest.raises(ValueError, match="non-finite pilot bandwidth"):
+        with pytest.raises(ValueError, match="take-up does not vary near the cutoff"):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 RegressionDiscontinuity().fit(df, "y", "x", takeup="t")

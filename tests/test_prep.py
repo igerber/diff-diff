@@ -3569,7 +3569,7 @@ class TestAggregateSurvey:
         return SurveyDesign(weights="wt", strata="stratum", psu="cluster")
 
     def test_cell_n_eff_very_large_frequency_weights(self):
-        """cell_n_eff is finite when the squared sum of a cell's weights overflows."""
+        """cell_n_eff equals sum(w) for frequency weights and stays finite."""
         n = 28000
         data = pd.DataFrame(
             {
@@ -3581,8 +3581,69 @@ class TestAggregateSurvey:
         design = SurveyDesign(weights="wt", weight_type="fweight")
         panel, _ = aggregate_survey(data, by="state", outcomes="y", survey_design=design)
 
+        assert panel["cell_n_eff"].tolist() == pytest.approx([n * 5e149] * 2)
+        assert panel["cell_sum_w"].tolist() == pytest.approx([n * 5e149] * 2)
+
+    def test_cell_n_eff_very_large_replicate_weights(self):
+        """Kish cell_n_eff is finite when the squared sum of a cell's weights overflows."""
+        n = 28000
+        data = pd.DataFrame(
+            {
+                "state": np.repeat(["CA", "TX"], n),
+                "wt": np.full(2 * n, 5e149),
+                "r1": np.full(2 * n, 5e149),
+                "r2": np.full(2 * n, 5e149),
+                "y": np.tile([0.0, 1.0], n),
+            }
+        )
+        design = SurveyDesign(
+            weights="wt",
+            weight_type="pweight",
+            replicate_weights=["r1", "r2"],
+            replicate_method="JK1",
+        )
+        panel, _ = aggregate_survey(data, by="state", outcomes="y", survey_design=design)
+
         assert panel["cell_n_eff"].tolist() == pytest.approx([n, n])
         assert panel["cell_sum_w"].tolist() == pytest.approx([n * 5e149] * 2)
+
+    def test_cell_n_eff_fweight_matches_expanded_data(self):
+        """fweight cell_n_eff equals sum(w) and matches frequency-expanded rows."""
+        # Exact reproduction from #1491
+        stored = pd.DataFrame({"g": 1, "t": 1, "y": [0.0, 1.0, 2.0, 5.0], "f": [1, 2, 3, 4]})
+        written_out = stored.loc[stored.index.repeat(stored["f"])].assign(f=1)
+        design = SurveyDesign(weights="f", weight_type="fweight")
+        panel_stored, _ = aggregate_survey(
+            stored, by=["g", "t"], outcomes="y", survey_design=design
+        )
+        panel_exp, _ = aggregate_survey(
+            written_out, by=["g", "t"], outcomes="y", survey_design=design
+        )
+        assert panel_stored["cell_n_eff"].iloc[0] == pytest.approx(10.0)
+        assert panel_stored["cell_n_eff"].iloc[0] == pytest.approx(panel_exp["cell_n_eff"].iloc[0])
+
+        # Multi-cell with uneven frequencies, a zero-weight row, and an all-zero cell
+        # (aggregate_survey drops the non-estimable all-zero-weight cell "C")
+        multi = pd.DataFrame(
+            {
+                "g": ["A", "A", "A", "B", "B", "C"],
+                "y": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                "f": [2, 0, 5, 1, 4, 0],
+            }
+        )
+        panel_multi, _ = aggregate_survey(multi, by="g", outcomes="y", survey_design=design)
+        assert panel_multi["g"].tolist() == ["A", "B"]
+        assert panel_multi["cell_n_eff"].tolist() == pytest.approx([7.0, 5.0])
+
+        # pweight and aweight keep Kish ESS
+        for wt in ("pweight", "aweight"):
+            d_kish = SurveyDesign(weights="f", weight_type=wt)
+            panel_kish, _ = aggregate_survey(
+                stored, by=["g", "t"], outcomes="y", survey_design=d_kish
+            )
+            w = stored["f"].values.astype(float)
+            expected_kish = float(np.sum(w) ** 2 / np.sum(w**2))
+            assert panel_kish["cell_n_eff"].iloc[0] == pytest.approx(expected_kish)
 
     def test_basic_aggregation(self, micro_data, design):
         """Design-weighted means should differ from simple means."""

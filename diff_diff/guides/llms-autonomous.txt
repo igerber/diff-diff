@@ -323,7 +323,7 @@ it is descriptive context.
 | `short_post_panel` | info | `min_post_periods < 3` |
 | `no_never_treated` | info | every unit is eventually treated |
 | `has_always_treated_units` | info | some units are treated in every observed period |
-| `all_units_treated_simultaneously` | info | single cohort and no never-treated group |
+| `all_units_treated_simultaneously` | info | single cohort and no never-treated group (with a 0/1 treatment see `ForecastedTreatmentEffects`, §4.4) |
 | `panel_highly_unbalanced` | warn | `observation_coverage < 0.70` |
 | `only_two_periods` | info | `n_periods == 2` |
 | `outcome_looks_binary_but_dtype_float` | info | outcome takes {0, 1} values but is stored as float |
@@ -350,6 +350,7 @@ supported / out of scope; `warn` supported but with documented caveats;
 | `LWDiD` | ✓ | ✓ | ✗ | ✗ | ✓ | warn | partial | ✗ | ✓ |
 | `DMLDiD` | ✓ | ✓ | ✗ | ✗ | partial | ✓ (REQUIRED) | ✗ | ✗ | ✓ (pweight full-design TSL + replicate weights + coarser cluster=; PSU-cohesive folds; panel=False = declared RCS; bad-control lane `fit(bad_control=)`: panel only, `cluster=` only) |
 | `DurationDiD` | ✓ (absorbing 0/1 outcome REQUIRED; two groups, common timing) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ (whole-individual bootstrap only; no cluster=/survey) |
+| `ForecastedTreatmentEffects` | ✓ (one launch date shared by ALL units; no untreated units allowed) | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ (placebo-date or cross-sectional SE; no cluster=/survey) |
 | `EfficientDiD` | ✓ | ✓ | ✗ | ✗ | partial | ✓ | ✗ | ✗ | ✓ |
 | `SyntheticDiD` | ✓ | ✗ | ✗ | ✗ | ✓ | ✓ | ✓ | ✗ | partial |
 | `TROP` | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | partial |
@@ -558,6 +559,9 @@ estimators:
   bands; `results.pretest` is the specification test (not
   `check_parallel_trends`; HonestDiD does not apply). Every inference
   family is fully available or fully withheld (`inference_status`).
+- `ForecastedTreatmentEffects` (Botosaru, Giacomini & Weidner 2027,
+  experimental) - a launch that reached EVERY unit on one date. Use it only
+  when no untreated units exist; see §4.4.
 
 Diagnostic: `BaconDecomposition().fit(df, ...)` shows the weight allocation of a
 TWFE fit to 2×2 comparison types. Forbidden-comparison weight > 10% is a
@@ -567,6 +571,14 @@ strong signal that the TWFE estimate is biased.
 
 When `has_never_treated == False`:
 
+- `ForecastedTreatmentEffects` - when all units were treated on ONE date
+  (`all_units_treated_simultaneously`) at the same dose. Forecasts each
+  unit from its own past; `forecast_window=` is required. The default
+  interval needs `forecast_window + season_length + 12 * (horizon_max + 1)`
+  pre-launch periods, otherwise inference is NaN. Do not switch to
+  `variance_method="cross_sectional"` to obtain a p-value: it ignores
+  shocks shared by all units. Report that the estimate includes any other
+  change from the launch on.
 - `SyntheticDiD` requires a never-treated donor pool - not applicable.
 - `TROP` does not require a strict never-treated partition: its donor
   pool is every unit untreated at the current period `t` (via the

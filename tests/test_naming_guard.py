@@ -545,6 +545,7 @@ _RULE1_TIME_SURFACES = (
     "DiagnosticReport.__init__[time]",
     "EfficientDiD.fit[time]",
     "EfficientDiD.hausman_pretest[time]",
+    "ForecastedTreatmentEffects.fit[time]",
     "GroupTimeEffect.time",
     "HeterogeneousAdoptionDiD.fit[time]",
     "ImputationDiD.fit[time]",

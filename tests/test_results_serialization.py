@@ -48,6 +48,7 @@ ESTIMATOR_RESULTS = [
     "SyntheticControlResults",
     "ChangesInChangesResults",
     "DurationDiDResults",
+    "ForecastedTreatmentEffectsResults",
     "HeterogeneousAdoptionDiDResults",
     "HeterogeneousAdoptionDiDEventStudyResults",
     "RegressionDiscontinuityResults",

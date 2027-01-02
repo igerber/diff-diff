@@ -34,6 +34,7 @@ from diff_diff import (
     DMLDiD,
     DurationDiD,
     EfficientDiD,
+    ForecastedTreatmentEffects,
     ImputationDiD,
     LPDiD,
     LPDiDResults,
@@ -333,6 +334,16 @@ def duration():
 
 
 @pytest.fixture(scope="module")
+def forecasted():
+    unit, time = np.indices((5, 33))
+    y = np.random.default_rng(3).normal(size=unit.size)
+    frame = pd.DataFrame(dict(unit=unit.ravel(), time=time.ravel(), y=y, first=30))
+    return _quiet(
+        ForecastedTreatmentEffects(4, horizon_max=1).fit, frame, "y", "unit", "time", "first"
+    )
+
+
+@pytest.fixture(scope="module")
 def lwdid():
     rng = np.random.default_rng(29)
     rows = []
@@ -390,6 +401,7 @@ PRODUCERS = [
     "lpdid",
     "had_es",
     "duration",
+    "forecasted",
     "lwdid",
 ]
 

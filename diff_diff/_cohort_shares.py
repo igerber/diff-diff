@@ -165,21 +165,30 @@ def _survey_share_variance(
     n = len(unit)
     strata = np.zeros(n, dtype=int) if survey.strata is None else survey.strata
     psu = np.arange(n) if survey.psu is None else survey.psu
-    overall_mean = influence.sum(axis=0) / len(np.unique(unit))
+    # Frequency weights without a named PSU: each copy is a PSU, and a unit one draw per copy
+    by_row = np.ones(n) if survey.psu_copies is None else survey.psu_copies
+    _, first_row = np.unique(unit, return_index=True)
+    overall_mean = influence.sum(axis=0) / by_row[first_row].sum()
     out = np.zeros((influence.shape[1], influence.shape[1]))
     for stratum in np.unique(strata):
         rows = np.flatnonzero(strata == stratum)
-        n_psu = len(np.unique(psu[rows]))
-        if n_psu < 2 and survey.lonely_psu != "adjust":
+        n_psu = by_row[rows[np.unique(psu[rows], return_index=True)[1]]].sum()
+        if n_psu == 0 or (n_psu < 2 and survey.lonely_psu != "adjust"):
             continue
         fraction = 0.0 if survey.fpc is None else min(1.0, n_psu / survey.fpc[rows[0]])
         codes, units = pd.factorize(unit[rows])
         sums = _group_sums(influence[rows], codes, len(units))
-        if len(units) > 1:
-            gaps = sums - sums.mean(axis=0)
-            factor = len(units) / (len(units) - 1)
+        copies = by_row[rows[np.unique(codes, return_index=True)[1]]]
+        n_units = copies.sum()
+        if n_units == 0:
+            continue
+        per_copy = sums / np.where(copies > 0, copies, 1.0)[:, None]
+        if n_units > 1:
+            gaps = per_copy - sums.sum(axis=0) / n_units
+            factor = n_units / (n_units - 1)
         else:
-            gaps, factor = sums - overall_mean, 1.0
+            gaps, factor = per_copy - overall_mean, 1.0
+        gaps = np.sqrt(copies)[:, None] * gaps
         out += (1.0 - fraction) * factor * (gaps.T @ gaps)
     return out
 

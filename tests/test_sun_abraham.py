@@ -4189,11 +4189,9 @@ class TestMissingDraws:
         same = np.isclose(draws, plain.bootstrap_results.bootstrap_distribution, atol=1e-8)
         assert 0 < same.sum() < 40
 
-    @pytest.mark.parametrize(
-        "design", [{"strata": "s"}, {"psu": "cluster"}, {"cluster": "cluster"}]
-    )
+    @pytest.mark.parametrize("design", [{"psu": "cluster"}, {"cluster": "cluster"}])
     def test_frequency_weights_in_a_survey_bootstrap(self, design):
-        """Rescaled frequency weights are not counts: the draws take them as weights."""
+        """A named PSU holds all copies of its rows: frequencies are weights within it."""
         from diff_diff.survey import SurveyDesign
 
         data = _cluster_panel({5: 10, 0: 20}, seed=3)
@@ -4690,9 +4688,9 @@ class TestFPCSinglePSUSupport:
         assert not any(t.startswith("Without one of the") for t in texts)
 
 
-@pytest.mark.parametrize("own_psu", [False, True])
-def test_frequency_weights_with_an_fpc_withhold_bootstrap_inference(own_psu):
-    """Stored units understate a frequency-expanded population (a census here)."""
+@pytest.mark.parametrize("fpc", [64.0, 640.0])
+def test_frequency_weights_with_an_fpc_count_the_copies(fpc):
+    """Four stored units stand for 64: a census of a population of 64, a sample of one of 640."""
     from diff_diff.survey import SurveyDesign
 
     rows = []
@@ -4704,12 +4702,197 @@ def test_frequency_weights_with_an_fpc_withhold_bootstrap_inference(own_psu):
             dict(unit=u, t=1, g=g, y=0.0, w=w),
             dict(unit=u, t=2, g=g, y=changes.get(u, 0.5 * u), w=w),
         ]
-    data = pd.DataFrame(rows).assign(N=64.0, psu=lambda d: d["unit"])
-    survey = SurveyDesign(
-        weights="w", weight_type="fweight", fpc="N", psu="psu" if own_psu else None
-    )
-    res, texts = _cluster_fit(data, survey, n_bootstrap=60, seed=1)
+    data = pd.DataFrame(rows).assign(N=fpc)
+    survey = SurveyDesign(weights="w", weight_type="fweight", fpc="N")
+    res, texts = _cluster_fit(data, survey, n_bootstrap=200, seed=1)
     assert res.att == pytest.approx(2.0)
-    _all_nan(res)
-    assert sum("does not support frequency weights" in t for t in texts) == 1
-    assert not any("failed" in t for t in texts)
+    assert not any("does not support frequency weights" in t for t in texts)
+    if fpc == 64:
+        _all_nan(res)
+    else:
+        exact, _ = _cluster_fit(data, survey)
+        assert res.se == pytest.approx(exact.se, rel=0.25)
+
+
+def test_frequency_weights_with_an_fpc_and_a_named_psu():
+    """Each named PSU counts once, whatever its frequency."""
+    from diff_diff.survey import SurveyDesign
+
+    data = _cluster_panel({5: 10, 0: 20}, seed=3)
+    data = data.assign(f=1 + data["unit"] % 3, N=2.0 * data["cluster"].nunique())
+    survey = SurveyDesign(weights="f", weight_type="fweight", psu="cluster", fpc="N")
+    exact, _ = _cluster_fit(data, survey)
+    res, _ = _cluster_fit(data, survey, n_bootstrap=200, seed=1)
+    assert res.se == pytest.approx(exact.se, rel=0.35)
+
+
+@pytest.mark.parametrize("weight_type", ["fweight", "pweight"])
+@pytest.mark.parametrize("strata", [None, "s"])
+def test_fpc_of_rows_in_the_unit_bootstrap(weight_type, strata):
+    """``cluster=False``: the FPC counts rows, and the bootstrap draws units."""
+    from diff_diff.survey import SurveyDesign
+
+    data = _cluster_panel({5: 10, 0: 20}, seed=3)
+    data = data.assign(f=1 + data["unit"] % 3, s=data["cluster"] % 2)
+    size = data["f"] if weight_type == "fweight" else 1
+    groups = data["s"] if strata else np.zeros(len(data))
+    rows = data.assign(n=size).groupby(groups)["n"].transform("sum")
+
+    def fit(times, **kw):
+        design = SurveyDesign(
+            weights="f", weight_type=weight_type, strata=strata, fpc=None if times is None else "N"
+        )
+        frame = data if times is None else data.assign(N=times * rows * 1.0)
+        return _cluster_fit(frame, design, cluster=False, **kw)[0]
+
+    census = fit(1, n_bootstrap=30, seed=1)
+    assert np.isfinite(census.att)
+    _all_nan(census)
+    half, full = (fit(times, n_bootstrap=150, seed=1).se for times in (2, 10**9))
+    assert half / full == pytest.approx(np.sqrt(0.5), rel=0.05)
+
+
+@pytest.mark.parametrize("weight_type", ["fweight", "pweight"])
+@pytest.mark.parametrize("n_treated", [1, 2])
+def test_a_census_stratum_of_treated_units_keeps_bootstrap_inference(weight_type, n_treated):
+    """The support check reads the same sampling fraction as the draws: rows, not units."""
+    from diff_diff.survey import SurveyDesign
+
+    data = pd.DataFrame([(u, t) for u in range(12) for t in (1, 2)], columns=["unit", "time"])
+    data["treated"] = data["unit"] < n_treated
+    data["first_treat"] = np.where(data["treated"], 2, 0)
+    data["f"] = np.where(data["treated"], 3, 2)
+    data["outcome"] = np.random.default_rng(4).normal(size=len(data))
+    size = data["f"] if weight_type == "fweight" else pd.Series(1, index=data.index)
+    rows = size.groupby(data["treated"]).transform("sum")
+    design = SurveyDesign(weights="f", weight_type=weight_type, strata="treated", fpc="N")
+
+    def fit(treated_times):
+        times = np.where(data["treated"], treated_times, 10)
+        return SunAbraham(cluster=False, n_bootstrap=60, seed=1).fit(
+            data.assign(N=times * rows * 1.0),
+            outcome="outcome",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+            survey_design=design,
+        )
+
+    census = fit(1)
+    assert np.isfinite([census.se, census.p_value, *census.conf_int]).all()
+    assert np.isfinite(census.event_study_effects[0]["se"])
+    if weight_type == "fweight" and n_treated == 1:
+        # Sampled, the one treated unit does not show how treated units vary.
+        _all_nan(fit(10))
+
+
+@pytest.mark.parametrize("weight_type", ["fweight", "pweight"])
+def test_census_units_are_not_drawn_under_adjust(weight_type):
+    """A stratum with all its rows sampled is fixed, also when it holds a single unit."""
+    from diff_diff.survey import SurveyDesign
+
+    data = pd.DataFrame([(u, t) for u in range(14) for t in (1, 2)], columns=["unit", "time"])
+    data["first_treat"] = np.where(data["unit"] < 2, 2, 0)
+    data["s"] = data["unit"].clip(upper=3)  # units 0, 1 and 2 are alone in their strata
+    data["f"] = 2
+    data["outcome"] = np.random.default_rng(1).normal(scale=0.1, size=len(data))
+    data["outcome"] += (data["time"] == 2) * data["unit"].map({0: -3.0, 1: 5.0}).fillna(0)
+    size = data["f"] if weight_type == "fweight" else pd.Series(1, index=data.index)
+    rows = size.groupby(data["s"]).transform("sum")
+    columns = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+
+    def fit(frame, lonely_psu, n_bootstrap=199):
+        design = SurveyDesign(
+            weights="f", weight_type=weight_type, strata="s", fpc="N", lonely_psu=lonely_psu
+        )
+        estimator = SunAbraham(cluster=False, n_bootstrap=n_bootstrap, seed=1)
+        return estimator.fit(frame, **columns, survey_design=design)
+
+    # Strata 0 to 2 are a census: only the other controls vary, whatever the rule.
+    census = data.assign(N=rows * np.where(data["s"] < 3, 1.0, 50.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        adjusted, removed = (fit(census, rule) for rule in ("adjust", "remove"))
+    assert adjusted.se == removed.se
+    assert adjusted.se == pytest.approx(fit(census, "adjust", 0).se * np.sqrt(2), rel=0.25)
+
+    # One treated census unit, and a sampled lone control that could be pooled with it.
+    one = census[census["unit"] != 1].copy()
+    one.loc[one["unit"] == 2, "N"] *= 50
+    result = fit(one, "adjust")
+    assert np.isfinite([result.se, result.p_value, result.event_study_effects[0]["se"]]).all()
+
+    if weight_type == "fweight":
+        # A stratum whose frequencies are all zero has no units to draw.
+        empty = census[census["unit"] == 5].assign(unit=99, s=9, f=0, N=1.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            assert fit(pd.concat([census, empty]), "adjust").se == adjusted.se
+
+
+@pytest.mark.parametrize("weight_type", ["fweight", "pweight"])
+def test_pooled_units_keep_the_sampling_fraction_of_their_rows(weight_type):
+    """``adjust`` pools lone units; each stands for two sampled rows with their own FPC."""
+    from diff_diff.survey import SurveyDesign
+
+    data = pd.DataFrame([(u, t) for u in range(12) for t in (1, 2)], columns=["unit", "time"])
+    data["first_treat"] = np.where(data["unit"] < 2, 2, 0)
+    data["s"] = data["unit"].clip(upper=2)
+    data["f"] = np.where(data["unit"] < 2, 1, 2)
+    data["outcome"] = np.random.default_rng(1).normal(scale=0.1, size=len(data))
+    data["outcome"] += (data["time"] == 2) * data["unit"].map({0: -3.0, 1: 5.0}).fillna(0)
+    design = SurveyDesign(
+        weights="f", weight_type=weight_type, strata="s", fpc="N", lonely_psu="adjust"
+    )
+
+    def se(population):
+        # The controls are a census: only the two treated units vary.
+        controls = 40.0 if weight_type == "fweight" else 20.0
+        frame = data.assign(N=np.where(data["s"] < 2, population, controls))
+        columns = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+        estimator = SunAbraham(cluster=False, n_bootstrap=199, seed=1)
+        return estimator.fit(frame, **columns, survey_design=design).se
+
+    large = se(1e12)
+    assert se(2.0001) < 0.02 * large
+    assert se(200) == pytest.approx(large * np.sqrt(1 - 2 / 200), rel=1e-2)
+    assert se(8 / 3) == pytest.approx(large * np.sqrt(1 - 3 / 4), rel=1e-2)
+
+
+@pytest.mark.parametrize("cluster", [None, False])
+@pytest.mark.parametrize("design", [None, "pweight", "fweight", "fweight with fpc"])
+def test_bootstrap_withholds_rounding_level_standard_errors(cluster, design):
+    """Without noise every standard error is rounding residue, and so is its p-value."""
+    from diff_diff.survey import SurveyDesign
+
+    data = pd.DataFrame([(u, t) for u in range(30) for t in range(1, 5)], columns=["unit", "time"])
+    data["first_treat"] = np.where(data["unit"] < 15, 3, 0)
+    data["outcome"] = 0.1 * data["unit"] + 0.3 * data["time"]
+    data = data.assign(w=2, N=600)
+    survey = None
+    if design is not None:
+        survey = SurveyDesign(
+            weights="w", weight_type=design.split()[0], fpc="N" if "fpc" in design else None
+        )
+
+    def fit(frame):
+        return SunAbraham(cluster=cluster, n_bootstrap=60, seed=3).fit(
+            frame,
+            outcome="outcome",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+            survey_design=survey,
+        )
+
+    with pytest.warns(RuntimeWarning, match="SunAbraham: .*rounding level") as caught:
+        result = fit(data)
+    assert sum("rounding level" in str(w.message) for w in caught) == 1
+    assert abs(result.att) < 1e-12
+    _all_nan(result)
+    for row in result.event_study_effects.values():
+        assert np.isfinite(row["effect"])
+        assert np.isnan([row["se"], row["t_stat"], row["p_value"], *row["conf_int"]]).all()
+
+    noisy = data.assign(outcome=data["outcome"] + np.random.default_rng(0).normal(size=len(data)))
+    assert np.isfinite([fit(noisy).se, fit(noisy).p_value]).all()

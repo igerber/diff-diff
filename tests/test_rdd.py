@@ -1,5 +1,6 @@
 """API, validation, and behavioral tests for RegressionDiscontinuity."""
 
+import re
 import warnings
 
 import numpy as np
@@ -479,6 +480,58 @@ class TestFuzzyAPI:
         with pytest.raises(ValueError):
             rd.set_params(sharpbw="yes")
         assert rd.sharpbw is True  # transactional: unchanged after failure
+
+
+class TestFuzzyFlatTakeupInPilotWindow:
+    """Automatic bandwidths when take-up varies only away from the cutoff (#1451)."""
+
+    @staticmethod
+    def _df(seed, left=None, right=None):
+        # Everyone within 1 of the cutoff has take-up `left` / `right`; None: as elsewhere
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-2, 2, 1200)
+        t = rng.binomial(1, np.where(x < 0, 0.35, 0.65)).astype(float)
+        if left is not None:
+            t[(x < 0) & (x > -1)] = left
+        if right is not None:
+            t[(x >= 0) & (x < 1)] = right
+        y = 2 * t + x + rng.normal(size=1200)
+        return pd.DataFrame({"x": x, "t": t, "y": y, "z": rng.normal(size=1200)})
+
+    # On main, seeds 2, 3 and 4 gave a ZeroDivisionError, a huge effect and a misleading error
+    @pytest.mark.parametrize("seed", [2, 3, 4])
+    @pytest.mark.parametrize("level", [0.0, 0.7, 1.0])
+    @pytest.mark.parametrize("bwselect", ["mserd", "cercomb2"])
+    def test_same_takeup_on_both_sides(self, seed, level, bwselect):
+        rd = RegressionDiscontinuity(bwselect=bwselect)
+        with pytest.raises(ValueError, match="does not vary near the cutoff.*show no jump"):
+            rd.fit(self._df(seed, level, level), "y", "x", takeup="t")
+
+    def test_covariates_and_units_of_the_running_variable(self):
+        df = self._df(2, 1.0, 1.0)
+        df["x"] *= 100
+        with pytest.raises(ValueError, match="does not vary near the cutoff") as caught:
+            RegressionDiscontinuity().fit(df, "y", "x", takeup="t", covariates=["z"])
+        width = float(re.search(r"within ([\d.]+) of it", str(caught.value)).group(1))
+        count = int(re.search(r"all (\d+) observations", str(caught.value)).group(1))
+        assert 30 < width < 100
+        assert count == pytest.approx((df["x"].abs() < width).sum(), abs=1)
+
+    @pytest.mark.parametrize(
+        "left, right, where",
+        [
+            (1.0, None, "on the left have take-up 1"),
+            (None, 1.0, "on the right have take-up 1"),
+            (0.0, None, "on the left have take-up 0"),
+            (0.0, 1.0, "left have take-up 0 and .* right have take-up 1"),
+        ],
+    )
+    def test_a_jump_from_a_flat_side_needs_sharpbw(self, left, right, where):
+        df = self._df(4, left, right)
+        with pytest.raises(ValueError, match=f"{where}.*sharpbw=True"):
+            RegressionDiscontinuity().fit(df, "y", "x", takeup="t")
+        result = RegressionDiscontinuity(sharpbw=True).fit(df, "y", "x", takeup="t")
+        assert abs(result.att - 2) < 4 * result.se < 4
 
 
 class TestFuzzyFlatTakeup:
