@@ -3915,7 +3915,8 @@ class SunAbraham(BaseEstimator):
         Run Rao-Wu rescaled bootstrap for survey-aware inference.
 
         Instead of physically resampling units, each iteration generates
-        rescaled observation weights via Rao-Wu (1988) weight perturbation.
+        rescaled observation weights (Rao, Wu & Yue 1992, Eq. 3.4; with an FPC
+        also the factor of Rao & Wu 1984, Eq. 4.1).
         The rescaled weights feed into the existing WLS regression path.
         """
         from diff_diff.bootstrap_utils import generate_rao_wu_weights

@@ -1119,13 +1119,17 @@ def generate_rao_wu_weights(
     resolved_survey: "ResolvedSurveyDesign",
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Generate one set of Rao-Wu (1988) rescaled observation weights.
+    """Generate one set of Rao-Wu rescaled observation weights.
 
     Within each stratum *h* with *n_h* PSUs, draw ``m_h = n_h - 1`` PSUs with
     replacement and multiply the weights of PSU *i* by
     ``1 - lambda_h + lambda_h * (n_h / m_h) * r_hi``, where ``r_hi`` is the
     number of times PSU *i* is drawn and ``lambda_h = sqrt(1 - f_h)`` with a
-    finite population correction (``f_h = n_h / N_h``), ``1`` without.
+    finite population correction (``f_h = n_h / N_h``), ``1`` without. Without
+    the correction this is Eq. 3.4 of Rao, Wu & Yue (1992), which rescales the
+    weights where Rao & Wu (1988) rescale the data values. Eq. 3.4 has no
+    finite population correction; the factor ``sqrt(1 - f_h)`` is that of
+    Rao & Wu (1984, Eq. 4.1) for sampling without replacement.
 
     For a linear estimator the bootstrap variance is then
     ``lambda_h**2 * (n_h / m_h) * sum_i (z_hi - zbar_h)**2``, which equals the
