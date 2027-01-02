@@ -78,6 +78,7 @@ from diff_diff.efficient_did_covariates import (
     estimate_propensity_ratio_sieve,
 )
 from diff_diff.efficient_did_weights import (
+    LeaveOutScores,
     compute_efficient_weights,
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
@@ -1794,9 +1795,13 @@ class TestHausmanCalibration:
         df = self._panel(np.random.default_rng(3), 60)
         eif = {}
         for assumption in ("all", "post"):
-            res = EfficientDiD(pt_assumption=assumption, omega_ridge=0.0).fit(
-                df, "y", "unit", "time", "first_treat", store_eif=True
-            )
+            # An algebraic identity of influence values that use the in-sample weights:
+            # the fit's own ones use weights estimated without the unit (#1367).
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(LeaveOutScores, "eif", lambda *args: None)
+                res = EfficientDiD(pt_assumption=assumption, omega_ridge=0.0).fit(
+                    df, "y", "unit", "time", "first_treat", store_eif=True
+                )
             (eif[assumption],) = [
                 v for (g, t), v in res.influence_functions.items() if (g, t) == (2, 2)
             ]
@@ -1837,9 +1842,10 @@ class TestHausmanCalibration:
     @pytest.mark.parametrize("seed", [5, 6])
     def test_statistic_does_not_depend_on_the_ridge(self, seed):
         """With one horizon the contrast is a multiple of the difference between
-        the two moments, so ``delta^2 / Var(delta)`` cannot depend on the PT-All
-        weights. The difference-of-variances form did: 0.004 against 0.013 and
-        0.054 against 0.257 on these two panels."""
+        the two moments, so ``delta^2 / Var(delta)`` hardly depends on the PT-All
+        weights (not at all if their estimation is ignored, #1367). The
+        difference-of-variances form did: 0.004 against 0.013 and 0.054 against
+        0.257 on these two panels."""
         df = self._collinear_panel(seed)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1848,8 +1854,8 @@ class TestHausmanCalibration:
                 df, "y", "unit", "time", "first_treat", omega_ridge=0.0
             )
         assert exact.df == 1 and ridged.df == 1 and exact.statistic > 0
-        assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-8)
-        assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-8)
+        assert ridged.statistic == pytest.approx(exact.statistic, rel=1e-2)
+        assert ridged.p_value == pytest.approx(exact.p_value, rel=1e-2)
 
     def test_contrast_with_no_cluster_variation_is_inconclusive(self):
         """64 clusters of eight units, periods 0-4, adoption at 3. Within every
@@ -2009,7 +2015,8 @@ class TestHausmanCalibration:
 
     def test_one_cluster_per_unit_is_the_unit_level_test_rescaled(self):
         """Clustering by the unit itself aggregates nothing; only the
-        ``n / (n - 1)`` small-sample factor of the cluster covariance remains."""
+        ``n / (n - 1)`` small-sample factor of the cluster covariance remains, and
+        its centring: the PT-All influence values add up to zero only nearly (#1367)."""
         df = self._staggered_null_panel(41)
         df["own_cluster"] = df["unit"]
         n = df["unit"].nunique()
@@ -2020,7 +2027,7 @@ class TestHausmanCalibration:
                 df, "y", "unit", "time", "first_treat", cluster="own_cluster"
             )
         assert clustered.df == plain.df
-        assert clustered.statistic == pytest.approx(plain.statistic * (n - 1) / n, rel=1e-9)
+        assert clustered.statistic == pytest.approx(plain.statistic * (n - 1) / n, rel=1e-3)
 
     @pytest.mark.slow
     def test_clustered_null_distribution_has_nominal_size(self):

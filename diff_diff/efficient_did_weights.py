@@ -10,7 +10,7 @@ All functions are pure (no state), operating on pre-pivoted numpy arrays.
 """
 
 import warnings
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import numpy as np
 
@@ -932,3 +932,247 @@ def compute_eif_nocov(
                 eif[gp_mask] += w_j * gp_contrib
 
     return eif
+
+
+class LeaveOutScores:
+    """Influence values of the no-covariate moments with weights estimated without the unit.
+
+    The weights of :func:`compute_efficient_weights` are fitted to the same units whose
+    influence values they weight, so with many moments for few units those values are too
+    small. Here a unit *i* of group *a* gets ``(1 / pi_a) * d_i' w_(-i)``: its deviation
+    ``d_i`` from the full-sample group mean, and the weights of the Omega* without its block
+    (the unit, or its cluster or PSU). See REGISTRY.md, EfficientDiD, Note "standard errors
+    with estimated weights".
+
+    With the moments ``R_a' Y`` of group *a*, leaving out a block changes Omega* by
+    ``R_a' D_a R_a``, where ``D_a`` (periods x periods) is the same in every cell. The
+    Woodbury identity then needs one factorization of Omega* per cell.
+
+    Parameters
+    ----------
+    blocks : ndarray of int, shape (n_units,)
+        Units with the same code are left out together.
+    copies : ndarray, shape (n_units,), optional
+        Frequency weights without a PSU: each unit stands for this many blocks, and one of
+        them is left out.
+    weight_type : str
+        Of the survey weights: it decides the divisor of the covariances, as in
+        :func:`covariance_weights`.
+    """
+
+    def __init__(
+        self,
+        outcome_wide: np.ndarray,
+        group_masks: Dict[float, np.ndarray],
+        fractions: Dict[float, float],
+        blocks: np.ndarray,
+        unit_weights: Optional[np.ndarray] = None,
+        copies: Optional[np.ndarray] = None,
+        weight_type: str = "pweight",
+    ):
+        self._n_units, self._n_periods = outcome_wide.shape
+        self._counts = weight_type == "fweight"
+        if unit_weights is not None and not self._counts:
+            # Only ratios of the weights matter: none of their squares overflows
+            unit_weights = unit_weights / (np.max(unit_weights, initial=0.0) or 1.0)
+        self._groups: Dict[float, Dict[str, Any]] = {}
+        self._parts: Dict[Tuple[int, float], Tuple[np.ndarray, np.ndarray]] = {}
+        alone = np.bincount(blocks)[blocks] == 1
+        for group, mask in group_masks.items():
+            rows = np.flatnonzero(mask)
+            w = np.ones(len(rows)) if unit_weights is None else unit_weights[rows]
+            total = float(w.sum())
+            if fractions.get(group, 0.0) <= 0 or total <= 0:
+                continue
+            # The moments use changes only: without the levels nothing large has to cancel
+            y = outcome_wide[rows] - outcome_wide[rows, :1]
+            y = y - (w / total) @ y
+            # Weight that goes with a block: of the unit, or of one of its copies
+            out = w if copies is None else w / np.maximum(copies[rows], 1.0)
+            count = len(rows) if copies is None else copies[rows].sum()
+            rest = np.maximum(total - out, 0.0)
+            divisor = self._divisor(rest, float(w @ w) - out**2)
+            # Without this unit a covariance remains (see _cov), so the closed form holds
+            closed = alone[rows] & (count > 2) & (rest > 0) & (divisor > 1e-8 * rest)
+            self._groups[group] = {
+                "pi": fractions[group],
+                "rows": rows,
+                "w": w,
+                "out": out,
+                "rest": rest,
+                "divisor": divisor,
+                "full": float(self._divisor(total, float(w @ w))),
+                "y": y,
+                "cov": self._cov(y, w) / fractions[group],
+                "blocks": blocks[rows],
+                "closed": np.flatnonzero(closed),
+                "joint": set(blocks[rows[~closed]].tolist()),
+                "all": set(blocks[rows].tolist()),
+            }
+
+    def _divisor(self, total: Any, squares: Any) -> Any:
+        """Divisor of a covariance with weights of this sum and sum of squares: that of
+        :func:`covariance_weights`, for weights that were not rescaled."""
+        if self._counts:
+            return total - 1.0
+        return total - squares / np.where(total > 0, total, 1.0)
+
+    def _cov(self, y: np.ndarray, w: np.ndarray) -> np.ndarray:
+        """Sample covariance over the periods, with the guards of :func:`_sample_cov`."""
+        total = float(w.sum())
+        divisor = float(self._divisor(total, float(w @ w)))
+        if np.count_nonzero(w) < (1 if self._counts else 2) or divisor <= 0:
+            return np.zeros((y.shape[1], y.shape[1]))
+        centred = y - (w / total) @ y
+        return (centred * w[:, None]).T @ centred / divisor
+
+    def _part(self, block: int, group: float) -> Tuple[np.ndarray, np.ndarray]:
+        """The units of a block in a group, and its covariance over its share without them.
+        Unchanged if they are all of the group: its influence values then add up to zero for
+        the block, whatever the weights."""
+        if (block, group) not in self._parts:
+            g = self._groups[group]
+            inside = g["blocks"] == block
+            left = g["w"] - np.where(inside, g["out"], 0.0)
+            stay = ~inside | (left > 0)
+            without, rest = g["cov"], left[stay].sum()
+            if rest > 0:
+                share = g["pi"] * rest / g["w"].sum()
+                without = self._cov(g["y"][stay], left[stay]) / share
+            self._parts[block, group] = np.flatnonzero(inside), without
+        return self._parts[block, group]
+
+    def _map(self, group: float, g: float, t_col: int, base: int, pairs: List) -> np.ndarray:
+        """``R_a`` (periods x moments): the moments of this group as sums of its outcomes."""
+        out = np.zeros((self._n_periods, len(pairs)))
+        for j, (gp, pre) in enumerate(pairs):
+            if group == g:
+                out[t_col, j] += 1.0
+                out[base, j] -= 1.0
+            elif np.isinf(group):
+                out[t_col, j] -= 1.0
+                out[pre, j] += 1.0
+            if gp == group:
+                out[pre, j] -= 1.0
+                out[base, j] += 1.0
+        return out
+
+    def eif(
+        self,
+        target_g: float,
+        t_col: int,
+        base: int,
+        pairs: List[Tuple[float, int]],
+        omega: np.ndarray,
+        omega_ridge: float,
+        zero_floor: float,
+    ) -> Optional[np.ndarray]:
+        """Influence value of every unit for one cell, or None where the weights are uniform
+        by rule (Omega* is zero) and so do not depend on the units.
+
+        ``pairs`` are the cell's ``(g', column of t_pre)`` and ``omega`` its Omega*.
+        """
+        H, size = len(pairs), float(np.max(np.abs(omega)))
+        if size <= zero_floor:
+            return None
+        used = [a for a in self._groups if a in {target_g, np.inf} | {gp for gp, _ in pairs}]
+        maps = {a: self._map(a, target_g, t_col, base, pairs) for a in used}
+        # Only the periods that the group's moments use
+        periods = {a: np.flatnonzero(maps[a].any(axis=1)) for a in used}
+        grid = {a: np.ix_(periods[a], periods[a]) for a in used}
+        maps = {a: maps[a][periods[a]] for a in used}
+        ends = np.cumsum([len(periods[a]) for a in used])
+        at = {a: slice(end - len(periods[a]), end) for a, end in zip(used, ends)}
+        # Full-sample size of the ridge throughout: leaving out a unit changes it by a
+        # share of about 1/n, and the ridge is 1e-6 of the mean variance.
+        ridge = omega_ridge * max(float(np.trace(omega)) / H, 0.0)
+        # With a smaller ridge Omega*, or Omega* without a block, can be singular
+        safe = omega_ridge >= 1e-10
+        omega = omega + ridge * np.eye(H)
+        regular = safe or float(np.linalg.cond(omega)) <= 1e12
+        joint: Set[int] = set().union(*(self._groups[a]["joint"] for a in used))
+        if regular:
+            stacked = np.vstack([maps[a] for a in used])
+            solved = np.linalg.solve(omega, np.column_stack([np.ones(H), stacked.T]))
+            one = float(solved[:, 0].sum())
+            if weights_undefined(one, size):
+                return None
+            level, inner = stacked @ solved[:, 0], stacked @ solved[:, 1:]
+        eif = np.zeros(self._n_units)
+        for a in used:
+            group, units = self._groups[a], self._groups[a]["closed"]
+            if regular and len(units):
+                y, cov = group["y"][units][:, periods[a]], group["cov"][grid[a]]
+                score, good = self._one_unit_out(
+                    y, cov, group, one, level[at[a]], inner[at[a], at[a]], safe
+                )
+                eif[group["rows"][units[good]]] = score[good] / group["pi"]
+                units = units[~good]
+            joint.update(group["blocks"][units].tolist())
+        for block in sorted(joint):
+            parts = [a for a in used if block in self._groups[a]["all"]]
+            if safe:
+                changes = [
+                    (self._part(block, a)[1] - self._groups[a]["cov"])[grid[a]] for a in parts
+                ]
+                index = np.concatenate([np.arange(at[a].start, at[a].stop) for a in parts])
+                rows = inner if len(index) == len(inner) else inner[index]
+                system = np.hstack([rows[:, at[a]] @ c for a, c in zip(parts, changes)])
+                system[np.diag_indices(len(index))] += 1.0
+                moved = np.linalg.solve(system, level[index])
+                split = np.split(moved, np.cumsum([len(c) for c in changes])[:-1])
+                lost = sum(level[at[a]] @ c @ m for a, c, m in zip(parts, changes, split))
+                by_group = {a: m / (one - lost) for a, m in zip(parts, split)}
+            else:
+                # Only without the block can Omega* be singular: then a pseudoinverse would
+                # drop the direction in which the block alone varies
+                floor = max(omega_ridge, 1e-10) if regular else omega_ridge
+                covs = {a: self._groups[a]["cov"] for a in used}
+                covs.update({a: self._part(block, a)[1] for a in parts})
+                without = sum(maps[a].T @ covs[a][grid[a]] @ maps[a] for a in used)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")  # the cell itself has warned
+                    weights = compute_efficient_weights(
+                        without, omega_ridge=floor, zero_floor=zero_floor
+                    )[0]
+                by_group = {a: maps[a] @ weights for a in parts}
+            for a in parts:
+                group, units = self._groups[a], self._part(block, a)[0]
+                eif[group["rows"][units]] = (
+                    group["y"][units][:, periods[a]] @ by_group[a] / group["pi"]
+                )
+        return eif
+
+    @staticmethod
+    def _one_unit_out(
+        y: np.ndarray,
+        cov: np.ndarray,
+        group: Dict[str, Any],
+        one: float,
+        level: np.ndarray,
+        inner: np.ndarray,
+        safe: bool,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """``d_i' w_(-i)`` for the units that are a block of their own, and where it is usable.
+
+        With ``P`` the inverse of Omega*: ``one = 1' P 1``, ``level = R P 1``, ``inner = R P R'``.
+        Without unit *i* the group's part of Omega* is ``(1 + grow_i)`` times itself less
+        ``take_i * d_i d_i'``: a change along fixed directions, then one of rank one.
+        """
+        w, rest, divisor = (group[k][group["closed"]] for k in ("out", "rest", "divisor"))
+        total = group["w"].sum()
+        grow = total * group["full"] / (divisor * rest) - 1.0
+        take = total**2 * w / (divisor * rest**2) / group["pi"]
+        values, vectors = np.linalg.eigh(cov)
+        root = vectors * np.sqrt(np.maximum(values, 0.0))
+        values, vectors = np.linalg.eigh(root.T @ inner @ root)
+        root = root @ vectors
+        along, h = y @ inner @ root, root.T @ level
+        shrink = grow[:, None] / (1.0 + grow[:, None] * np.maximum(values, 0.0))
+        score = y @ level - (along * shrink) @ h
+        ones = one - shrink @ h**2
+        own = np.sum((y @ inner) * y, axis=1) - np.sum(along**2 * shrink, axis=1)
+        left = 1.0 - take * own
+        denominator = ones * left + take * score**2
+        good = (denominator > 0) & (left > (0.0 if safe else 1e-8))
+        return score / np.where(good, denominator, 1.0), good

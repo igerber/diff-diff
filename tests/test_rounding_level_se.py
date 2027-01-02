@@ -20,6 +20,7 @@ from diff_diff.bootstrap_utils import (
 )
 from diff_diff.changes_in_changes import _bootstrap_inference
 from diff_diff.linalg import LinearRegression, _coefficient_units, solve_ols
+from diff_diff.results_base import build_event_study_surface
 from diff_diff.staggered_jackknife import _override_rows
 from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.utils import (
@@ -656,6 +657,130 @@ class TestDiagnoseDesign:
         assert -3 not in times and {-5, -4, -2} <= set(times)
         kept = [i for i, e in enumerate(surface.vcov_index) if e < 0]
         assert np.linalg.matrix_rank(surface.vcov[np.ix_(kept, kept)]) == len(kept)
+
+
+REPLICATES = [f"r{k}" for k in range(10)]
+DESIGN = {
+    "weights": {"weights": "w"},
+    "tsl": {"weights": "w", "strata": "s", "psu": "c"},
+    "replicates": {"weights": "w", "replicate_weights": REPLICATES, "replicate_method": "JK1"},
+}
+SUN_ABRAHAM = {
+    "default": ({}, None),
+    "hc2": ({"vcov_type": "hc2"}, None),
+    "hc2_bm": ({"vcov_type": "hc2_bm"}, None),
+    "classical": ({"vcov_type": "classical"}, None),
+    "conley": (
+        {
+            "vcov_type": "conley",
+            "conley_coords": ("lat", "lon"),
+            "conley_cutoff_km": 40,
+            "conley_lag_cutoff": 1,
+        },
+        None,
+    ),
+    "unclustered": ({"cluster": False}, None),
+    "bootstrap": ({"n_bootstrap": 60, "seed": 1}, None),
+    "weights": ({}, "weights"),
+    "tsl": ({}, "tsl"),
+    "rao-wu": ({"n_bootstrap": 60, "seed": 1}, "tsl"),
+    "replicates": ({}, "replicates"),
+}
+
+
+class TestSunAbraham:
+    @staticmethod
+    def panel(last_cohort=False, missing=0.0, **kwargs):
+        cohorts = (4, 6, 8) if last_cohort else (0, 4, 6)
+        data = make_panel(cohorts=cohorts, n=120, **kwargs)
+        unit = data["unit"]
+        data = data.assign(
+            w=1.0 + unit % 2,
+            c=unit // 6,
+            s=(unit // 6) % 2,
+            lat=30 + (unit % 12) * 0.1,
+            lon=-90 + (unit // 12) * 0.1,
+        )
+        for k, name in enumerate(REPLICATES):
+            data[name] = np.where(data["c"] % 10 == k, 0.0, data["w"] * 10 / 9)
+        kept = np.random.default_rng(3).random(len(data)) >= missing
+        return data[kept].reset_index(drop=True)
+
+    @staticmethod
+    def fit(data, config, last_cohort=False, **kwargs):
+        settings, design = SUN_ABRAHAM[config]
+        group = "last_cohort" if last_cohort else "never_treated"
+        if design is not None:
+            kwargs["survey_design"] = dd.SurveyDesign(**DESIGN[design])
+        return fit(dd.SunAbraham(control_group=group, **settings), data, **kwargs)
+
+    @pytest.mark.parametrize("last_cohort", [False, True], ids=["never", "last"])
+    @pytest.mark.parametrize("missing", [0.0, 0.15])
+    @pytest.mark.parametrize("kind", ["effect", "no_effect"])
+    @pytest.mark.parametrize("config", list(SUN_ABRAHAM))
+    def test_noiseless(self, config, kind, missing, last_cohort):
+        data = self.panel(last_cohort, missing, kind=kind)
+        results, screened = self.fit(data, config, last_cohort)
+        assert results.att == pytest.approx(2.0 if kind == "effect" else 0.0, abs=1e-8)
+        assert_nan_inference(
+            {k: getattr(results, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+        )
+        assert results.inference_df is None
+        assert_table_withheld(build_event_study_surface(results))
+        ses = np.array([row["se"] for row in results.cohort_effects.values()])
+        assert np.all(np.isnan(ses) | (ses == 0))
+        assert len(screened) == 1 and "the overall ATT" in str(screened[0].message)
+        boot = results.bootstrap_results
+        if boot is not None:
+            assert np.isnan([boot.overall_att_se, boot.overall_att_p_value]).all()
+            assert np.isnan(list(boot.event_study_ses.values())).all()
+            assert np.isnan(list(boot.event_study_p_values.values())).all()
+            assert np.isnan(list(boot.event_study_cis.values())).all()
+
+    @pytest.mark.parametrize("factor", [1e-6, 1.0, 1e6])
+    @pytest.mark.parametrize("noise", [1e-8, 1.0])
+    @pytest.mark.parametrize("config", ["default", "bootstrap", "tsl", "replicates"])
+    def test_genuine_standard_errors_are_kept(self, config, noise, factor):
+        data = self.panel(missing=0.1, noise=noise)
+        results, screened = self.fit(data.assign(y=data["y"] * factor), config)
+        assert not screened and np.isfinite(results.p_value)
+        assert 0.01 < results.se / (noise * factor) < 1
+        table = build_event_study_surface(results)
+        assert np.isfinite(np.asarray(table.p_value)[~np.asarray(table.is_reference)]).all()
+
+    def test_only_the_noiseless_horizon_is_withheld(self):
+        """One cohort, no noise in periods 3 and 5: event time -3 against -1."""
+        data = make_panel(noise=1.0, noiseless_periods=(3, 5), n=80, periods=9, cohorts=(0, 6))
+        with rounding_screen_off():
+            raw_fit, quiet = fit(dd.SunAbraham(), data)
+        assert not quiet and raw_fit.p_value > 0
+        results, screened = fit(dd.SunAbraham(), data)
+        assert len(screened) == 1 and "event time -3, ATT(g,t) (6, 3)." in str(screened[0].message)
+        assert (results.se, results.p_value) == (raw_fit.se, raw_fit.p_value)
+        table = build_event_study_surface(results)
+        withheld = np.isnan(table.se) & ~np.asarray(table.is_reference)
+        assert list(np.asarray(table.event_time)[withheld]) == [-3]
+        assert -3 not in list(table.vcov_index)
+        assert np.isnan(results.cohort_effects[6, -3]["se"])
+        assert dd.PreTrendsPower().fit(results).mdv > 0
+
+    def test_rows_outside_the_regression_do_not_raise_the_cutoff(self):
+        data = self.panel(True, noise=1e-3)
+        data.loc[data["period"] == 8, "y"] = 1e12
+        results, screened = self.fit(data, "default", True)
+        assert not screened and np.isfinite(results.p_value)
+        data = self.panel(noise=1e-3)
+        extra = data[data["unit"] == 0].assign(unit=999, w=0.0, c=0, s=0, y=1e12)
+        data = pd.concat([data, extra], ignore_index=True)
+        results, screened = self.fit(data, "weights")
+        assert not screened and np.isfinite(results.p_value)
+
+    def test_placebo_fit_keeps_its_headline(self):
+        """diagnose_design judges the headline itself; the event study is screened."""
+        with rounding_screen_off():
+            results, screened = self.fit(self.panel(), "default")
+        assert not screened and 0 < results.se < 1e-12 and np.isfinite(results.p_value)
+        assert_table_withheld(build_event_study_surface(results))
 
 
 def did_panel(data):

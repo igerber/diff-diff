@@ -719,7 +719,8 @@ class TestFailurePolicy:
         )
         assert res.power_results["StackedDiD"][0].n_simulations == 10
 
-    def test_efficient_did_last_cohort_staggered_is_refused(self):
+    @pytest.mark.parametrize("estimator", [EfficientDiD, SunAbraham])
+    def test_last_cohort_staggered_is_refused(self, estimator):
         panel = make_panel(n_units=24, n_periods=20, seed=45)
         with pytest.raises(ValueError, match="adopting at 17,.*control_group='last_cohort'"):
             diagnose_design(
@@ -727,7 +728,7 @@ class TestFailurePolicy:
                 "y",
                 "unit",
                 "period",
-                [EfficientDiD(control_group="last_cohort")],
+                [estimator(control_group="last_cohort")],
                 cohort_periods=[13, 17],
                 n_treated=12,
                 n_simulations=10,

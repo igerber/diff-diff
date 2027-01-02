@@ -572,8 +572,9 @@ class TestLostWaves:
             (StackedDiD(kappa_pre=2, kappa_post=2), "kappa_post can be at most 1"),
             (StackedDiD(kappa_pre=5, kappa_post=1), "kappa_pre can be at most 4"),
             (EfficientDiD(control_group="last_cohort"), "use another control_group"),
+            (SunAbraham(control_group="last_cohort"), "use another control_group"),
         ],
-        ids=["stacked", "stacked-pre", "efficient"],
+        ids=["stacked", "stacked-pre", "efficient", "sun-abraham"],
     )
     def test_refused_with_the_declared_period(self, estimator, advice, periods, monkeypatch):
         fits = []

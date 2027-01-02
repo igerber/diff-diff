@@ -63,6 +63,7 @@ from diff_diff.continuous_did_results import (
 from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
+    _copy_layout,
     _replicate_center,
     _replicate_scale_of_weights,
     _replicate_term_factors,
@@ -136,23 +137,6 @@ _MIN_BETWEEN_DF = 10.0
 _REP_CHECK_BLOCK = 16
 
 
-def _resolve_design(survey_design: Any, data: pd.DataFrame) -> Tuple[Any, Any, str, Any]:
-    """``_resolve_survey_for_fit``, with stored rows as the PSUs of strata and FPC designs.
-
-    Frequency weights without a named PSU make each copy of a unit a PSU. The jackknife
-    of designs with strata or an FPC does not count copies yet (#1479), so for these
-    designs no part of the variance does.
-    """
-    resolved, weights, weight_type, metadata = _resolve_survey_for_fit(
-        survey_design, data, "analytical"
-    )
-    if resolved is not None and resolved.psu_copies is not None:
-        if resolved.strata is not None or resolved.fpc is not None:
-            # The metadata are computed from the unit-level design further on.
-            resolved = dataclasses.replace(resolved, psu_copies=None)
-    return resolved, weights, weight_type, metadata
-
-
 def _native(v: Any) -> Any:
     """Return a NumPy scalar as the matching Python scalar (for messages)."""
     return v.item() if hasattr(v, "item") else v
@@ -168,8 +152,9 @@ def _control_design_info(
     full-census stratum (``n_psu / fpc >= 1``). The classification mirrors the
     branch order of ``survey._compute_stratified_psu_meat`` (singleton strata
     before the FPC check; the unstratified branch needs two PSUs) and counts
-    PSUs over ALL units of the unit-level design, zero-weight subpopulation
-    units included, as the variance code does. Returns None without a survey
+    PSUs (the copies of the units, under frequency weights without a PSU) over ALL
+    units of the unit-level design, zero-weight subpopulation units included, as
+    the variance code does. Returns None without a survey
     design. A replicate-weight design has no PSU ids; it returns instead
     references to the replicate weights (no copy), whether they are combined
     with the full-sample weights, and the mask of replicate columns that enter
@@ -205,13 +190,21 @@ def _control_design_info(
             "rep_active": active,
             "weight_type": unit_resolved.weight_type,
             "weights_only": False,
+            "copies": None,
             "root": _DesignRoot(unit_resolved, active),
         }
     strata = unit_resolved.strata
     psu = unit_resolved.psu
     fpc = unit_resolved.fpc
+    copies = unit_resolved.psu_copies
     known_zero = np.zeros(n, dtype=bool)
-    if strata is None and psu is None:
+    if copies is not None:  # each copy of a unit is a PSU
+        layout = _copy_layout(unit_resolved)
+        zero = (layout.n_h >= 2) & (layout.fraction >= 1)
+        if layout.stratified and layout.lonely_psu == "certainty":
+            zero |= layout.n_h == 1
+        known_zero = zero[layout.psu_stratum[layout.psu_codes]]
+    elif strata is None and psu is None:
         if fpc is not None and n >= float(fpc[0]):
             known_zero[:] = True
     elif strata is None:
@@ -236,6 +229,8 @@ def _control_design_info(
         # Such designs get the leverage correction (Note #18), others the
         # missing design variance (Note #20).
         "weights_only": strata is None and psu is None and fpc is None,
+        # By unit, how many PSUs it stands for (frequency weights without a PSU)
+        "copies": copies,
         "root": _DesignRoot(unit_resolved),
     }
 
@@ -255,6 +250,8 @@ class _DesignRoot:
     The same quadratic form as ``compute_survey_if_variance`` (PSU totals centred
     within strata, FPC, ``lonely_psu``) or ``compute_replicate_if_variance`` (the
     centred and scaled replicate ratios), over all units of the variance design.
+    Under frequency weights without a PSU a unit is ``c`` PSUs, its copies, each with the
+    score ``s_i / c``. Their rows are equal, so one row per unit carries ``sqrt(c)``.
     Built when first used: most fits need it for no cohort. REGISTRY
     ContinuousDiD Note #20.
     """
@@ -279,19 +276,22 @@ class _DesignRoot:
                 codes = pd.factorize(strata * (int(labels.max()) + 1) + labels)[0]
             _, first = np.unique(codes, return_index=True)
             of_psu = strata[first]
-            n_h = np.bincount(of_psu)
+            copies = np.ones(len(first)) if d.psu_copies is None else d.psu_copies[first]
+            n_h = np.bincount(of_psu, weights=copies)
             size = np.full(len(n_h), np.inf)
             if d.fpc is not None:
                 size = np.asarray(d.fpc, dtype=float)[np.unique(strata, return_index=True)[1]]
             # The variance code rejects a population below the sample.
-            share = np.where(size >= n_h, n_h / size, 0.0)
+            # A stratum without copies may have any size, also 0.
+            share = np.where(size >= n_h, n_h / np.where(size > 0, size, 1.0), 0.0)
             factor = np.where(n_h > 1, (1.0 - share) * n_h / np.maximum(n_h - 1, 1), 0.0)
-            single = (n_h < 2) & (d.strata is not None and d.lonely_psu == "adjust")
+            single = (n_h == 1) & (d.strata is not None and d.lonely_psu == "adjust")
             self._layout = {
                 "codes": codes,
                 "stratum": of_psu,
                 "n_h": n_h,
-                "root": np.sqrt(np.where(single, 1.0, factor))[of_psu],
+                "copies": np.where(copies > 0, copies, 1.0),  # a divisor
+                "root": np.sqrt(np.where(single, 1.0, factor))[of_psu] * np.sqrt(copies),
                 "single": single[of_psu],
             }
         return self._layout
@@ -345,7 +345,8 @@ class _DesignRoot:
             return 0.0
         lay = self._taylor()
         # At least the entries that a singleton stratum's grand mean gives all units.
-        return max(float(np.max(lay["root"][lay["codes"][idx]])), 1.0 / len(lay["stratum"]))
+        entry = lay["root"] / lay["copies"]
+        return max(float(np.max(entry[lay["codes"][idx]])), 1.0 / float(np.sum(lay["n_h"])))
 
     def rows(self, idx: np.ndarray, X: np.ndarray) -> np.ndarray:
         """``R[:, idx] @ X``: the scores ``X`` of the units ``idx``, others zero."""
@@ -357,12 +358,12 @@ class _DesignRoot:
         return self._centred(totals) * lay["root"][:, np.newaxis]
 
     def _centred(self, totals: np.ndarray) -> np.ndarray:
-        """PSU totals less their stratum's mean, or all PSUs' under ``adjust``."""
+        """PSU totals, per copy, less their stratum's mean, or all PSUs' under ``adjust``."""
         lay = self._taylor()
-        centre = _group_sums(lay["stratum"], totals, len(lay["n_h"])) / lay["n_h"][:, np.newaxis]
-        centre = centre[lay["stratum"]]
-        centre[lay["single"]] = np.sum(totals, axis=0) / len(totals)
-        return totals - centre
+        n_h = np.maximum(lay["n_h"], 1)[:, np.newaxis]
+        centre = (_group_sums(lay["stratum"], totals, len(n_h)) / n_h)[lay["stratum"]]
+        centre[lay["single"]] = np.sum(totals, axis=0) / np.sum(lay["n_h"])
+        return totals / lay["copies"][:, np.newaxis] - centre
 
     def _effective(self) -> np.ndarray:
         """The replicate columns that give some unit of the sample a weight."""
@@ -384,7 +385,8 @@ class _DesignRoot:
         ``X`` has one row per unit of the fit and carries the full weights. Taylor
         designs: one row per PSU, which is left out while the other PSUs of its stratum
         take its weight (under ``adjust`` a PSU alone in its stratum is replaced by the
-        average PSU). Replicate designs: one row per contributing replicate.
+        average PSU). A unit of several copies loses one of them. Replicate designs:
+        one row per contributing replicate.
         """
         d = self._resolved
         if d.uses_replicate_variance:
@@ -418,7 +420,7 @@ class _DesignRoot:
             return C
         lay = self._taylor()
         n_h = lay["n_h"][lay["stratum"]]
-        size = lay["root"] * np.where(n_h > 1, (n_h - 1) / n_h, 1.0)
+        size = lay["root"] * np.where(n_h > 1, (n_h - 1) / np.maximum(n_h, 1), 1.0)
         return np.where(size[:, np.newaxis] > 0, -size[:, np.newaxis] * C, 0.0)
 
     def counting_rows(self) -> np.ndarray:
@@ -430,7 +432,8 @@ class _DesignRoot:
     def sampling_units(self) -> np.ndarray:
         """A code per unit, equal for units that are always sampled together.
 
-        The PSU. For replicate weights, the units with the same ratios on every
+        The PSU, or the unit with all its copies: these do not show how a side of a
+        cell varies. For replicate weights, the units with the same ratios on every
         contributing column, up to rounding: per column the ratios are sorted and
         a new group starts where the gap is above that rounding, so the grouping
         does not depend on the order of the units.
@@ -727,7 +730,10 @@ def _design_missing_variance(
         """Error components, whether the pool has the df for them, and whether it
         tells the shared shock from the unit noise."""
         rows = np.ones(len(r), dtype=bool)
-        # A frequency-weighted unit is one residual of variance sigma^2 / w here.
+        if design["copies"] is not None:  # each copy is a PSU and a residual: no shared shock
+            norm, den, df, _ = _error_pool(basis, r, weight, weight, rows, "fweight")
+            return (norm**2 / den if den > 0 else 0.0), 0.0, _enough_df(df), True
+        # In a named PSU a frequency-weighted unit is one residual of variance sigma^2 / w.
         kind = "aweight" if precision else weight_type
         df = _error_pool(basis, r, weight, weight, rows, kind)[2]
         var = 1.0 / weight if precision else np.ones(len(r))
@@ -1293,8 +1299,8 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
     weights. Per unit and target the variance is ``sum_cc' R_cc' a_c a_c'`` over
     the cells' weighted loads ``a_c`` (``_absorbed_error_load``). ``R`` is the
     correlation, between the cells, of the residuals their error variances were
-    pooled from, centred over the units common to those pools; with none, all
-    ones (the errors move together). There is one row per coefficient of the dose
+    pooled from (each copy's, under frequency weights), centred over the units common
+    to those pools; with none, all ones (the errors move together). There is one row per coefficient of the dose
     fit, so seeded draws do not depend on the evaluation grid.
     REGISTRY ContinuousDiD Note #18.
     """
@@ -1311,12 +1317,18 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
         for a, _ in pairs[1:]:
             common = np.intersect1d(common, a["pool_units"])
         q = np.array([a["pool_resid"][np.isin(a["pool_units"], common)] for a, _ in pairs])
+        first = pairs[0][0]
+        count = first["pool_count"]  # the copies of a unit are as many residuals
+        if count is not None:
+            count = count[np.isin(first["pool_units"], common)]
         if q.shape[1]:
             with np.errstate(divide="ignore", invalid="ignore"):
                 q = q / np.max(np.abs(q), axis=1, keepdims=True)
-                q = q - q.mean(axis=1, keepdims=True)
+                q = q - np.average(q, axis=1, weights=count, keepdims=True)
                 # (No spread beyond the rounding of the mean is none.)
                 q[np.max(np.abs(q), axis=1) <= ROUNDING_SE_RTOL] = 0.0
+                if count is not None:
+                    q = q * np.sqrt(count)
                 q = q / np.linalg.norm(q, axis=1, keepdims=True)
             if np.isfinite(q).all():
                 corr = q
@@ -2750,8 +2762,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_design=survey_design,
         )
 
-        resolved_survey, survey_weights, survey_weight_type, survey_metadata = _resolve_design(
-            survey_design, data
+        resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
+            _resolve_survey_for_fit(survey_design, data, "analytical")
         )
 
         # Validate within-unit constancy for panel survey designs
@@ -3097,8 +3109,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             _kept_row_mask = data[unit].isin(set(df[unit].unique())).to_numpy()
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                resolved_kept, survey_weights, _, _ = _resolve_design(
-                    survey_design, data[_kept_row_mask]
+                resolved_kept, survey_weights, _, _ = _resolve_survey_for_fit(
+                    survey_design, data[_kept_row_mask], "analytical"
                 )
             if resolved_kept is not None and resolved_kept.uses_replicate_variance:
                 # Replicate designs: the retained-row design is already the
@@ -4033,7 +4045,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if t_cells:
                 t_parts.append(
                     f"in (g, t) cell(s) {t_cells} every positive-weight treated unit "
-                    "lies in one PSU or replicate cluster; standard errors, "
+                    "lies in one PSU or replicate cluster, or is a copy of a single unit "
+                    "(frequency weights); standard errors, "
                     "t-statistics, p-values and confidence intervals are NaN for "
                     "every estimate these cells enter: the overall ATT, ATT(d), "
                     "ACRT(d) and the overall ACRT when a post-treatment cell is "
@@ -5212,7 +5225,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         same replicate ratios, that sampling unit's score total is zero, so a
         shock it shares never reaches the variance. Two or more such units are
         needed: a single unit is the case of Notes #14 (its dose fit) and #21 (its
-        mean, ``_rests_on_one_unit``). Units in
+        mean, ``_rests_on_one_unit``), unless its frequency weight makes it several
+        identical PSUs, whose scores are zero as well. Units in
         known-zero-variance strata (certainty / census) are exempt, and so is
         the universal-base reference cell (Delta Y is identically 0). Without a
         survey design every unit is its own PSU and nothing is flagged.
@@ -5235,11 +5249,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         treated = treated_indices[pos]
         known_zero = design["known_zero"]
         n_grid = Psi_eval.shape[0]
-        if (
-            len(treated) >= 2
-            and not bool(np.all(known_zero[treated]))
-            and _shares_one_sampling_unit(design, treated)
-        ):
+        copies = design["copies"]
+        if len(treated) == 1:
+            together = copies is not None and bool(copies[treated[0]] > 1)
+        else:
+            together = _shares_one_sampling_unit(design, treated)
+        if together and not bool(np.all(known_zero[treated])):
             return (
                 True,
                 {
@@ -5883,9 +5898,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         )
         _ctrl_design = precomp.get("control_design")
         _wt = _ctrl_design.get("weight_type") if _ctrl_design is not None else None
-        # Note #20 counts a frequency-weighted unit as one residual, not w_i.
         _by_row = _ctrl_design is not None and not _ctrl_design["weights_only"]
-        _fit_wt = "aweight" if _by_row and _wt == "fweight" else _wt
+        # Note #20 counts a frequency-weighted unit as one residual, not w_i, unless its
+        # copies are PSUs.
+        _one_residual = _by_row and _ctrl_design is not None and _ctrl_design["copies"] is None
+        _fit_wt = "aweight" if _one_residual and _wt == "fweight" else _wt
         _w_t = w_treated if w_treated is not None else np.ones(n_treated)
         _exact, _ = _exact_fit_mask(fit_op["lev"], _w_t, _fit_wt)
         # The warning names the doses fitted exactly (a lone cohort unit is
@@ -6009,7 +6026,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     ),
                     "sigma": sigma,
                     "pool_units": pool_units,
-                    "pool_resid": pool_resid * pool_scale,
+                    "pool_resid": pool_resid if _wt == "fweight" else pool_resid * pool_scale,
+                    "pool_count": (
+                        precomp["unit_survey_weights"][pool_units] if _wt == "fweight" else None
+                    ),
                 }
 
         # ee_treated: per-unit estimating equation vectors (K-vector per unit)

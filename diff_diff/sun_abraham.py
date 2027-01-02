@@ -57,7 +57,12 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
 from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
-from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
+from diff_diff.linalg import (
+    LinearRegression,
+    _confounded_columns,
+    _left_out_combinations,
+    solve_ols,
+)
 from diff_diff.results import (
     _format_survey_block,
     _get_significance_stars,
@@ -69,6 +74,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.utils import (
     ClusterArg,
     RoundingScreen,
@@ -110,6 +116,9 @@ class _SaturatedFitStats(NamedTuple):
     share_fit: Optional[_ShareFit] = None
     #: the rows whose outcomes move each cell, in a fit with covariates
     moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None
+    #: cells that the rows cannot separate from a covariate, and those covariates
+    tied_cells: Tuple[Tuple[Any, int], ...] = ()
+    tied_covariates: Tuple[str, ...] = ()
 
 
 def _observed_relative_times(
@@ -378,13 +387,19 @@ class SunAbrahamResults(BaseResults):
     n_obs : int
         Total number of observations.
     n_treated_units : int
-        Number of ever-treated units.
+        Number of treated units in the sample of the fit, without the last-treated
+        cohort when it is the control group.
     n_control_units : int
-        Number of never-treated units.
+        Number of control units: the never-treated units and, with
+        ``control_group="last_cohort"``, those of the last-treated cohort.
     alpha : float
         Significance level used for confidence intervals.
     control_group : str
         Type of control group used.
+    control_cohort : int or float, optional
+        With ``control_group="last_cohort"``, the treatment date of the cohort
+        that serves as control. Only periods before it (less ``anticipation``)
+        are in the fit. ``None`` otherwise.
     vcov_type : str
         Variance-covariance family from the fit-time configuration
         (``classical``, ``hc1``, ``hc2``, ``hc2_bm``, or ``conley``). On the
@@ -519,6 +534,10 @@ class SunAbrahamResults(BaseResults):
     weights, which recompute the shares) or ``"fixed"``. None on results built
     before this field existed."""
 
+    control_cohort: Optional[Any] = None
+    """Treatment date of the last-treated cohort if it is the control group
+    (``control_group="last_cohort"``), otherwise None."""
+
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
 
@@ -582,8 +601,14 @@ class SunAbrahamResults(BaseResults):
             f"{'Treatment cohorts:':<30} {len(self.groups):>10}",
             f"{'Time periods:':<30} {len(self.time_periods):>10}",
             f"{'Control group:':<30} {self.control_group:>10}",
-            "",
         ]
+        if self.control_cohort is not None:
+            cutoff = self.control_cohort - self.anticipation
+            lines.append(
+                f"{'Control cohort:':<30} {self.control_cohort:>10}"
+                f"  (only periods before {cutoff} are used)"
+            )
+        lines.append("")
 
         # Add survey design info
         if self.survey_metadata is not None:
@@ -698,6 +723,8 @@ class SunAbrahamResults(BaseResults):
             "alpha": self.alpha,
             "vcov_type": self.vcov_type,
         }
+        if self.control_cohort is not None:
+            result["control_cohort"] = self.control_cohort
         if self.cluster_name is not None:
             result["cluster_name"] = self.cluster_name
         if self.n_clusters is not None:
@@ -827,7 +854,7 @@ def _require_both_arms(
     if weights is not None:
         treated, never = treated & (weights > 0), never & (weights > 0)
     if not treated.any() or not never.any():
-        raise _NothingToEstimate("the draw has no treated or no never-treated observation")
+        raise _NothingToEstimate("the draw has no treated or no control observation")
 
 
 def _warn_failed_draw(b: int, exc: Exception) -> None:
@@ -943,6 +970,115 @@ def _clusters_an_estimate_may_need(
     return needed
 
 
+def _validate_control_group(control_group: Any) -> None:
+    """Raise unless ``control_group`` is a value that ``SunAbraham`` supports."""
+    if isinstance(control_group, str):
+        if control_group in ("never_treated", "last_cohort"):
+            return
+        if control_group == "not_yet_treated":
+            raise ValueError(
+                "SunAbraham does not support control_group='not_yet_treated'. Earlier versions "
+                "accepted it but fitted the same regression as with 'never_treated'. Use "
+                "CallawaySantAnna(control_group='not_yet_treated') or WooldridgeDiD() to compare "
+                "with not-yet-treated units, control_group='last_cohort' to compare with the "
+                "last-treated cohort, or leave control_group out to keep the same numbers."
+            )
+    raise ValueError(
+        f"control_group must be 'never_treated' or 'last_cohort', got {control_group!r}"
+    )
+
+
+def _last_cohort_panel(
+    data: pd.DataFrame,
+    *,
+    unit: str,
+    time: str,
+    first_treat: str,
+    anticipation: int,
+    weights: Optional[np.ndarray],
+    survey_design: Optional["SurveyDesign"],
+    row_psus: bool,
+    cluster: Optional[str],
+) -> Tuple[pd.DataFrame, str, Any]:
+    """The panel on which the last-treated cohort is untreated (Sun & Abraham 2021, Eq. 27).
+
+    Keeps the periods before ``g_max - anticipation``, with ``g_max`` the last treatment
+    date of a row with positive weight. Returns the panel, the name of a new column in
+    which that cohort is coded as never treated (0), and ``g_max``. ``first_treat`` itself
+    stays as it is, since it can also name the clusters or the strata.
+
+    ``row_psus`` says that the survey design takes every row as a sampling unit, and
+    ``cluster`` names the clusters that serve as its sampling units.
+    """
+    setting = "SunAbraham(control_group='last_cohort')"
+    cohort = data[first_treat].to_numpy(dtype=float)
+    used = np.ones(len(data), dtype=bool) if weights is None else np.asarray(weights) > 0
+    treated = used & (cohort > 0) & np.isfinite(cohort)
+    n_cohorts = len(np.unique(cohort[treated]))
+    if n_cohorts < 2:
+        raise ValueError(
+            f"{setting} needs at least two treated cohorts, one of them as the control group; "
+            f"the data have {n_cohorts}. With never-treated units, leave control_group out."
+        )
+    last = np.flatnonzero(treated)[np.argmax(cohort[treated])]
+    g_max = data[first_treat].iloc[last]
+    g_max = g_max.item() if hasattr(g_max, "item") else g_max
+    cutoff = g_max - anticipation
+    keep = (data[time] < cutoff).to_numpy(dtype=bool)
+    before = f"before period {cutoff}" + (
+        f" (the treatment date {g_max} less {anticipation} anticipation period(s))"
+        if anticipation
+        else ""
+    )
+    if data.loc[keep & used, time].nunique() < 2:
+        raise ValueError(
+            f"{setting} uses only the periods {before}, when the last-treated cohort is still "
+            "untreated. Fewer than two periods are left."
+        )
+    if not (keep & used & (cohort == g_max)).any():
+        raise ValueError(
+            f"{setting}: the last-treated cohort ({g_max}) is not observed {before}, so it "
+            "cannot serve as the control group."
+        )
+
+    lost_units = data[unit].nunique() - data.loc[keep, unit].nunique()
+    if survey_design is not None:
+        sampling = [c for c in (survey_design.strata, cluster) if c is not None]
+        lost_psus = row_psus and not keep.all()
+        if cluster is not None and not lost_psus:
+            all_psus, kept_psus = (
+                frame.groupby(sampling, observed=True).ngroups for frame in (data, data[keep])
+            )
+            lost_psus = all_psus != kept_psus
+        if lost_units or lost_psus:
+            what = f"{lost_units} unit(s)" if lost_units else "some sampling units (PSUs)"
+            raise NotImplementedError(
+                f"{setting} uses only the periods {before}, and {what} have no row there. "
+                "Under survey_design= leaving them out would be naive subsetting rather than "
+                "domain estimation (the design's PSU counts and degrees of freedom would "
+                "change), which is not implemented."
+                + (
+                    ""
+                    if lost_units
+                    else " Use sampling units that hold whole units, for example the default "
+                    "(cluster=None without a PSU)."
+                )
+            )
+    elif lost_units:
+        warnings.warn(
+            f"{setting} uses only the periods {before}. {lost_units} unit(s) have no row "
+            "there and are left out.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+    panel = _input_boundary.take_rows(data, keep, unit).copy()
+    name = _unused_name("_cohort", panel)
+    # A later cohort holds rows with zero weight only
+    panel[name] = panel[first_treat].mask(panel[first_treat] >= g_max, 0)
+    return panel, name, g_max
+
+
 class _Draw(NamedTuple):
     """The estimates of one refit: a bootstrap draw, or the sample without one cluster."""
 
@@ -1037,9 +1173,17 @@ class SunAbraham(BaseEstimator):
     Parameters
     ----------
     control_group : str, default="never_treated"
-        Which units to use as controls. Only "never_treated" is available.
-        "not_yet_treated" raises ``ValueError``: it used to select the same
-        regression. ``CallawaySantAnna(control_group="not_yet_treated")`` and
+        Which units to use as controls:
+
+        - "never_treated": the never-treated units
+        - "last_cohort": the last-treated cohort, for panels in which every unit
+          is eventually treated (Sun & Abraham 2021, Equation 27). Only periods
+          before that cohort's treatment date, less ``anticipation``, are used, so
+          there are no effects from then on. Never-treated units, if any, are
+          controls as well.
+
+        "not_yet_treated" raises ``ValueError``.
+        ``CallawaySantAnna(control_group="not_yet_treated")`` and
         ``WooldridgeDiD`` use not-yet-treated units as controls.
     anticipation : int, default=0
         Number of periods before treatment where effects may occur.
@@ -1241,7 +1385,7 @@ class SunAbraham(BaseEstimator):
     (``NotImplementedError`` under ``survey_design=``, where dropping rows
     would not be domain estimation). Beyond that, a coefficient
     ``δ_{g,e}`` is reported only if the observed rows identify it; one that
-    they do not (no never-treated observation at that calendar period, or a
+    they do not (no control observation at that calendar period, or a
     cohort whose units are observed at disjoint sets of periods) is NaN, as
     is every pooled row that contains it.
 
@@ -1276,15 +1420,7 @@ class SunAbraham(BaseEstimator):
         df_convention: str = "cluster",
         cohort_shares: str = "estimated",
     ):
-        if control_group == "not_yet_treated":
-            raise ValueError(
-                "SunAbraham does not support control_group='not_yet_treated'. Earlier versions "
-                "accepted it but fitted the same regression as with 'never_treated'. Use "
-                "CallawaySantAnna(control_group='not_yet_treated') or WooldridgeDiD() to compare "
-                "with not-yet-treated units, or leave control_group out to keep the same numbers."
-            )
-        if control_group != "never_treated":
-            raise ValueError(f"control_group must be 'never_treated', got {control_group!r}")
+        _validate_control_group(control_group)
 
         validate_df_convention(df_convention)
 
@@ -1368,7 +1504,9 @@ class SunAbraham(BaseEstimator):
             Name of column indicating when unit was first treated.
             Use 0 (or np.inf) for never-treated units.
         covariates : list, optional
-            List of covariate column names to include in regression.
+            List of covariate column names to include in regression. When the rows used cannot
+            separate a covariate from the treatment of a cohort, a warning names both: those
+            effects can then include the effect of the covariate.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference.
             Supports weighted estimation and Taylor series linearization
@@ -1389,6 +1527,7 @@ class SunAbraham(BaseEstimator):
         # — an out-of-domain value silently changes the ESTIMAND. The
         # assignment also re-normalizes a mutated numpy scalar to int.
         self.anticipation = validate_anticipation(self.anticipation)
+        _validate_control_group(self.control_group)
         # Fit-time re-check of the shared cluster contract (str | None | False,
         # [M-155]): __init__ and set_params validate eagerly, so this only
         # catches DIRECT attribute mutation. `False` is normalized to None
@@ -1501,6 +1640,32 @@ class SunAbraham(BaseEstimator):
         if resolved_survey is not None:
             _validate_unit_constant_survey(data, unit, survey_design)
 
+        control_cohort: Any = None
+        treatment_dates = first_treat  # the user's column, also when the next block recodes it
+        if self.control_group == "last_cohort":
+            # Everything below is the fit on the panel that this returns. The checks
+            # above saw all rows; those below see the rows that are used.
+            _own_psus = resolved_survey is not None and (
+                resolved_survey.psu is not None or resolved_survey.uses_replicate_variance
+            )
+            data, first_treat, control_cohort = _last_cohort_panel(
+                data,
+                unit=unit,
+                time=time,
+                first_treat=first_treat,
+                anticipation=self.anticipation,
+                weights=survey_weights,
+                survey_design=survey_design,
+                row_psus=self.cluster is False and not _own_psus,
+                cluster=None if _own_psus else user_cluster,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # the first resolution gave its warnings
+                resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
+                    _resolve_survey_for_fit(survey_design, data, "analytical")
+                )
+        _control_kind = "control" if self.control_group == "last_cohort" else "never-treated"
+
         _uses_replicate_sa = resolved_survey is not None and resolved_survey.uses_replicate_variance
         if _uses_replicate_sa and self.n_bootstrap > 0:
             raise ValueError(
@@ -1572,7 +1737,11 @@ class SunAbraham(BaseEstimator):
         # Checked here, ahead of the reference selection below, so that a panel
         # with no comparison group reports THAT rather than a cohort diagnosis.
         if not bool(df[nt_col].any()):
-            raise ValueError("No never-treated units found. Check 'first_treat' column.")
+            raise ValueError(
+                "No never-treated units found. Check 'first_treat' column. If every unit is "
+                "eventually treated, use control_group='last_cohort' to compare with the "
+                "last-treated cohort before its treatment."
+            )
 
         # Per-cohort reference period. A cohort that can be normalized at
         # e = -1 - anticipation (observed there, with a never-treated unit
@@ -1628,13 +1797,22 @@ class SunAbraham(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
+        if control_cohort is not None and not any(
+            e >= 0 for g in cohort_references for e in rel_times_by_cohort[g]
+        ):
+            raise ValueError(
+                "SunAbraham(control_group='last_cohort') uses only the periods before "
+                f"{control_cohort - self.anticipation}, and no other cohort with a "
+                "pre-treatment period is observed there at or after its treatment, so no "
+                "effect can be estimated."
+            )
         _fallback = {g: ref for g, ref in cohort_references.items() if ref != _e_ref}
         if _fallback:
             _desc = "; ".join(f"cohort {g}: {ref}" for g, ref in sorted(_fallback.items()))
             warnings.warn(
                 f"Not every cohort can be normalized at the reference relative "
                 f"period {_e_ref}: the cohort is not observed there, or no "
-                "never-treated unit is observed at that calendar period. The "
+                f"{_control_kind} unit is observed at that calendar period. The "
                 "cohorts below are normalized at their latest usable "
                 f"pre-treatment period instead ({_desc}), so their effects are "
                 "measured relative to that period"
@@ -1657,6 +1835,10 @@ class SunAbraham(BaseEstimator):
 
         n_treated_units = int((unit_info[first_treat] > 0).sum())
         n_control_units = int((unit_info[nt_col]).sum())
+        if control_cohort is not None:
+            # Cohorts after it have zero weight; they are coded as controls but are none
+            dates = df.groupby(unit)[treatment_dates].first()
+            n_control_units -= int(((dates > control_cohort) & (dates < np.inf)).sum())
 
         if n_control_units == 0:
             raise ValueError("No never-treated units found. Check 'first_treat' column.")
@@ -1821,8 +2003,20 @@ class SunAbraham(BaseEstimator):
                 "are not identified by the observed rows and are reported as "
                 "NaN, as is every pooled event-study row that contains one (and "
                 "the overall ATT when a post-treatment row does). The usual "
-                "causes: no never-treated observation at that calendar period, "
+                f"causes: no {_control_kind} observation at that calendar period, "
                 "or the cohort's units are observed at disjoint sets of periods.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if _sa_fit_stats.tied_cells and self.rank_deficient_action != "silent":
+            _tied_names = ", ".join(f"'{name}'" for name in _sa_fit_stats.tied_covariates)
+            warnings.warn(
+                "SunAbraham cannot tell the cohort-by-period effect(s) "
+                f"{_format_cells(_sa_fit_stats.tied_cells)} (cohort, relative period) apart from "
+                f"the covariate(s) {_tied_names}, which do not vary separately from the treatment "
+                "in the observations used. These effects, every event-study row that contains one "
+                "and the overall ATT when a post-treatment row does, can include the effect of the "
+                "covariate(s) or be NaN. Do not read them as effects of the treatment alone.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2489,6 +2683,42 @@ class SunAbraham(BaseEstimator):
                 es_vcov[i, :] = np.nan
                 es_vcov[:, i] = np.nan
 
+        # Withhold standard errors at the rounding level of the outcome (REGISTRY.md,
+        # "Numerical conventions (all estimators)")
+        _y = df_reg[outcome].to_numpy(dtype=float)
+        _scale = outcome_scale([_y if survey_weights is None else _y[survey_weights > 0]])
+        _headline = RoundingScreen(_scale)
+        overall_se, overall_t, overall_p, overall_ci = _headline.scalar(
+            "overall", overall_se, overall_t, overall_p, overall_ci
+        )
+        # diagnose_design judges only the headline SE itself, so these rows are screened there too
+        _screen = RoundingScreen(_scale, always=True)
+        _rounding = _screen.rows(event_study_effects, "event")
+        _cells_with_se = [cell for cell in cohort_ses if cell not in _lone_cells]
+        cohort_ses.update(
+            zip(
+                _cells_with_se,
+                _screen.se(
+                    [cohort_ses[cell] for cell in _cells_with_se],
+                    [("cell", (g, g + e)) for g, e in _cells_with_se],
+                ).tolist(),
+            )
+        )
+        es_df_used.update({e: np.nan for e in _rounding})
+        es_vcov, es_vcov_index = drop_withheld_horizons(es_vcov, es_vcov_index, _rounding)
+        if _headline.withheld:
+            _overall_df_used = None
+        if bootstrap_results is not None:
+            if _headline.withheld:
+                bootstrap_results.overall_att_se = bootstrap_results.overall_att_p_value = np.nan
+                bootstrap_results.overall_att_ci = (np.nan, np.nan)
+            for e in _rounding:
+                bootstrap_results.event_study_ses[e] = np.nan
+                bootstrap_results.event_study_cis[e] = (np.nan, np.nan)
+                bootstrap_results.event_study_p_values[e] = np.nan
+        _screen.withheld = _headline.withheld + _screen.withheld
+        _screen.warn(type(self).__name__, ("overall", "event", "cell"))
+
         # Convert cohort effects to storage format
         cohort_effects_storage: Dict[Tuple[Any, int], Dict[str, Any]] = {}
         for (g, e), effect in cohort_effects.items():
@@ -2579,9 +2809,12 @@ class SunAbraham(BaseEstimator):
             inference_df=_overall_df_final,
             n_clusters=_sa_n_clusters,
             cohort_shares=self.cohort_shares,
+            control_cohort=control_cohort,
         )
 
-        self.results_._headline_se_withheld = _withheld_reason is not None
+        self.results_._headline_se_withheld = _withheld_reason is not None or bool(
+            _headline.withheld
+        )
         self.results_._inference_withheld_reason = _withheld_reason
         if _withheld_reason == _NEGATIVE_VARIANCE_REASON:
             self.results_._withheld_for = "variance"
@@ -2753,7 +2986,9 @@ class SunAbraham(BaseEstimator):
             raise ValueError(
                 "SunAbraham design is rank-deficient: the cohort-by-period "
                 f"coefficient(s) {_format_cells(unidentified)} are not identified "
-                "by the observed rows (no never-treated observation at that "
+                "by the observed rows (no "
+                f"{'control' if self.control_group == 'last_cohort' else 'never-treated'} "
+                "observation at that "
                 "calendar period, or the cohort's units are observed at "
                 "disjoint sets of periods)."
             )
@@ -2857,8 +3092,11 @@ class SunAbraham(BaseEstimator):
 
             interaction_arrs = [df[c].values.astype(np.float64) for c in interaction_cols]
             cov_arrs = [df[c].values.astype(np.float64) for c in (covariates or [])]
+            units = df[unit]
+            if isinstance(units.dtype, pd.CategoricalDtype):
+                units = units.cat.remove_unused_categories()  # each would be a column of zeros
             unit_dummies = pd.get_dummies(
-                df[unit], prefix=f"_fe_{unit}", drop_first=True
+                units, prefix=f"_fe_{unit}", drop_first=True
             ).values.astype(np.float64)
             time_dummies = pd.get_dummies(
                 df[time], prefix=f"_fe_{time}", drop_first=True
@@ -2900,7 +3138,8 @@ class SunAbraham(BaseEstimator):
             # With covariates, on unbalanced panels the error left by an absolute
             # tolerance can hide that a covariate is tied to the treatment, or move
             # the effect when it nearly is: the projections are repeated on columns
-            # of size 1, whatever their units (REGISTRY "Absorbed Fixed Effects").
+            # of size 1, whatever their units (REGISTRY "Absorbed Fixed Effects"). Without
+            # covariates, that error can pass for a standard error on data without noise.
             df_demeaned = _within_transform_util(
                 df,
                 variables_to_demean,
@@ -2908,7 +3147,7 @@ class SunAbraham(BaseEstimator):
                 time,
                 suffix=suffix,
                 weights=survey_weights,
-                rescaled_pass=bool(covariates),
+                rescaled_pass=True,
             )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
@@ -3101,6 +3340,30 @@ class SunAbraham(BaseEstimator):
                 if confounded[coef_offset + j]:
                     cohort_effects[key] = np.nan
 
+        # In the full sample such an effect is reported, with a warning: its value depends
+        # on which of the columns the fit left out.
+        confounded = np.zeros(X.shape[1], dtype=bool)
+        tied_cells: Tuple[Tuple[Any, int], ...] = ()
+        tied_covariates: Tuple[str, ...] = ()
+        if not nan_if_confounded and np.isnan(coefficients).any():
+            if covariates or vcov_type == "hc2_bm":
+                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
+                combinations = _left_out_combinations(rows, coefficients)
+                confounded = combinations.any(axis=1)
+                first_cov = coef_offset + n_interactions
+                of_cells = combinations[coef_offset:first_cov]
+                of_covariates = combinations[first_cov : first_cov + len(covariates or ())]
+                both = np.flatnonzero(of_cells.any(axis=0) & of_covariates.any(axis=0))
+                tied = set(np.flatnonzero(of_cells[:, both].any(axis=1)))
+                tied_cells = tuple(
+                    key
+                    for key, j in coef_index_map.items()
+                    if j in tied and key not in unidentified
+                )
+                if tied_cells:
+                    named = of_covariates[:, both].any(axis=1)
+                    tied_covariates = tuple(c for c, t in zip(covariates or (), named) if t)
+
         # Stash BM contrast-DOF artifacts when hc2_bm — needed by the
         # aggregated inference layer to compute per-event-time and
         # overall-ATT Satterthwaite DOF on user-facing outputs. Under
@@ -3111,17 +3374,10 @@ class SunAbraham(BaseEstimator):
             # On the columns the fit kept: with one it left out (a covariate that the
             # fixed effects contain, say) X'X is singular and the DOF undefined.
             kept_columns = ~np.isnan(coefficients)
-            X_kept = X
-            bm_confounded = np.zeros(X.shape[1], dtype=bool)
-            if not kept_columns.all():
-                X_kept = X[:, kept_columns]
-                # An effect whose column shares a combination with one left out is not
-                # identified: its value depends on which of the columns the fit kept.
-                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
-                bm_confounded = _confounded_columns(rows, coefficients)
+            X_kept = X if kept_columns.all() else X[:, kept_columns]
             bm_artifacts: Optional[
                 Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]
-            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, bm_confounded)
+            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, confounded)
         else:
             bm_artifacts = None
 
@@ -3140,6 +3396,8 @@ class SunAbraham(BaseEstimator):
                 if np.isfinite(coefficients[coef_offset + n_interactions + j])
             ),
             share_fit=share_fit,
+            tied_cells=tied_cells,
+            tied_covariates=tied_covariates,
         )
 
         return (
@@ -3745,10 +4003,10 @@ class SunAbraham(BaseEstimator):
     ) -> SABootstrapResults:
         """Bootstrap inference from the draws, NaN for the estimates in ``withheld``.
 
-        Also NaN, with a warning, where the standard error is at the rounding level of
-        ``outcomes``, those of the rows with a positive weight.
+        ``outcomes``, those of the rows with a positive weight, give the size of rounding
+        in the draws. ``fit()`` withholds the standard errors at that level.
         """
-        screen = RoundingScreen(outcome_scale([outcomes]))
+        scale = RoundingScreen(outcome_scale([outcomes])).scale
         stats: Dict[Optional[int], Tuple[float, Tuple[float, float], float]] = {}
         distributions: Dict[Optional[int], np.ndarray] = {}
         rel_periods = sorted(original_event_study)
@@ -3764,10 +4022,8 @@ class SunAbraham(BaseEstimator):
                     values,
                     alpha=self.alpha,
                     context="overall ATT" if e is None else f"event study e={e}",
-                    screen=screen,
-                    label=("overall", None) if e is None else ("event", e),
+                    scale=scale,
                 )
-        screen.warn("SunAbraham", ("overall", "event"))
         return SABootstrapResults(
             n_bootstrap=self.n_bootstrap,
             weight_type=weight_type,

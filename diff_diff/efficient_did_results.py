@@ -7,7 +7,7 @@ to_dataframe(), and significance properties.
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -94,10 +94,10 @@ class HausmanPretestResult:
 class _EDiDKitAggregator(_EfficientAggregationMixin):
     """Throwaway host for post-fit EIF re-aggregation (M-023).
 
-    Exposes exactly the five attributes the extracted
+    Exposes the attributes the extracted
     ``_EfficientAggregationMixin`` methods read (its typed host contract):
     ``alpha``, ``anticipation``, ``_survey_df``, ``_unit_resolved_survey``,
-    ``_unit_level_weights``.  A FRESH instance is built per ``aggregate()``
+    ``_unit_level_weights``, ``_estimated_weights``.  A FRESH instance is built per ``aggregate()``
     call, which is what contains the one mutation the mixin performs -
     ``_compute_survey_eif_se`` writes ``self._survey_df`` when a degenerate
     replicate design drops replicates - on the throwaway rather than the
@@ -162,7 +162,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     ----------
     group_time_effects : dict
         ``{(g, t): {'effect', 'se', 't_stat', 'p_value', 'conf_int',
-        'n_treated', 'n_control'}}``
+        'n_treated', 'n_control', 'df_used'}}``; ``df_used`` is None for the normal
+        and for percentile inference.
     att : float
         Overall ATT (cohort-size weighted average of post-treatment
         group-time effects, matching CallawaySantAnna convention).
@@ -226,7 +227,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         Chen-Sant'Anna-Xie (2025) IF-based variance; see REGISTRY.md.
     influence_functions : dict, optional
         ``{(g, t): ndarray(n_units,)}`` — per-unit EIF values for each
-        group-time cell.  Only populated when ``store_eif=True`` in
+        group-time cell, with weights estimated without the unit, its cluster
+        or its PSU where a cell has several moments.  Only populated when ``store_eif=True`` in
         :meth:`~EfficientDiD.fit` (used internally by ``hausman_pretest``).
         The private aggregation kit ALWAYS retains the same per-(g,t) EIF
         dict to power post-fit :meth:`aggregate` - ``store_eif`` governs only
@@ -249,11 +251,12 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     omega_ridge : float
         Relative ridge used for the Omega* inversion behind the efficient
         weights (0 = legacy exact-inverse/pseudoinverse path).
-    event_study_df : float or None
-        Scalar df governing the event-study rows' t-inference (the fit's
-        survey df). ``None`` on non-survey fits, on bootstrapped fits
-        (percentile inference used no df), and when no fit-time
-        event-study surface was built.
+    event_study_df : float, dict or None
+        ``None`` after every fit; ``aggregate('event_study')`` has the df of each row.
+    df_inference : float or None
+        Degrees of freedom of the overall ATT's t reference under PT-All with two or
+        more moments. ``None`` otherwise, with bootstrap inference and when the
+        inference is undefined; those of a survey design are in ``survey_metadata``.
     """
 
     group_time_effects: Dict[Tuple[Any, Any], Dict[str, Any]]
@@ -315,7 +318,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
     # survey df; None on non-survey fits, on bootstrapped fits — percentile
     # inference used no df — and when no event-study surface was built).
     # Appended last per the positional-__init__ convention above.
-    event_study_df: Optional[float] = None
+    event_study_df: Optional[Union[float, Dict[int, float]]] = None
+    df_inference: Optional[float] = None
 
     # Post-fit aggregate() hooks (M-023). Plain class attributes (no
     # annotation) so they never enter dataclasses.fields; the mixin's
@@ -401,6 +405,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 lone.told[("overall", None)] = lone.withheld[("overall", None)]
             self.se = self.t_stat = self.p_value = nan
             self.conf_int = (nan, nan)
+            self.df_inference = None
             self._headline_se_withheld = True
             self._inference_withheld_reason = lone.withheld[("overall", None)].reason
             if boot is not None:
@@ -433,6 +438,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         nan, boot = float("nan"), self.bootstrap_results
         if screen.withheld:
             self._headline_se_withheld = True
+            self.df_inference = None
             if boot is not None:
                 boot.overall_att_se = boot.overall_att_p_value = nan
                 boot.overall_att_ci = (nan, nan)
@@ -551,6 +557,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             resolved_survey_unit=bk["resolved_survey_unit"],
             unit_level_weights=bk["unit_level_weights"],
         )
+        agg._estimated_weights = bk.get("estimated_weights")
         lone = self._lone_estimates()
         screen = RoundingScreen(bk.get("outcome_scale"))  # older pickles have none
         if level == "group":
@@ -620,12 +627,16 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         # was flipped to "post" would otherwise mark the genuine e=-1
         # estimate as a reference row and zero it.
         # Per-row df provenance: the kit's post-overall df snapshot on
-        # analytical recomputes; cleared on bootstrap replays (percentile
+        # analytical recomputes, or each row's own where PT-All weights are estimated; cleared on bootstrap replays (percentile
         # inference used no df) and for the replicate-undefined 0 sentinel.
         _es_df = bk["df_survey"]
-        es_df_carrier = (
+        es_df_carrier: Any = (
             float(_es_df) if (boot_replay is None and _es_df is not None and _es_df > 0) else None
         )
+        if boot_replay is None and agg._estimated_weights is not None and _es_df != 0:
+            used = {e: row["df_used"] for e, row in es.items()}
+            if any(df != _es_df for df in used.values()):
+                es_df_carrier = {e: np.nan if df is None else float(df) for e, df in used.items()}
         carrier = dataclasses.replace(
             self,
             event_study_effects=es,
@@ -634,6 +645,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             anticipation=kit.anticipation,
             alpha=kit.alpha,
             event_study_df=es_df_carrier,
+            df_inference=None,  # of the overall ATT, not of a row
         )
         return build_event_study_surface(carrier)
 
@@ -646,8 +658,9 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         BEFORE the counts), so a true disjoint total exists - the CS
         convention applies, unlike StackedDiD's overlapping-sets carve-out.
 
-        ``df`` is the kit's post-overall ``df_survey`` snapshot - the very
-        value fit passed to ``safe_inference`` for the overall row - NOT
+        ``df`` is the kit's ``df_overall`` (``df_survey`` in results saved before
+        the PT-All weights counted as estimated) - the very value fit passed
+        to ``safe_inference`` for the overall row - NOT
         ``resolve_inference_df(self)``: the snapshot is the value that
         governed the fit's inference and is provenance-exact in every
         state (a replicate-variance call that drops replicates can only
@@ -660,7 +673,10 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         column - no df governs percentile inference (the per-level policy
         converged with row M-027).
         """
-        df_val = np.nan if self.bootstrap_results is not None else kit.bookkeeping["df_survey"]
+        bk = kit.bookkeeping
+        df_val = (
+            np.nan if self.bootstrap_results is not None else bk.get("df_overall", bk["df_survey"])
+        )
         return AggregationResult(
             level="simple",
             label=np.array(["overall"], dtype=object),
@@ -724,7 +740,11 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             t_stat=self.t_stat,
             p_value=self.p_value,
             conf_int=self.conf_int,
-            df=(np.nan if self.bootstrap_results is not None else bk["df_survey"]),
+            df=(
+                np.nan
+                if self.bootstrap_results is not None
+                else bk.get("df_overall", bk["df_survey"])
+            ),
             alpha=kit.alpha,
             estimator=type(self).__name__.replace("Results", ""),
         )
@@ -852,6 +872,9 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 lines.append(f"{'Variance estimator:':<30} {vcov_label:>15}")
         if self.n_clusters is not None and self.bootstrap_results is None:
             lines.append(f"{'Number of clusters:':<30} {self.n_clusters:>15}")
+
+        if self.df_inference is not None:
+            lines.append(f"{'Reference distribution:':<30} {f't({self.df_inference:.1f})':>15}")
 
         # Overall ATT
         lines.extend(
@@ -1026,6 +1049,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             result["cluster_name"] = self.cluster_name
         if self.n_clusters is not None:
             result["n_clusters"] = self.n_clusters
+        if self.df_inference is not None:
+            result["df_inference"] = self.df_inference
         if self.bootstrap_results is not None:
             # Mirror summary() gate exactly — bootstrap_results can be None
             # even when n_bootstrap > 0 (e.g. empty eif_by_gt skips the path).

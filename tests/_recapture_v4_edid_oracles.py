@@ -13,9 +13,11 @@ What it does. A structure-preserving numeric splice of the EfficientDiD arms onl
   (imported from ``tests/test_aggregate_contract.py``);
 * only numeric leaves are compared or written: ``effect / se / t_stat / p_value /
   ci_lo / ci_hi`` of each event-study and group row, and the six ``overall`` leaves;
+* since the Welch degrees of freedom of #1367 also ``df_used`` of each group row (the
+  only leaf that may go from null to a number);
 * everything else is carried over verbatim and never re-derived: the row label sets
-  (asserted equal to the fresh fit's), ``ref_labels``, the count and ``df_used``
-  leaves, ``event_study_df`` (fresh fits no longer store it), the vcov and band
+  (asserted equal to the fresh fit's), ``ref_labels``, the count leaves,
+  ``event_study_df`` (fresh fits no longer store it), the vcov and band
   fields, and every other estimator's subtree;
 * the analytic section is stored once (it is backend-independent); the bootstrap
   section is per weight backend, so this is run ONCE PER BACKEND.
@@ -49,6 +51,7 @@ import platform
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from unittest import mock
 
 import numpy as np
 
@@ -87,6 +90,8 @@ def _rows(surface: Dict[Any, Dict[str, Any]]) -> Dict[str, Dict[str, Optional[fl
             "ci_lo": _f(lo),
             "ci_hi": _f(hi),
         }
+        if "df_used" in row:
+            out[T._oracle_key(label)]["df_used"] = row["df_used"]
     return out
 
 
@@ -128,9 +133,12 @@ def fresh_analytic() -> Dict[str, Dict[str, Any]]:
     )
     for tag, degenerate in (("healthy", None), ("dropped", "dropped"), ("undefined", "undefined")):
         d_rep, rep_cols = T._efficient_survey_panel(replicate=True, degenerate=degenerate)
-        out[f"replicate_{tag}_all"] = _all(
-            T._fit_efficient(d_rep, survey_design=T._efficient_survey_design(rep_cols))
-        )
+        # As in the contract test: the stored values are from before replicate weights were
+        # put on the scale of the full weights.
+        with mock.patch("diff_diff.survey._replicate_scale_of_weights", lambda resolved: 1.0):
+            out[f"replicate_{tag}_all"] = _all(
+                T._fit_efficient(d_rep, survey_design=T._efficient_survey_design(rep_cols))
+            )
     return out
 
 
@@ -196,7 +204,7 @@ def _leaves(arm: str, stored: Dict[str, Any], fresh: Dict[str, Any]) -> List[Lea
                 f"{sorted(want)}; this is not a numeric re-baseline"
             )
         for label in sorted(want, key=float):
-            for k in ROW_LEAVES:
+            for k in ROW_LEAVES + (("df_used",) if surface == "group" else ()):
                 out.append((f"{arm}.{surface}[{label}].{k}", have[label], k, want[label][k]))
     if "overall" in fresh:
         for k in OVERALL_LEAVES:
@@ -244,7 +252,7 @@ def compare(
 def splice(stored: Dict[str, Any], fresh: Dict[str, Dict[str, Any]], *, label: str) -> None:
     for arm, fresh_arm in fresh.items():
         for path, container, key, new in _leaves(arm, stored[arm], fresh_arm):
-            if (container[key] is None) != (new is None):
+            if (container[key] is None) != (new is None) and key != "df_used":
                 raise SystemExit(
                     f"{label}.{path}: null pattern would change "
                     f"({container[key]!r} -> {new!r}); not a numeric re-baseline"

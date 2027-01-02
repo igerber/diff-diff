@@ -112,7 +112,7 @@ CATT_{e,ℓ} = E[ Y_{i,e+ℓ} - Y^∞_{i,e+ℓ} | E_i = e ]
 - [x] Exclusion of cohorts without a pre-period, with a warning (an error under a survey design). The coding differs: the paper's always-treated cohort is `E_i = 0`, while `first_treat=0` means never treated in the library
 - [x] Coefficient variance `Σ_ℓ`, by default clustered by unit
 - [x] Share term `δ' Σ_{f^ℓ} δ` in the analytical variance
-- [ ] Last-treated cohort as control when there are no never-treated units (`SunAbraham` raises `ValueError`)
+- [x] Last-treated cohort as control when there are no never-treated units (`control_group="last_cohort"`)
 
 ---
 

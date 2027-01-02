@@ -29,7 +29,9 @@ centring on the covariate path, cohorts without a pre-treatment period). The
 routine reproduced the original capture on the pre-correction tree before it
 rewrote anything, so the aggregation equivalence those arms certified still
 stands; see ``provenance.rebaselines`` in the fixture and
-``tests/fixtures/README.md``. The four ContinuousDiD analytic survey arms
+``tests/fixtures/README.md``. Their inference leaves moved again when the PT-All
+standard errors started to allow for the estimated weights (#1367); the estimates
+did not. The four ContinuousDiD analytic survey arms
 (``survey_tsl``, ``survey_zero_dose_drop``, ``replicate_healthy``,
 ``replicate_dropped``) were likewise re-baselined by
 ``tests/_recapture_v4_cdid_oracles.py`` after the estimator's analytical survey
@@ -220,7 +222,11 @@ def _assert_es_matches_oracle(es, orow, *, rtol, atol, p_atol=None, name=""):
         df_col = np.asarray(es.df, dtype=float)
         finite = df_col[np.isfinite(df_col)]
         assert finite.size > 0, f"{name}: oracle df {orow['event_study_df']} but no finite df row"
-        assert np.all(finite == float(orow["event_study_df"])), (name, finite)
+        cap = float(orow["event_study_df"])
+        if name.startswith("edid"):  # a Welch df per row, at most the design's (#1367)
+            assert np.all((finite > 0) & (finite <= cap)), (name, finite)
+        else:
+            assert np.all(finite == cap), (name, finite)
     if orow.get("cband_crit_value") is not None:
         assert es.cband_crit_value is not None, name
         _close(
@@ -258,7 +264,7 @@ def _assert_group_matches_oracle(agg, orow, *, rtol, atol, p_atol=None, name="")
             # (AggregationResult.__post_init__; the legacy dict kept e.g. the
             # replicate-undefined 0 sentinel beside NaN inference).
             if np.isfinite(agg.p_value[i]):
-                _close(agg.df[i], r["df_used"], rtol=0, atol=0, what=f"{tag}.df")
+                _close(agg.df[i], r["df_used"], rtol=rtol, atol=atol, what=f"{tag}.df")
             else:
                 assert np.isnan(agg.df[i]), f"{tag}.df must be NaN beside non-finite p"
     return agg
@@ -2516,8 +2522,8 @@ class TestEfficientAggregate:
             efficient_fitted.n_treated_units + efficient_fitted.n_control_units
         )
         assert simple.n_kind == "units"
-        # Plain fit: the kit's post-overall df snapshot is None -> NaN df.
-        assert np.isnan(simple.df[0])
+        # Plain fit: the Welch df of the estimated weights (#1367)
+        assert simple.df[0] == efficient_fitted.df_inference > 0
 
     def test_balance_e1_matches_oracle(self, efficient_fitted):
         _assert_es_matches_oracle(
@@ -2584,11 +2590,12 @@ class TestEfficientAggregate:
         _assert_group_matches_oracle(
             plain.aggregate("group"), orow, **ANALYTIC_TOL, name="edid/tsl"
         )
-        # TSL survey: the post-overall snapshot is the finite survey df and
-        # is provenance-exact on every row.
+        # TSL survey: the post-overall snapshot is the finite survey df.
         assert es.df_survey == plain._aggregation_kit.bookkeeping["df_survey"]
         simple = plain.aggregate("simple")
-        assert simple.df[0] == plain._aggregation_kit.bookkeeping["df_survey"]
+        # Estimated weights: a Welch df, at most the one of the design (#1367)
+        assert simple.df[0] == plain.df_inference
+        assert 0 < simple.df[0] <= plain._aggregation_kit.bookkeeping["df_survey"]
         grp = plain.aggregate("group")
         # Non-circular oracle: safe_inference(att, se, df=row.df) reproduces
         # each stored group row's inference (a stale df would mismatch p).
@@ -2617,10 +2624,9 @@ class TestEfficientAggregate:
             orow = _ed_oracle(f"replicate_{'healthy' if degenerate is None else degenerate}_all")
             _assert_es_matches_oracle(es, orow, **ANALYTIC_TOL, name=f"edid/rep/{degenerate}")
             _assert_group_matches_oracle(grp, orow, **ANALYTIC_TOL, name=f"edid/rep/{degenerate}")
-            # Cross-FIT df contrast: all rows share n_valid - 1.
-            assert set(np.unique(grp.df[np.isfinite(grp.df)])) <= {expected_df}
-            es_df = np.asarray(es.df, dtype=float)
-            assert set(np.unique(es_df[np.isfinite(es_df)])) <= {expected_df}
+            # Cross-FIT df contrast: n_valid - 1 caps the Welch df of every row (#1367).
+            assert np.nanmax(grp.df) <= expected_df
+            assert np.nanmax(np.asarray(es.df, dtype=float)) <= expected_df
             assert _assert_analytic_inference_contract(grp, alpha=plain.alpha) > 0
             assert _assert_analytic_inference_contract(es, alpha=plain.alpha) > 0
 
@@ -6692,13 +6698,14 @@ class TestPerRowDfProvenanceCompletion:
         plain = _fit_efficient(d, survey_design=sd)
         expected = plain._aggregation_kit.bookkeeping["df_survey"]
         # Modern fits build no fit-time ES surface -> attr None; the oracle
-        # recorded the same scalar on the pre-removal fit-time route.
+        # recorded the design's df on the pre-removal fit-time route. Each row
+        # has its own Welch df since #1367, at most that one.
         assert plain.event_study_df is None
         assert expected == _ed_oracle("survey_weights_all")["event_study_df"]
         es = plain.aggregate("event_study")
         finite = np.isfinite(np.asarray(es.df, dtype=float))
         assert finite.any()
-        assert set(np.unique(np.asarray(es.df, dtype=float)[finite])) == {float(expected)}
+        assert np.nanmax(np.asarray(es.df, dtype=float)) <= float(expected)
         # Semantic oracle: safe_inference(att, se, df=row.df) reproduces the
         # stored per-row inference (a mis-seeded df would mismatch p).
         for i in np.flatnonzero(finite):
@@ -6718,7 +6725,7 @@ class TestPerRowDfProvenanceCompletion:
             df_col = np.asarray(es.df, dtype=float)
             finite = np.isfinite(df_col)
             assert finite.any()
-            assert set(np.unique(df_col[finite])) <= {expected_df}
+            assert df_col[finite].max() <= expected_df  # the cap of the Welch df (#1367)
             assert es.df_survey == expected_df
             for i in np.flatnonzero(finite):
                 t, p, _ = safe_inference(
