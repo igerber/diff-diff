@@ -309,6 +309,40 @@ class TestEventStudyBounds:
                 - normal.event_study_bounds[period]["ci_lb"]
             )
 
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    @pytest.mark.parametrize("M", [0.0, 0.5])
+    def test_undefined_survey_df_withholds_every_interval(self, mock_event_study_results, method, M):
+        es = replace(mock_event_study_results, df_survey=0.0)
+        got = HonestDiD(method=method, M=M).fit(es, event_study=True)
+        assert list(got.event_study_bounds) == got.post_periods_used
+        for row in got.event_study_bounds.values():
+            assert np.isnan([row["ci_lb"], row["ci_ub"]]).all()
+
+    def test_bootstrap_covariance_is_used_for_every_period(self):
+        from diff_diff import CallawaySantAnna, generate_staggered_data
+
+        data = generate_staggered_data(n_units=100, n_periods=5, seed=42)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = (
+                CallawaySantAnna(n_bootstrap=49, seed=42, base_period="universal")
+                .fit(data, "outcome", "unit", "period", "first_treat")
+                .aggregate("event_study")
+            )
+            got = HonestDiD(M=0.5).fit(es, event_study=True)
+            diagonal = HonestDiD(M=0.5).fit(
+                replace(es, vcov=np.diag(np.diag(es.vcov))), event_study=True
+            )
+            n_post = len(got.post_periods_used)
+            separate = [HonestDiD(M=0.5, l_vec=row).fit(es) for row in np.eye(n_post)]
+        assert n_post > 1
+        for period, expected in zip(got.post_periods_used, separate):
+            row = got.event_study_bounds[period]
+            np.testing.assert_allclose(
+                [row["ci_lb"], row["ci_ub"]], [expected.ci_lb, expected.ci_ub], rtol=1e-12
+            )
+            assert row["ci_ub"] != diagonal.event_study_bounds[period]["ci_ub"]
+
     def test_smoothness_warning_covers_periods_outside_target(self, mock_event_study_results):
         es = mock_event_study_results
         counts = dict.fromkeys([0, 1, 2, 4], 50)
