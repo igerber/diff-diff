@@ -3584,7 +3584,7 @@ class TestEstimatesOnOneCluster:
         (text,) = [t for t in texts if t.startswith(start)]
         assert "event time(s) 4 cannot be estimated" in text
         # Every other number is that of a fit without the check
-        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: (set(),) * 4)
+        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: (set(),) * 5)
         plain, _, _ = self._fit(cohorts, route, **est)
         assert plain.event_study_effects[4]["se"] > 0
         kept = [e for e in sorted(res.event_study_effects) if e != 4]

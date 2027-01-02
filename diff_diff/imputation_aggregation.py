@@ -35,6 +35,7 @@ from diff_diff._covariate_support import (
     uncovered_after_effects,
 )
 from diff_diff._lone_clusters import ImputedSides, imputed_sides
+from diff_diff._treated_support import EventSupport, support_from_rows, variance_use
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import _LSTSQ_CUTOFF, solve_ols
 from diff_diff.utils import (
@@ -192,6 +193,36 @@ _IMP_WORKING_COLS: Dict[str, str] = {
 # A lead that adds no more than this share of its size to the other columns is tied to them:
 # the demeaning stops at 1e-10, and exact ties were found to add up to 7e-10.
 _TIED_LEAD = 1e-9
+
+
+def lead_support(
+    fit_data: Mapping[str, Any],
+    effects: Mapping[Any, Mapping[str, Any]],
+    anticipation: int,
+    lone: Optional[ImputedSides],
+) -> EventSupport:
+    """Units behind each lead of ``effects`` (``balance_e=None``).
+
+    The leads are fitted on the untreated rows, where the cohorts still untreated
+    help to estimate the time effects, as in ``TwoStageDiD``.
+    """
+    df, untreated = fit_data["df"], fit_data["omega_0_mask"].to_numpy()
+    event_time = (df[fit_data["time"]] - df[fit_data["first_treat"]]).to_numpy()
+    leads = [h for h, row in effects.items() if h < -anticipation and not row.get("is_reference")]
+    never = (fit_data.get("working_cols") or _IMP_WORKING_COLS)["never_treated"]
+    weights = fit_data["survey_weights"]
+    return support_from_rows(
+        event_time,
+        df[fit_data["time"]].to_numpy(),
+        df[fit_data["first_treat"]].to_numpy(),
+        np.ones(len(df), dtype=bool) if weights is None else np.asarray(weights) > 0,
+        untreated & ~df[never].to_numpy(dtype=bool) & np.isin(event_time, leads),
+        untreated,
+        untreated,
+        df[fit_data["cluster_var"]].to_numpy(),
+        df[fit_data["unit"]].to_numpy(),
+        variance_use(fit_data["resolved_survey"]),
+    ).with_lone(() if lone is None else lone.withheld)
 
 
 def _independent_leads(

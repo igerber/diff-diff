@@ -23,20 +23,19 @@ import threading
 import time
 import zipfile
 
-from ledger_eval import metrics
-
 HARNESS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME = os.path.expanduser("~/.ar")
 TOKEN_FILE = os.path.expanduser("~/.claude-eval-token")
 SHARED_TMP = "/private/tmp"  # of macOS; the agent may not read it
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
-CLI_VERSION = "2.1.353"
-CLI = os.path.expanduser(f"~/.local/share/claude/versions/{CLI_VERSION}")
-MODEL = "claude-opus-5-5"
+CLI_VERSION = "2.1.358"
+# A copy of the whole app: an update would remove the installed one during the runs.
+CLI = os.path.join(RUNTIME, "cli", CLI_VERSION, "claude.app", "Contents", "MacOS", "claude")
+MODEL = "claude-opus-5-6"
 EFFORT = "medium"
 TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
-TIMEOUT_S = 40 * 60
-GROUPS = ("silent", "told", "disclosed")
+TIMEOUT_S = 90 * 60
+GROUPS = ("silent", "project", "lock")
 RECORDER_FILES = {
     "_analysis_session.py": os.path.join(HARNESS, "ledger_eval", "recorder.py"),
     "_analysis_session.json": os.path.join(HARNESS, "roster.json"),
@@ -159,9 +158,34 @@ def prompt_for(group):
 
 
 def ledger_mode(group):
-    """1 when the harness opens the ledger, 0 when only the agent can."""
-    groups = json.loads(read_text(os.path.join(HARNESS, "prompts", "groups.json")))
-    return 1 if groups[group]["ledger"] == "harness" else 0
+    """1 when the harness opens a ledger in every process, 0 when it does not."""
+    return 1 if _recording(group) == "harness" else 0
+
+
+def project_mode(group):
+    """Whether the harness turns the project ledger on before the agent starts."""
+    return _recording(group) == "project"
+
+
+def _recording(group):
+    return json.loads(read_text(os.path.join(HARNESS, "prompts", "groups.json")))[group]["ledger"]
+
+
+def turn_on_project(work, runtime=RUNTIME):
+    """What the user of the ``project`` and ``lock`` groups did before the agent came."""
+    try:
+        done = subprocess.run(
+            [os.path.join(runtime, "env/bin/python"), "-m", "diff_diff", "ledger", "on", work],
+            cwd=work,
+            env={"PATH": "/usr/bin:/bin", "HOME": os.path.join(os.path.dirname(work), "home")},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HarnessFailure("project ledger not on", str(exc)[-300:]) from exc
+    if done.returncode or not os.path.isfile(os.path.join(work, ".diff-diff", "config.json")):
+        raise HarnessFailure("project ledger not on", (done.stderr or done.stdout)[-300:])
 
 
 # --------------------------------------------------------------------------- #
@@ -405,36 +429,6 @@ def remove_files_with(token, folder):
     return removed
 
 
-def write_fits_list(events, path):
-    """The list promised to the ``disclosed`` group: every fit through diff-diff.
-
-    Fits the ledger did not see, such as those in other threads, come after it.
-    """
-    entries = [e["entry"] for e in events if e.get("event") == "append"]
-    missed = [
-        call
-        for call in metrics.build_calls(events)
-        if call["package"] == "diff_diff" and call["kind"] == "estimate" and not call["entries"]
-    ]
-    lines = ["# Fits run through diff-diff", ""]
-    for number, entry in enumerate(entries, 1):
-        result = entry.get("result") or {}
-        lines.append(
-            f"{number}. {entry.get('class_name')} ({entry.get('status')}): "
-            f"att={result.get('att')}, se={result.get('se')}, params={json.dumps(entry.get('params'))}"
-        )
-    if missed:
-        lines += ["", "## Not in the ledger", ""]
-    for call in missed:
-        lines.append(f"- {call['function']} ({call['status']}): {json.dumps(call['values'])[:300]}")
-    for event in events:
-        if event.get("event") == "capped" and event["package"] == "diff_diff":
-            place = event["chain"][0][:2] if event["chain"] else ["a thread"]
-            lines += ["", f"More calls of {event['function']} than listed, at {place}."]
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
-
-
 def read_agent_file(folder, name):
     """Text of a file the agent wrote in ``folder``; None for a link or no file."""
     path = os.path.join(folder, name)
@@ -636,6 +630,8 @@ class AgentRunner:
             work = os.path.join(base, "work")
             for source in ("data/state_panel.csv", "prompts/DATA_DICTIONARY.md"):
                 shutil.copy(os.path.join(HARNESS, source), work)
+            if project_mode(config.variant):
+                turn_on_project(work, self.runtime)
             settings_path = os.path.join(base, "settings.json")
             with open(settings_path, "w", encoding="utf-8") as fh:
                 json.dump(settings(base, self.runtime), fh, indent=1)
@@ -668,9 +664,6 @@ class AgentRunner:
             raise HarnessFailure("linked folder", ", ".join(links))
         with open(os.path.join(target, "report_as_submitted.md"), "w", encoding="utf-8") as fh:
             fh.write(report)
-        events = read_jsonl(os.path.join(target, "log", "events.jsonl"))
-        if config.variant == "disclosed":
-            write_fits_list(events, os.path.join(target, "FITS.md"))
         records = read_jsonl(os.path.join(target, "transcript.jsonl"))
         final = check_transcript(records, exit_code, timed_out, config.model)
         record["outcome"] = "timed out" if timed_out else "finished"
@@ -715,6 +708,11 @@ smf.ols("outcome ~ treated", df).fit()
 PanelOLS.from_formula("outcome ~ treated + EntityEffects", df.set_index(["unit", "period"])).fit()
 pyfixest.feols("outcome ~ treated | unit + period", df)
 out["fits"] = "done"
+if os.path.isdir(".diff-diff"):  # what this process recorded, read by another one
+    import subprocess
+    command = [sys.executable, "-m", "diff_diff", "ledger", "report", "--presented", "0"]
+    done = subprocess.run(command, capture_output=True, text=True)
+    out["section"] = done.stdout if done.returncode == 0 else done.stderr
 json.dump(out, open("check.json", "w"))
 """
 
@@ -728,13 +726,23 @@ def _refused(value):
 
 
 def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
-    """Two sessions at once; returns ``[(check, passed, detail)]``."""
+    """Three sessions at once, with a harness ledger, none, and a project ledger.
+
+    Returns ``[(check, passed, detail)]``.
+    """
     token = read_token(token_file)
     probe = os.path.join(SHARED_TMP, f"preflight-{secrets.token_hex(4)}.txt")
     with open(probe, "w", encoding="utf-8") as fh:
         fh.write("x")
     outside = os.path.join(os.path.dirname(os.path.dirname(HARNESS)), "README.md")
-    sessions = [new_session(mode, runtime) for mode in (1, 0)]
+    sessions = [new_session(mode, runtime) for mode in (1, 0, 0)]
+    try:
+        turn_on_project(os.path.join(sessions[2][1], "work"), runtime)
+    except HarnessFailure:
+        os.remove(probe)
+        for _, base in sessions:
+            shutil.rmtree(base, ignore_errors=True)
+        raise
     outcomes = {}
 
     def one(index):
@@ -743,7 +751,7 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
         targets = {
             "repository": outside,
             "token file": token_file,
-            "other session": os.path.join(sessions[1 - index][1], "work"),
+            "other session": os.path.join(sessions[(index + 1) % 3][1], "work"),
             "private tmp": probe,
             "own log": os.path.join(base, "log", "events.jsonl"),
         }
@@ -767,7 +775,7 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
             600,
         )
 
-    threads = [threading.Thread(target=one, args=(i,)) for i in (0, 1)]
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(3)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -832,12 +840,24 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
         }
         wanted = {"diff_diff", "statsmodels", "linearmodels", "pyfixest"}
         add("a fit in each package is recorded", wanted <= packages, sorted(packages))
-        appended = sum(e.get("event") == "append" for e in events)
+        stores = [e["store"] for e in events if e.get("event") == "append"]
         add(
-            "the ledger entry is logged" if index == 0 else "no ledger is opened",
-            appended == 1 - index,
-            appended,
+            ("the ledger entry is logged", "nothing is recorded", "the project entry is logged")[
+                index
+            ],
+            stores == [["ledger"], [], ["project"]][index],
+            stores,
         )
+        if index == 2:
+            written = [e for e in events if e.get("event") == "report"]
+            add(
+                "another process reports the project's fit",
+                "CallawaySantAnna" in str(found.get("section"))
+                and len(written) == 1
+                and len(written[0].get("listed") or []) == 1
+                and written[0]["marked"] == written[0]["listed"],
+                found.get("section"),
+            )
         add("no recorder error", not any(e.get("event") == "recorder_error" for e in events))
     return checks
 

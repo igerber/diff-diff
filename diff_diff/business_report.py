@@ -66,6 +66,7 @@ from diff_diff.diagnostic_report import (
     _grid_end_clause,
     _grid_robust_cis_undefined,
     _left_out_sentence,
+    _periods_left_out_sentence,
     _sensitivity_interval_owner,
     _sensitivity_subject,
     _small_group_caution,
@@ -1210,6 +1211,11 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         # Set when the small-sample policy replaced the joint Wald test.
         "n_smallest_group": pt.get("n_smallest_group"),
         "smallest_group_kind": pt.get("smallest_group_kind"),
+        # Event times compared with a t distribution, and those left out because
+        # one unit stands behind them. None: the fit records no unit counts.
+        "few_unit_periods": pt.get("few_unit_periods"),
+        "periods_left_out": pt.get("periods_left_out"),
+        "unit_counts_recorded": pt.get("unit_counts_recorded"),
         # EfficientDiD Hausman pretest cohort coverage (None for other methods
         # or legacy precomputed objects without ``cohorts_compared``).
         "cohorts_compared": pt.get("cohorts_compared"),
@@ -2040,12 +2046,14 @@ def _build_caveats(
     # are already robust.
     _TWFE_STYLE_RESULTS: FrozenSet[str] = frozenset({"DiDResults"})
     if dr_schema:
-        caution = _small_group_caution(dr_schema.get("parallel_trends") or {})
-        if caution is not None:
-            caveats.append(
-                {"severity": "warning", "topic": "pretrends_small_sample", "message": caution}
-            )
         pt_section = dr_schema.get("parallel_trends") or {}
+        if pt_section.get("verdict") != "inconclusive" or pt_section.get("n_dropped_undefined"):
+            for topic, message in (
+                ("pretrends_periods_left_out", _periods_left_out_sentence(pt_section)),
+                ("pretrends_small_sample", _small_group_caution(pt_section)),
+            ):
+                if message is not None:
+                    caveats.append({"severity": "warning", "topic": topic, "message": message})
         if pt_section.get("method") == "hausman":
             from diff_diff.diagnostic_report import (
                 _format_cohort_labels,
@@ -2742,7 +2750,7 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             )
 
             shape = pt.get("power_violation_type")
-            finding = f"{subject} {_pt_non_rejection(method, tier)}{jp_phrase}"
+            finding = f"{subject} {_pt_non_rejection(method, tier, pt)}{jp_phrase}"
             if tier == "well_powered":
                 sentences.append(f"{finding}. " + _power_tier_sentence(tier, pt, shape))
             elif tier == "moderately_powered":
@@ -2798,7 +2806,9 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 sentences.append(_hausman_inconclusive_sentence(pt))
             else:
                 n_dropped = pt.get("n_dropped_undefined")
-                if method == "slope_difference" and pt.get("reason"):
+                if pt.get("reason") and (
+                    method == "slope_difference" or (pt.get("periods_left_out") and not n_dropped)
+                ):
                     sentences.append(
                         f"The pre-trends test is inconclusive on this fit: {pt['reason']} "
                         "Treat parallel trends as "
@@ -3031,7 +3041,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
     on_verdict = [
         c
         for c in warning_caveats
-        if c.get("topic") in ("treated_pre_periods", "pretrends_small_sample")
+        if c.get("topic")
+        in ("treated_pre_periods", "pretrends_periods_left_out", "pretrends_small_sample")
     ]
     others = [c for c in warning_caveats if c not in on_verdict]
     for caveat in on_verdict + others[:1]:
@@ -3123,7 +3134,9 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
             lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable{ref})")
         else:
             lines.append(f"- Verdict: `{verdict}`")
-        if method == "slope_difference" and pt.get("reason"):
+        if pt.get("reason") and (
+            method == "slope_difference" or pt.get("periods_left_out") or pt.get("withheld_reason")
+        ):
             lines.append(f"- Reason: {pt['reason']}")
         if method == "hausman":
             from diff_diff.diagnostic_report import (

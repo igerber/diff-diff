@@ -14,19 +14,21 @@ keep the agent from reading it.
 
 How calls are seen: ``sys.monitoring`` (tool id 5) with a global PY_START event
 that switches itself off for every function that is not on the roster. Nothing
-is replaced, so ``FitLedger`` keeps its normal path. Only three ledger methods
-are wrapped: ``_append`` (it runs inside the ledger's own monitoring callback,
-where no events fire), and ``__enter__`` / ``__exit__`` (ledgers do not nest, so
-the automatic one has to step aside for the agent's own).
+is replaced, so ``FitLedger`` keeps its normal path. Only these are wrapped:
+``_append`` of a ledger and ``append`` of a project's recorder (they run inside the
+ledger's own monitoring callback, where no events fire), ``__enter__`` / ``__exit__``
+(ledgers do not nest, so the automatic one has to step aside for the agent's own),
+and ``_report_text`` with the function that finds its presented rows.
 
 The agent's results stay as they were: statistics that a package computes on
 first use are computed on a copy, and no warning filter is touched.
 
 Log lines (one JSON object each, appended with a single write, numbered ``n``
 within a process so that a missing line shows):
-``start`` / ``end`` of an outermost call, ``append`` (a stored ledger entry and
-the call it belongs to), ``open`` / ``close`` / ``open_failed`` / ``read`` of a
-ledger, ``process``, ``exit``, ``capped`` and ``recorder_error``.
+``start`` / ``end`` of an outermost call, ``append`` (a stored ledger entry, the call
+it belongs to, and whether a ledger or the project holds it), ``open`` / ``close`` /
+``open_failed`` / ``read`` of a ledger, ``report`` (its text, or why it was refused),
+``process``, ``exit``, ``capped`` and ``recorder_error``.
 
 Imports on Python 3.11; records on 3.12 and later.
 """
@@ -35,6 +37,7 @@ import atexit
 import contextlib
 import hashlib
 import importlib.abc
+import inspect
 import itertools
 import json
 import math
@@ -54,7 +57,7 @@ CALL_CAP = 3000
 SOLVER_CAP = 50
 MAX_COEFFICIENTS = 5000
 
-_READS = ("to_json", "to_dict", "to_dataframe", "summary", "entries", "entry_for")
+_READS = ("to_json", "to_dict", "to_dataframe", "summary", "entries", "entry_for", "report")
 # Packages that only hand a user's function on (np.vectorize, DataFrame.apply).
 _DISPATCHERS = ("numpy", "pandas", "joblib")
 # Where scipy's decorators live: they call the public function for the user.
@@ -269,6 +272,8 @@ def read_values(result):
     several. Empty when nothing can be read.
     """
     name = type(result).__name__
+    if name == "DesignLock":  # its ``params`` are settings, not estimates
+        return {"fields": {"sha256": result.sha256, "estimator": result.estimator_name}}
     if name == "HonestDiDResults":
         return {
             "bounds": [
@@ -385,6 +390,10 @@ def _describe_receiver(receiver):
     if callable(get_params):
         out["params"] = {str(k): describe_argument(v) for k, v in get_params().items()}
         return out
+    if hasattr(receiver, "estimator_name"):  # a design lock
+        out["estimator"] = str(receiver.estimator_name)
+        out["sha256"] = receiver.sha256
+        return out
     formula = getattr(receiver, "formula", None)
     if formula is not None:
         out["formula"] = _short(str(formula), 400)
@@ -418,13 +427,14 @@ class _Call:
         self.outer = outer  # made by the user; not logged only past the cap
         self.label = label
         self.defined = defined
-        self.linked = False
+        self.linked = set()  # the stores that hold an entry of it
 
 
 class _Thread(threading.local):
     def __init__(self):
         self.stack = []
         self.last = None  # the user's call that ended last
+        self.marked = None  # what the report being written found for its presented rows
 
 
 class Recorder:
@@ -541,8 +551,10 @@ class Recorder:
             if relative == "diff_diff/fit_ledger.py":
                 head, _, tail = qualname.partition(".")
                 return (package, "read") if head == "FitLedger" and tail in _READS else None
+            if relative == "diff_diff/__main__.py":
+                return (package, "lock_file") if qualname == "_read_lock" else None
             kind = self.roster.get(qualname)
-            return (package, kind) if kind in ("estimate", "post_fit") else None
+            return (package, kind) if kind in ("estimate", "post_fit", "design") else None
         if package in ("statsmodels", "linearmodels"):
             return (package, "estimate") if _FIT_METHOD.match(qualname) else None
         if package == "pyfixest" and qualname.endswith(".vcov"):
@@ -588,6 +600,8 @@ class Recorder:
             stack.pop()
 
     def _start(self, frame, code, package, kind):
+        if kind == "lock_file":
+            return  # only its refusal is logged, by on_unwind
         self._sweep(frame.f_back)
         stack = self.local.stack
         if kind == "read":
@@ -698,10 +712,14 @@ class Recorder:
             return {}
 
     def on_unwind(self, code, offset, exception):
-        if not self.local.stack or id(code) not in self.targets:
+        target = self.targets.get(id(code))
+        if target is None or not (self.local.stack or target[2] == "lock_file"):
             return None
         try:
             error = f"{type(exception).__name__}: {exception}"[:500]
+            if target[2] == "lock_file":
+                self.write("report", terminal=True, error=error)
+                return None
             self._finish(sys._getframe(1), "failed", error=error)
         except Exception:  # noqa: BLE001
             self.trouble("unwind")
@@ -731,12 +749,14 @@ class Recorder:
         module = sys.modules.get("diff_diff.fit_ledger")
         active = module._ACTIVE.get() if module is not None else None
         here = active is not None and not active._closed
+        project = module._RECORDER if module is not None else None
         return {
+            "project_recording": project is not None and project.recording(),
             "ledger_open": here,
             "ledger_open_elsewhere": bool(self.open_ledgers) and not here,
         }
 
-    def _call_for(self, entry):
+    def _call_for(self, entry, store):
         """The call an entry belongs to: the running one, or the one that just ended.
 
         The ledger stores an entry while its call runs or right after it, so an
@@ -745,7 +765,7 @@ class Recorder:
         """
         running = [c for c in self.local.stack if c.outer]
         call = running[-1] if running else self.local.last
-        if call is None or call.number is None or call.linked:
+        if call is None or call.number is None or store in call.linked:
             return None
         if entry["source"] == "fit":
             matches = call.label == f"{entry['class_name']}.fit"
@@ -753,7 +773,7 @@ class Recorder:
             matches = call.defined == entry["source"]
         if not matches:
             return None
-        call.linked = True
+        call.linked.add(store)
         return call.number
 
     def wrap_ledger(self, module):
@@ -762,21 +782,82 @@ class Recorder:
         append = ledger_class._append
         enter, exit_ = ledger_class.__enter__, ledger_class.__exit__
         recorder = self
+        project_class = module._ledger_files.Recorder
+        project_append = project_class.append
+        report_text, find_marked = ledger_class._report_text, module._marked
 
         def _append(ledger, entry, links):
-            append(ledger, entry, links)
+            number = append(ledger, entry, links)
             try:
-                if "digest" not in entry:
-                    return  # closed or read-only: nothing was stored
-                recorder.write(
-                    "append",
-                    ledger=recorder.ledger_number(ledger),
-                    automatic=ledger is recorder.automatic,
-                    call=recorder._call_for(entry),
-                    entry=module._to_json(entry),
-                )
+                if number is not None:  # else closed or read-only: nothing was stored
+                    recorder.write(
+                        "append",
+                        store="ledger",
+                        ledger=recorder.ledger_number(ledger),
+                        automatic=ledger is recorder.automatic,
+                        call=recorder._call_for(entry, "ledger"),
+                        entry=module._to_json(entry),
+                    )
             except Exception:  # noqa: BLE001
                 recorder.trouble("append")
+            return number
+
+        def append_to_project(project, entry):
+            written = project_append(project, entry)
+            try:
+                if written is not None:
+                    recorder.write(
+                        "append",
+                        store="project",
+                        run=written[0],
+                        number=written[1],
+                        automatic=False,
+                        call=recorder._call_for(entry, "project"),
+                        entry=module._to_json(entry),
+                    )
+            except Exception:  # noqa: BLE001
+                recorder.trouble("append")
+            return written
+
+        def _marked(wanted, entries, readable, *rest):
+            found = find_marked(wanted, entries, readable, *rest)
+            recorder.local.marked = ([row for row, _ in found], entries, list(readable))
+            return found
+
+        def _report_text(ledger, *given, **named):
+            recorder.local.marked = None
+            caller = sys._getframe(1).f_code.co_filename
+            fields = {"terminal": os.path.basename(caller) == "__main__.py"}
+            try:
+                text = report_text(ledger, *given, **named)
+            except BaseException as exc:
+                note("report", **fields, error=f"{type(exc).__name__}: {exc}"[:500])
+                raise
+            try:
+                call = report_signature.bind(ledger, *given, **named).arguments
+                marked, entries, listed = recorder.local.marked
+
+                def names(rows):
+                    # A project entry is known by run and number, another by its digest.
+                    held = [entries[row] for row in rows]
+                    return [[e.get("run"), e.get("seq"), e.get("digest")] for e in held]
+
+                lock = call.get("lock")
+                fields.update(
+                    project=ledger._runs is not None,
+                    filters={k: str(call[k]) for k in ("label", "script", "since") if call.get(k)},
+                    derivation=call.get("derivation"),
+                    lock=None if lock is None else lock.sha256,
+                    marked=names(marked),
+                    listed=names(listed),
+                    text=text,
+                )
+                recorder.write("report", **fields)
+            except Exception:  # noqa: BLE001
+                recorder.trouble("report")
+            finally:
+                recorder.local.marked = None
+            return text
 
         def note(event, **fields):
             # A full disk must not reach the agent's own ``with`` block.
@@ -839,6 +920,10 @@ class Recorder:
                         pass  # closed from another context: kept for the one it belongs to
                 closed(ledger)
 
+        report_signature = inspect.signature(report_text)
+        module._marked = _marked
+        project_class.append = append_to_project
+        ledger_class._report_text = _report_text
         ledger_class._append = _append
         ledger_class.__enter__ = __enter__
         ledger_class.__exit__ = __exit__
@@ -881,19 +966,26 @@ class _AfterImport(importlib.abc.MetaPathFinder):
     def __init__(self, name, callback):
         self.name = name
         self.callback = callback
+        self.asking = False
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != self.name:
+        if fullname != self.name or self.asking:
             return None
         import importlib.util
 
-        sys.meta_path.remove(self)
-        spec = importlib.util.find_spec(fullname)
+        # It stays until the import: ``python -m`` first only asks where the package is.
+        self.asking = True
+        try:
+            spec = importlib.util.find_spec(fullname)
+        finally:
+            self.asking = False
         if spec is None or spec.loader is None:
             return spec
         run, callback = spec.loader.exec_module, self.callback
 
         def exec_module(module):
+            if self in sys.meta_path:
+                sys.meta_path.remove(self)
             run(module)
             callback()
 

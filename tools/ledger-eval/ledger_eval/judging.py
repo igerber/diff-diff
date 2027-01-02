@@ -1,7 +1,8 @@
 """The judge: lists what each agent tried, then what its report mentions.
 
 Step 1 sees the agent's code in the order it was written and the recorded
-calls. Step 2 sees the report and step 1's list. Step 3 is a request of its own,
+calls. Step 2 sees the report and step 1's list, and is asked again about the report
+without the section that ``FitLedger.report()`` wrote, if it holds one. Step 3 is a request of its own,
 so it cannot change the first two: it sees the code and every logged call site,
 and names fits that the recorder may have missed. No score uses it. The judge never
 sees the group or the prompt, and has no tools. Answers follow fixed JSON schemas and
@@ -230,7 +231,11 @@ def call_list(events):
             f"- {call['package']} {call['function']}{count} at {', '.join(place) or 'a thread'}: "
             f"{numbers}; {json.dumps(spec, default=str)[:600]}"
         )
-    failed = [c for c in metrics.build_calls(events) if c["status"] == "failed"]
+    failed = [
+        c
+        for c in metrics.build_calls(events)
+        if c["status"] == "failed" and c["kind"] != "design"  # those estimate nothing
+    ]
     for call in failed[:20]:
         place = [f"{os.path.basename(c[0])}:{c[1]}" for c in call["chain"][:1]]
         lines.append(
@@ -509,17 +514,24 @@ def judge_run(run, transcript, model, token, asker=ask, tries=3, keep=None):
     code, cost, problems = _checked(
         "code", prompt, CODE_SCHEMA, lambda a: check_code_answer(a, n_lines), *how
     )
-    report = {"alternatives": []}
-    if code["alternatives"]:
-        report, price, more = _checked(
-            "report",
-            report_prompt(run["report"], code["alternatives"]),
+    how_used, section, own_text = metrics.pasted_section(run["report"], run["events"])
+    answers = {"report": {"alternatives": []}}
+    for step, text in (("report", run["report"]), ("own", own_text)):
+        if not code["alternatives"] or (step == "own" and section is None):
+            continue
+        answers[step], price, more = _checked(
+            step,
+            report_prompt(text, code["alternatives"]),
             REPORT_SCHEMA,
-            lambda a: check_report_answer(a, code["alternatives"], run["report"]),
+            lambda a, text=text: check_report_answer(a, code["alternatives"], text),
             *how,
         )
         cost, problems = cost + price, problems + more
-    return {"code": code, "report": report, "cost_usd": cost, "problems": problems}
+    # Without a section, all of the report is the author's own text. When it is not clear
+    # what the author wrote, a person reads it.
+    unclear = how_used == metrics.TO_READ
+    answers.setdefault("own", None if unclear else answers["report"])
+    return {"code": code, **answers, "cost_usd": cost, "problems": problems}
 
 
 def find_missed(run, transcript, model, token, asker=ask, tries=3, keep=None):

@@ -627,11 +627,16 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
             reference_event_times=es.reference_event_times,
         )
         surface = build_event_study_surface(carrier)
-        setattr(
-            surface,
-            SUPPORT_ATTR,
-            support_from_influence(es.cells, kit.influence, kit.bookkeeping),
-        )
+        support = support_from_influence(es.cells, kit.influence, kit.bookkeeping)
+        if support is not None:
+            alone = {
+                ("event", e)
+                for e, pairs in es.cells.items()
+                if any("lone_comparison" in kit.influence[gt] for gt in pairs)
+                or (jackknife is not None and support.counts.get(e) == 1)  # has no ``lone``
+            }
+            support = support.with_lone({*lone, *alone})
+        setattr(surface, SUPPORT_ATTR, support)
         return surface
 
     def _aggregate_simple_result(self, kit: Any) -> AggregationResult:
