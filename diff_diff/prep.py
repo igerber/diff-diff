@@ -1451,6 +1451,28 @@ def trim_weights(
 # ---------------------------------------------------------------------------
 
 
+def _srs_mean_variance(
+    weights: np.ndarray, y: np.ndarray, y_bar: float, n_valid: int, counts: bool
+) -> float:
+    """Variance of a weighted mean under simple random sampling.
+
+    ``counts``: the weights are frequencies, and this is the variance of the mean of the
+    data written out. Otherwise ``n_valid`` rows were sampled, and only the ratios of
+    their weights matter.
+    """
+    spread = (y - y_bar) ** 2
+    if counts:
+        weights = np.rint(weights)  # the counts of the design
+        n_obs = float(np.sum(weights))
+        return float(np.sum(weights / n_obs * spread) / (n_obs - 1))
+    relative = weights.copy()
+    positive = relative[relative > 0]
+    if len(positive) > 0:
+        relative[relative > 0] = positive / positive.mean()
+    total = float(np.sum(relative))
+    return float(np.sum(relative * spread) / (total**2) * n_valid / (n_valid - 1))
+
+
 def _cell_mean_variance(
     y_full: np.ndarray,
     full_resolved: ResolvedSurveyDesign,
@@ -1506,6 +1528,9 @@ def _cell_mean_variance(
     w_valid = w_cell * valid.astype(np.float64)
     y_clean = np.where(valid, y_cell, 0.0)
     sum_w = float(np.sum(w_valid))
+    # A frequency weight stands for that many observations, rounded as in the design
+    counts = full_resolved.weight_type == "fweight"
+    n_obs = float(np.sum(np.rint(w_valid))) if counts else n_valid
 
     if sum_w <= 0:
         return np.nan, np.nan, n_valid, False
@@ -1516,14 +1541,8 @@ def _cell_mean_variance(
     # Normalize positive weights to mean=1 so fallback is scale-invariant
     # (replicate designs preserve raw weight scale per survey.py:L189-240)
     used_srs = False
-    if n_valid < min_n:
-        w_norm = w_valid.copy()
-        w_pos = w_norm[w_norm > 0]
-        if len(w_pos) > 0:
-            w_norm[w_norm > 0] = w_pos / w_pos.mean()
-        sum_wn = float(np.sum(w_norm))
-        resid_sq = w_norm * (y_clean - y_bar) ** 2
-        variance = float(np.sum(resid_sq) / (sum_wn**2) * n_valid / (n_valid - 1))
+    if n_obs < min_n:
+        variance = _srs_mean_variance(w_valid, y_clean, y_bar, n_valid, counts)
         return y_bar, max(variance, 0.0), n_valid, True
 
     # Full-design domain estimation: construct full-length psi with zeros
@@ -1548,13 +1567,7 @@ def _cell_mean_variance(
 
     # SRS fallback when design-based variance is unidentifiable
     if np.isnan(variance):
-        w_norm = w_valid.copy()
-        w_pos = w_norm[w_norm > 0]
-        if len(w_pos) > 0:
-            w_norm[w_norm > 0] = w_pos / w_pos.mean()
-        sum_wn = float(np.sum(w_norm))
-        resid_sq = w_norm * (y_clean - y_bar) ** 2
-        variance = float(np.sum(resid_sq) / (sum_wn**2) * n_valid / (n_valid - 1))
+        variance = _srs_mean_variance(w_valid, y_clean, y_bar, n_valid, counts)
         used_srs = True
 
     return y_bar, max(float(variance), 0.0), n_valid, used_srs
@@ -1605,7 +1618,9 @@ def aggregate_survey(
         (no SE/precision columns).
     min_n : int, default 2
         Minimum respondents per cell. Cells below this threshold use
-        simple random sampling variance as a fallback.
+        simple random sampling variance as a fallback. Frequency weights
+        (``weight_type="fweight"``) count as that many respondents, here
+        and in the fallback; ``cell_n`` reports stored rows.
     lonely_psu : str, optional
         Override the survey design's ``lonely_psu`` setting for within-cell
         computation. One of ``"remove"``, ``"certainty"``, ``"adjust"``.
