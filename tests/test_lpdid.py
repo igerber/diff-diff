@@ -2500,14 +2500,35 @@ class TestLPDiDSurvey:
         df = self._panel_with_absent_psus()
         late = df["stratum"].eq(9) & df["time"].eq(5)
         df.loc[late, "treat"] = 0  # stratum 9 enters in period 6
-        df["control"] = df["stratum"].ge(10).astype(float)
-        df.loc[df["stratum"].lt(9), "control"] = 1.0
+        df.loc[df["stratum"].eq(19), "w"] = 0.0
         design = SurveyDesign(weights="w", strata="stratum", psu="psu")
-        kept = df[~(df["stratum"].ge(10) & df["time"].eq(7))]
-        with pytest.warns(UserWarning, match="no clean control"):
-            res = LPDiD(pre_window=2, post_window=2).fit(kept, survey_design=design, **_FIT_KW)
-        row = res.to_dataframe("event_study").set_index("event_time").loc[1]
-        assert np.isfinite(row["se"]) and row["df"] == 20
+        never = df["stratum"].ge(10) & df["time"].eq(7)
+        rows = []
+        # The controls of period 7 that are left have weight zero, or there are none
+        for gone in (never & df["stratum"].ne(19), never):
+            with pytest.warns(UserWarning, match="no clean control"):
+                res = LPDiD(pre_window=2, post_window=2).fit(
+                    df[~gone], survey_design=design, **_FIT_KW
+                )
+            rows.append(res.to_dataframe("event_study").set_index("event_time").loc[1])
+        for column in ("att", "se", "df"):
+            assert rows[0][column] == pytest.approx(rows[1][column], rel=1e-10), column
+        assert np.isfinite(rows[0]["se"]) and rows[0]["df"] == 20
+
+    def test_labels_above_2_53_stay_apart_in_a_panel_with_gaps(self):
+        df = self._panel_with_absent_psus()
+        df = df[~(df["unit"].eq(159) & df["time"].eq(3))]  # a gap inside one unit's periods
+        fits = []
+        for offset in (0, 2**53):
+            shifted = df.assign(psu=df["psu"] + offset, stratum=df["stratum"] + offset)
+            design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+            fits.append(
+                LPDiD(pre_window=2, post_window=2).fit(shifted, survey_design=design, **_FIT_KW)
+            )
+        pd.testing.assert_frame_equal(
+            fits[0].to_dataframe("event_study"), fits[1].to_dataframe("event_study")
+        )
+        assert fits[0].se == fits[1].se
 
     def test_pooled_window_keeps_absent_psus(self):
         df = self._panel_with_absent_psus()

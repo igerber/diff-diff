@@ -277,6 +277,14 @@ class LPDiD(BaseEstimator):
                 ],
                 ignore_index=True,
             )
+            # The gap rows have no labels. As missing values in an integer column they would turn
+            # it into floats, where labels above 2**53 can become equal.
+            labels = {wn["_cluster"]}
+            if survey_design is not None:
+                labels |= {survey_design.strata, survey_design.psu} & set(panel.columns)
+            for column in labels - {unit, time, outcome, *(covariates or [])}:
+                if pd.api.types.is_integer_dtype(panel[column]):
+                    panel[column] = panel[column].astype(object)
             panel = grid.merge(panel, on=[unit, time], how="left")
             panel[wn["_observed"]] = panel[wn["_observed"]].fillna(False).astype(bool)
             panel = panel.sort_values([unit, time]).reset_index(drop=True)
