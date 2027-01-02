@@ -7164,12 +7164,17 @@ per-side and comb chains.
   its neighbors everywhere, the first-stage SE is exactly zero and its inference is
   NaN. The weak-first-stage warning also fires when the conventional jump is only
   rounding error, which the robust CI does not show in every fit. Under DATA-DRIVEN
-  bandwidths a level of 0 can make the ratio of
-  a fuzzy pilot undefined (`tau_T == 0`); a pilot bandwidth that is not
-  finite then fails closed with the targeted "non-finite pilot bandwidth"
-  error (documented deviation; R flows Inf/NaN through selection into opaque
-  downstream errors). The pilots do not subtract the level. When selection
-  succeeds, the final fit treats a flat window as above.
+  bandwidths each side's pilot fit divides by a derivative of that side's
+  take-up (`tau_T`), which is zero when its take-up is constant in the pilot
+  window: exactly for a level of 0, up to rounding for other levels. The port
+  then refuses the selection with a `ValueError` (documented deviation; R
+  divides, which gives opaque errors or a bandwidth that rounding decides).
+  With the same level on both sides the window shows no jump to divide by,
+  although the population can have one. If
+  only one side is flat, or the two levels differ, the jump can exist, and
+  `sharpbw=True` selects without take-up. A side that is flat over its whole
+  range switches to that by itself (`perf_comp`). When selection succeeds, the
+  final fit treats a flat window as above.
 - **Deviation from R:** `sharpbw=True` on a SHARP fit warns and is
   ignored (R ignores it silently); on manual-bandwidth fuzzy fits it is
   a silent no-op in both implementations (selection is skipped).
