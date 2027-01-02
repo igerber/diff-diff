@@ -12,6 +12,7 @@ import pytest
 from diff_diff import CallawaySantAnna, DMLDiD
 from diff_diff._reporting_helpers import describe_target_parameter
 from diff_diff.bootstrap_chunking import effective_weight_backend
+from diff_diff.bootstrap_utils import generate_bootstrap_weights_batch
 from diff_diff.mmm import to_pymc_marketing_lift_test
 from tests.conftest import assert_nan_inference
 
@@ -308,6 +309,42 @@ class TestTotal:
                 conf_int=(total.conf_int_lower[0], total.conf_int_upper[0]),
             )
         )
+
+    @pytest.mark.parametrize("estimator", [CallawaySantAnna, DMLDiD])
+    def test_clustered_bootstrap_by_hand(self, unbalanced, estimator):
+        """The fit's draws, one per cluster, applied to the cluster sums of the influence."""
+        codes = np.random.default_rng(8).permutation(120) % 24  # five units each, scattered
+        data = unbalanced.assign(region=[f"r{codes[u]:02d}" for u in unbalanced.unit])
+        params = dict(cluster="region", n_bootstrap=199, seed=4)
+        covariates = ["x"] if estimator is DMLDiD else None
+        res = _fit(data, estimator, covariates=covariates, **params)
+        total = _agg(res, "total")
+        kit = res._aggregation_kit
+        cells, count = _post(res), total.n[0]
+        average = _total_by_hand(cells) / count
+        units = np.sort(data.unit.unique())
+        psi = pd.Series(0.0, index=units)
+        for gt, cell in cells.items():
+            info, n = kit.influence[gt], cell["n_treated"]
+            treated, control = units[info["treated_idx"]], units[info["control_idx"]]
+            psi[treated] += (n * info["treated_inf"] + cell["effect"] - average) / count
+            psi[control] += n * info["control_inf"] / count
+        # The draws are in the order in which the clusters appear.
+        sums = psi.groupby(codes[units], sort=False).sum().to_numpy()
+        sides = data.groupby("region").g.agg([lambda g: (g > 0).any(), lambda g: (g == 0).any()])
+        assert (sides.sum() >= 2).all()
+        rng = np.random.default_rng()
+        rng.bit_generator.state = kit.bootstrap.bitgen_state
+        weights = generate_bootstrap_weights_batch(199, 24, "rademacher", rng)
+        weights = (weights - weights.mean(axis=1, keepdims=True)) * np.sqrt(24 / 23)
+        draws = count * (average + weights @ sums)
+        below = np.mean(draws <= 0)
+        assert total.att[0] == pytest.approx(count * average, rel=1e-12)
+        assert total.se[0] == pytest.approx(np.std(draws, ddof=1), rel=1e-10)
+        assert total.conf_int_lower[0] == pytest.approx(np.percentile(draws, 2.5), rel=1e-10)
+        assert total.conf_int_upper[0] == pytest.approx(np.percentile(draws, 97.5), rel=1e-10)
+        assert total.p_value[0] == pytest.approx(max(2 * below, 1 / 200))
+        assert np.isnan(total.df[0])
 
     def test_bootstrap_that_cannot_be_replayed_is_refused(self, unbalanced, balanced):
         other = "numpy" if effective_weight_backend() == "rust" else "rust"

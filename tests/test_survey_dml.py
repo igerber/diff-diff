@@ -416,10 +416,12 @@ class TestClusterWiring:
         np.testing.assert_allclose(r_cluster.att, r_design.att, rtol=1e-12)
         np.testing.assert_allclose(r_cluster.se, r_design.se, rtol=1e-12)
 
-    def test_identity_psu_bare_cluster_bit_identical_on_complete_panel(self, panel_df, panel_plain):
+    def test_identity_psu_bare_cluster_keeps_the_estimate_on_complete_panel(
+        self, panel_df, panel_plain
+    ):
         # Identity PSU (cluster == unit) on a fully complete panel: folds
         # stay stratified (predicate's coarser-than-unit conjunct), kernels
-        # stay unweighted, aggregation masses coincide -> bit-identical.
+        # stay unweighted, aggregation masses coincide -> the same estimate.
         res = _fit(panel_df, cluster="unit")
         assert res.att == panel_plain.att
         # The SE deliberately moves: identity-PSU CR1 carries the
