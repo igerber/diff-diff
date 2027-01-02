@@ -10,7 +10,7 @@
 - **`ContinuousDiD`: a cohort with one stored treated unit of frequency above 1 has no standard
   errors**, with a warning, for every estimate it enters, also with weights only. Identical copies do
   not show how treated units vary; the fit reported a standard error from the controls alone. This
-  holds without a named `psu`, and not for a unit in a census stratum. With one stored control,
-  estimates that use the control mean still have no standard error. The other slopes can have none, or
+  holds without a named `psu`, and not for a unit in a census stratum. With one stored control
+  outside such a stratum, estimates that use the control mean still have no standard error. The other slopes can have none, or
   another one than in the written-out data, when there are few treated units. The methodology registry
   lists all exceptions.

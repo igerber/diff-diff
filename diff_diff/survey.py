@@ -116,8 +116,7 @@ class SurveyDesign:
         A frequency is a whole number of identical copies of the row. Without
         ``psu`` (or an estimator's ``cluster=``) each copy is a sampling unit,
         as in the data written out; a named PSU holds all copies of its rows.
-        ``fpc`` then counts copies, not stored rows. ``ContinuousDiD`` counts
-        stored units with ``strata`` or ``fpc``.
+        ``fpc`` then counts copies, not stored rows.
     nest : bool, default False
         Whether PSU IDs are nested within strata (i.e., PSU IDs may repeat
         across strata). If True, PSU IDs are made unique by combining with
