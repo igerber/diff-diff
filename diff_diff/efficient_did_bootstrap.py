@@ -206,9 +206,12 @@ class EfficientDiDBootstrapMixin:
             # ``_validate_and_build_cluster_mapping`` (n_clusters≥2 at fit-time)
             # and the unit path is protected by the balanced-panel validator;
             # only the survey-PSU branch reaches the bootstrap with <2 PSUs.
-            if len(psu_ids) < 2:
+            _copies = getattr(design, "psu_copies", None)
+            # Frequency weights: every copy of a unit is a PSU
+            _n_sampled = len(psu_ids) if _copies is None else int(np.sum(_copies))
+            if _n_sampled < 2:
                 warnings.warn(
-                    f"Survey-PSU bootstrap with n_psu={len(psu_ids)} (<2 "
+                    f"Survey-PSU bootstrap with n_psu={_n_sampled} (<2 "
                     "independent PSUs) produces degenerate variance from BLAS "
                     "roundoff; returning NaN SE.",
                     UserWarning,
@@ -285,8 +288,11 @@ class EfficientDiDBootstrapMixin:
         if design is not None:
             _fpc = getattr(design, "fpc", None)
             _n_psu = len(psu_ids)  # bound above in the survey branch
-            _backend_independent = design.strata is not None or (
-                _fpc is not None and _n_psu / _fpc[0] >= 1.0
+            # Draws for PSUs that stand for several copies always come from NumPy.
+            _backend_independent = (
+                design.strata is not None
+                or getattr(design, "psu_copies", None) is not None
+                or (_fpc is not None and _n_psu / _fpc[0] >= 1.0)
             )
         replay_backend = "portable" if _backend_independent else effective_weight_backend()
 

@@ -1193,6 +1193,16 @@ estimation. The depth of support varies by estimator and variance method:
 - **Full (method-specific)**: ``SyntheticDiD`` supports strata/PSU/FPC on all three variance methods via method-specific survey paths — see the note below and the ``Note (survey support matrix)`` in the *SyntheticDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>`
 - **pweight only** (Weights column): Only ``pweight`` accepted; ``fweight``/``aweight`` raise an error
 - **Diagnostic**: Weighted descriptive statistics only (no inference)
+
+Frequency weights (``weight_type="fweight"``) count each copy of a row as a sampling unit, so for the
+same fitted model the analytical standard errors are those of the data written out. Two estimators can fit a
+different model to the written-out data, because they tune on stored units: ``EfficientDiD`` with covariates,
+and ``ContinuousDiD`` with its default knots and dose grid. *Weight Type Effects on Inference* in the
+:doc:`Methodology Registry </methodology/REGISTRY>` lists these and other exceptions. With weights only, the bootstrap standard errors of
+``SunAbraham`` can differ slightly from those of the written-out data, by about 1% with 40 units. Name a
+``psu`` or ``cluster`` to keep all copies of its rows together. ``ContinuousDiD`` does not do this yet with
+``strata`` or ``fpc``.
+
 - **--**: Not supported
 
 .. note::

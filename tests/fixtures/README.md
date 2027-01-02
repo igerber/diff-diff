@@ -206,6 +206,17 @@ rewrote their inference leaves after its `--check` had reproduced every arm on t
 pre-fix source under both backends. The SE moves are `sqrt(40/39)` (+1.3%, 40 clusters)
 and `sqrt(120/119)` (+0.4%, 120 units). No other arm moved.
 
+**EfficientDiD covariance divisor re-baseline
+(`provenance.rebaselines["EfficientDiD.covariance_divisor"]`).** Without
+covariates, the within-group covariances behind the efficient weights no longer
+depend on the unit of `pweight` and `aweight`. Only the arms with unequal survey
+weights moved, in the analytic and both bootstrap sections: point estimates by at
+most 0.002 standard errors, standard errors by at most 0.07%.
+`tests/_recapture_v4_edid_oracles.py --check` had reproduced every arm on the
+source before the change under both backends; the other arms keep their digits.
+`survey_weights_all` was written again in both bootstrap sections after the
+re-baseline above, because both changes move it.
+
 **ImputationDiD and TwoStageDiD first-stage re-baseline
 (`provenance.rebaselines["first_stage_stop"]`).** The first stage of both estimators
 now iterates further, which moves point estimates by up to about 2e-11, towards the

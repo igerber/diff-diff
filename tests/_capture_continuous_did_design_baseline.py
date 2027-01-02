@@ -20,7 +20,8 @@ per backend. The other entries stay as stored; if one moved, nothing is written:
     python -m tests._capture_continuous_did_design_baseline spline/weights/49 ...
 
 (done for issue #1445, every ``*/weights/49``, ``*/aweights/49`` and ``*/fweights/49``:
-the weights-only bootstrap centers its multipliers.)
+the weights-only bootstrap centers its multipliers; and for frequency weights that count
+every copy, ``*/fweights/0`` and ``*/fweights/49``, with the jackknife switched off.)
 
 ``tests/test_continuous_did.py::TestDesignMissingVariance`` replays the same cases.
 """

@@ -7,7 +7,7 @@ bootstrap engines.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
 
@@ -20,7 +20,7 @@ from diff_diff.utils import (
 )
 
 if TYPE_CHECKING:
-    from diff_diff.survey import ResolvedSurveyDesign
+    from diff_diff.survey import ResolvedSurveyDesign, _CopyLayout
 
 __all__ = [
     "generate_bootstrap_weights",
@@ -621,6 +621,10 @@ def generate_survey_multiplier_weights_batch(
     from every column, which reproduces the Taylor rule that centers a
     singleton PSU total at the grand mean of all PSU totals.
 
+    Under frequency weights without a named PSU every copy of a row is a PSU.
+    The multiplier of a row is then the mean of its copies' multipliers, and
+    ``n_h`` counts copies (see :func:`iter_copy_multiplier_blocks`).
+
     Parameters
     ----------
     n_bootstrap : int
@@ -646,6 +650,19 @@ def generate_survey_multiplier_weights_batch(
     """
     psu = resolved_survey.psu
     strata = resolved_survey.strata
+
+    if getattr(resolved_survey, "psu_copies", None) is not None:
+        psu_ids, blocks = iter_copy_multiplier_blocks(
+            n_bootstrap,
+            resolved_survey,
+            weight_type,
+            rng,
+            block_size=max(n_bootstrap, 1),
+            center_unstratified=center_unstratified,
+        )
+        # One block holds all draws (none without draws)
+        weights = next((block for _, block in blocks), np.empty((0, len(psu_ids))))
+        return weights, psu_ids
 
     if psu is None:
         # Each observation is its own PSU
@@ -692,6 +709,94 @@ def generate_survey_multiplier_weights_batch(
         _groups=groups if strata is not None else None,
     )
     return weights, psu_ids
+
+
+def _sum_of_multipliers(
+    copies: np.ndarray, weight_type: str, rng: np.random.Generator
+) -> np.ndarray:
+    """One draw, by PSU, of the sum of ``copies`` independent multipliers.
+
+    The sum is drawn from its own distribution, so the cost does not grow with the
+    number of copies. From ``2**53`` copies on, which float64 no longer counts one by
+    one, it is a normal draw with the same variance.
+    """
+    many = copies > 2.0**53
+    counts = np.where(many, 0.0, copies).astype(np.int64)
+    if weight_type == "rademacher":
+        total = 2.0 * rng.binomial(counts, 0.5) - counts
+    elif weight_type == "mammen":
+        # Two values sqrt(5) apart with mean 0: the lower one has probability p
+        p = (np.sqrt(5) + 1) / (2 * np.sqrt(5))
+        total = -np.sqrt(5) * (rng.binomial(counts, p) - counts * p)
+    elif weight_type == "webb":
+        values = np.sqrt([1.5, 1.0, 0.5])
+        by_value = rng.multinomial(counts, np.full(6, 1 / 6))
+        total = (by_value[..., :3] - by_value[..., 3:]) @ values
+    else:
+        raise ValueError(
+            f"weight_type must be 'rademacher', 'mammen', or 'webb', got '{weight_type}'"
+        )
+    total = np.asarray(total, dtype=np.float64)
+    if many.any():
+        total[many] = np.sqrt(copies[many]) * rng.standard_normal(int(many.sum()))
+    return total
+
+
+def iter_copy_multiplier_blocks(
+    n_bootstrap: int,
+    resolved_survey: "ResolvedSurveyDesign",
+    weight_type: str,
+    rng: np.random.Generator,
+    *,
+    block_size: int,
+    center_unstratified: bool = True,
+) -> Tuple[np.ndarray, Iterator[Tuple[int, np.ndarray]]]:
+    """Multipliers of PSUs that stand for several copies (``psu_copies``), by blocks of draws.
+
+    With ``T_i`` the sum of the multipliers of the ``c_i`` copies of PSU ``i``, the PSU gets
+    ``(T_i / c_i - sum_h T / n_h) sqrt((1 - f_h) n_h / (n_h - 1))``, the mean over its
+    copies of what :func:`_center_survey_multipliers` gives each of them when the data are
+    written out. ``n_h`` is the number of copies in the stratum. Lonely copies follow the
+    same rules as lonely PSUs there.
+
+    Draws are made one after the other, so they do not depend on ``block_size``. They come
+    from NumPy on every backend. The design is checked before the first draw.
+    """
+    from diff_diff.survey import _copy_layout
+
+    layout = _copy_layout(resolved_survey)
+    copies, stratum, n_h = layout.copies, layout.psu_stratum, layout.n_h
+    psu_ids = (
+        np.arange(len(copies)) if resolved_survey.psu is None else np.unique(resolved_survey.psu)
+    )
+    present = copies > 0
+    single = layout.single[stratum] & present
+    drawn = np.where((n_h >= 2)[stratum] | single, copies, 0.0)
+    factor = np.sqrt(layout.factor)
+    raw = not center_unstratified and not layout.stratified and resolved_survey.fpc is None
+
+    def one_draw() -> np.ndarray:
+        total = _sum_of_multipliers(drawn, weight_type, rng)
+        mean = total / np.where(present, copies, 1.0)
+        if raw:
+            return mean
+        centre = np.bincount(stratum, weights=total, minlength=len(n_h)) / np.maximum(n_h, 1.0)
+        out = (mean - centre[stratum]) * factor[stratum]
+        if single.any():
+            out[single] = total[single]
+            out -= total[single].sum() / n_h.sum()
+        out[~present] = 0.0
+        return np.asarray(out)
+
+    def blocks() -> Iterator[Tuple[int, np.ndarray]]:
+        for start in range(0, n_bootstrap, block_size):
+            rows = min(block_size, n_bootstrap - start)
+            block = np.empty((rows, len(copies)), dtype=np.float64)
+            for b in range(rows):
+                block[b] = one_draw()
+            yield start, block
+
+    return psu_ids, blocks()
 
 
 def _psu_strata(resolved_survey: "ResolvedSurveyDesign", psu_ids: np.ndarray) -> np.ndarray:
@@ -949,6 +1054,67 @@ def apply_stratum_centering(
     return tensor
 
 
+def _rao_wu_resamples(layout: "_CopyLayout") -> np.ndarray:
+    """By stratum: whether the Rao-Wu bootstrap resamples its copies.
+
+    Not in a census, nor a lonely copy, unless ``lonely_psu="adjust"`` has another one to
+    pool it with.
+    """
+    pooled = layout.single if np.count_nonzero(layout.single) >= 2 else np.zeros(1, dtype=bool)
+    return np.asarray(((layout.n_h >= 2) & (layout.fraction < 1)) | pooled)
+
+
+def _rao_wu_copy_weights(
+    resolved_survey: "ResolvedSurveyDesign", rng: np.random.Generator
+) -> np.ndarray:
+    """:func:`generate_rao_wu_weights` for PSUs that stand for several copies.
+
+    ``n_h - 1`` of the stratum's ``n_h`` copies are drawn. The draws of a PSU's ``c`` copies
+    add up to a multinomial count ``r``, and the copies' mean multiplier is the PSU's.
+    """
+    from diff_diff.survey import _copy_layout
+
+    layout = _copy_layout(resolved_survey)
+    copies, n_h = layout.copies, layout.n_h
+    # Beyond this, rounding in the multinomial's probabilities loses the rare PSUs.
+    if n_h.max(initial=0.0) > 2.0**40:
+        raise ValueError(
+            "The frequency weights of a stratum add up to more than the bootstrap can draw "
+            f"({n_h.max():.3g}). Use n_bootstrap=0."
+        )
+    multiplier = np.ones(len(copies))
+    resampled = _rao_wu_resamples(layout)
+    order = np.argsort(layout.psu_stratum, kind="stable")
+    ends = np.cumsum(np.bincount(layout.psu_stratum, minlength=len(n_h)))
+    for h in np.flatnonzero(resampled & ~layout.single):
+        psus = order[ends[h - 1] if h else 0 : ends[h]]
+        psus = psus[copies[psus] > 0]
+        f_h = layout.fraction[h]
+        # 1 - sqrt(1 - f) without cancellation
+        offset = f_h / (1.0 + np.sqrt(1.0 - f_h))
+        drawn = rng.multinomial(int(n_h[h]) - 1, copies[psus] / n_h[h])
+        ratio = n_h[h] / (n_h[h] - 1)
+        multiplier[psus] = offset + (1.0 - offset) * ratio * (drawn / copies[psus])
+    lonely = np.flatnonzero(layout.single[layout.psu_stratum] & (copies > 0))
+    if len(lonely) >= 2:
+        m = len(lonely) - 1  # no FPC for pooled singletons
+        multiplier[lonely] = len(lonely) / m * rng.multinomial(m, np.full(m + 1, 1 / (m + 1)))
+    elif len(lonely) == 1:
+        _warn_single_adjusted_psu(stacklevel=4)
+    return np.asarray(resolved_survey.weights * multiplier[layout.psu_codes])
+
+
+def _warn_single_adjusted_psu(stacklevel: int) -> None:
+    warnings.warn(
+        "lonely_psu='adjust' with only 1 singleton stratum in "
+        "bootstrap: singleton PSU contributes zero variance "
+        "(same as 'remove'). At least 2 singleton strata are "
+        "needed for pooled pseudo-stratum bootstrap.",
+        UserWarning,
+        stacklevel=stacklevel,
+    )
+
+
 def generate_rao_wu_weights(
     resolved_survey: "ResolvedSurveyDesign",
     rng: np.random.Generator,
@@ -977,6 +1143,10 @@ def generate_rao_wu_weights(
     For ``lonely_psu="adjust"``, singleton PSUs are pooled into a combined
     pseudo-stratum and resampled together (no FPC scaling on pooled group).
 
+    Under frequency weights without a named PSU the copies of each row are the
+    PSUs: ``n_h`` counts copies and ``r_hi / c_hi``, the draws per copy, takes the
+    place of ``r_hi``.
+
     Parameters
     ----------
     resolved_survey : ResolvedSurveyDesign
@@ -989,6 +1159,9 @@ def generate_rao_wu_weights(
     np.ndarray
         Rescaled observation weights, shape ``(n_obs,)``.
     """
+    if getattr(resolved_survey, "psu_copies", None) is not None:
+        return _rao_wu_copy_weights(resolved_survey, rng)
+
     n_obs = len(resolved_survey.weights)
     base_weights = resolved_survey.weights
     psu = resolved_survey.psu
@@ -1081,16 +1254,7 @@ def generate_rao_wu_weights(
         else:
             # Single singleton — cannot pool, keep base weights (library-specific
             # fallback; bootstrap adjust with one singleton = remove).
-            import warnings
-
-            warnings.warn(
-                "lonely_psu='adjust' with only 1 singleton stratum in "
-                "bootstrap: singleton PSU contributes zero variance "
-                "(same as 'remove'). At least 2 singleton strata are "
-                "needed for pooled pseudo-stratum bootstrap.",
-                UserWarning,
-                stacklevel=2,
-            )
+            _warn_single_adjusted_psu(stacklevel=3)
             for mask_h, _ in _singleton_info:
                 rescaled[mask_h] = base_weights[mask_h]
 
