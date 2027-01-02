@@ -227,11 +227,11 @@ def continue_history(rng, state):
 
 def long_frame(values, first_period):
     """A (periods x units) array as a long frame with columns unit, period, y."""
-    n_periods = values.shape[0]
+    n_periods, n_units = values.shape
     return pd.DataFrame(
         {
-            "unit": np.repeat(np.arange(N_UNITS), n_periods),
-            "period": np.tile(np.arange(first_period, first_period + n_periods), N_UNITS),
+            "unit": np.repeat(np.arange(n_units), n_periods),
+            "period": np.tile(np.arange(first_period, first_period + n_periods), n_units),
             "y": values.T.ravel(),
         }
     )

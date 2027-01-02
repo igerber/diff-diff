@@ -12,6 +12,7 @@ Blair, Cooper, Coppock & Humphreys (2019). Paper reviews:
 
 import json
 import math
+import re
 import warnings
 from pathlib import Path
 
@@ -1692,3 +1693,190 @@ class TestChoosingUnitsEvidence:
                     for panel in self.PANELS
                 ]
                 assert f"   * - {size}\n     - {label}\n" + "".join(rates) in page
+
+
+class TestSteadierHalfEvidence:
+    """`Note (choosing declared units, later data)` of REGISTRY and the rules behind it."""
+
+    NEW = ("claims", "applications", "groceries", "iowa")
+
+    @pytest.fixture
+    def script(self):
+        return _import_study("treated_unit_choice")
+
+    @pytest.fixture
+    def study(self):
+        return _load_evidence(REPO_ROOT / "benchmarks" / "data" / "treated_unit_choice.json")
+
+    @classmethod
+    def cells(cls, script, cuts, false=0.05, without=None):
+        """Made-up results: the same cuts in both scorings unless ``without`` is given."""
+
+        def of(values):
+            return {
+                name: dict(counts=cut is not None, cut=cut, false_effects=false)
+                for name, cut in zip(cls.NEW, values)
+            }
+
+        return dict(zip(script.SCORINGS, (of(cuts), of(cuts if without is None else without))))
+
+    @pytest.mark.parametrize(
+        "cuts, options, advice",
+        [
+            ((0.1, 0.1, 0.1, 0.1), {}, "steadier half"),  # exactly at the limit
+            ((0.1, 0.1, 0.1, 0.099), {}, "none"),
+            ((0.1, 0.1, 0.1, 0.1), {"false": 0.075}, "steadier half"),
+            ((0.1, 0.1, 0.1, 0.1), {"false": 0.0751}, "none"),
+            ((0.3, 0.3, 0.3, 0.0), {}, "steadier half"),
+            ((0.3, 0.3, 0.3, -0.001), {}, "none"),  # one panel loses
+            ((0.2, 0.2, 0.2, 0.2), {"without": (0.05, 0.05, 0.05, 0.05)}, "none"),
+            ((0.05, 0.05, 0.05, 0.05), {"without": (0.2, 0.2, 0.2, 0.2)}, "none"),
+            ((0.2, 0.2, 0.2, None), {}, "steadier half"),
+            ((0.2, 0.2, None, None), {}, "not settled"),
+            ((0.2, 0.2, 0.2, 0.2), {"without": (0.2, 0.2, None, None)}, "not settled"),
+        ],
+    )
+    def test_decision_rules(self, script, cuts, options, advice):
+        assert script.verdict(self.cells(script, cuts, **options))["advice"] == advice
+
+    def test_recorded_decision_follows_from_the_cells(self, script, study):
+        for k in script.COUNTS:
+            cells = {
+                scoring: {name: study["cells"][f"{name}_K{k}"][scoring] for name in self.NEW}
+                for scoring in script.SCORINGS
+            }
+            assert script.verdict(cells)["advice"] == study["decision"][f"K{k}"]["advice"]
+
+    def test_a_jump_is_flagged_and_a_common_move_is_not(self, script):
+        rng = np.random.default_rng(3)
+        values = rng.normal(0, 0.1, (200, 20))
+        values[120:] += 1.0  # every market
+        assert np.nanmax(script.jumps(values)) < script.JUMP
+        values[150:154, 7] += 2.0
+        flagged = script.jumps(values) > script.JUMP
+        assert flagged[150, 7] and not np.delete(flagged, 7, axis=1).any()
+
+    def test_an_error_is_one_week_far_from_both_neighbours(self, script):
+        values = np.random.default_rng(4).normal(0, 0.1, (60, 10))
+        values[20, 3] -= 3.0
+        values[40:, 5] -= 3.0  # stays low: a change, not an error
+        assert np.argwhere(script.reporting_errors(values)).tolist() == [[20, 3]]
+
+    def test_draws_see_nothing_from_the_launch_on(self, script):
+        values = np.random.default_rng(5).normal(0, 0.1, (160, 50))
+        values[30, 3] -= 3.0
+        lists = []
+        for later in (0.0, 3.0):  # makes the week before the launch an error, or not
+            changed = values.copy()
+            changed[119, 4] -= 3.0
+            changed[120:] += np.random.default_rng(6).normal(0, 1, (40, 50)) * later
+            changed[120:, 4] -= 3.0 * (later == 0)
+            panel = dict(values=changed, errors=script.reporting_errors(changed))
+            history = script.history_of(panel, np.arange(50), 120)
+            assert history.shape == (104, 50) and history[30 - 16, 3] > -1
+            drawn, _ = script.draw_lists(history, 10, None, np.random.default_rng(7))
+            lists.append(drawn)
+        for draw in script.DRAWS:
+            np.testing.assert_array_equal(lists[0][draw], lists[1][draw])
+
+    def test_steadier_draw_takes_the_steadier_half(self, script):
+        spread = np.linspace(0.05, 1.0, 43)
+        history = np.random.default_rng(8).normal(size=(104, 43)) * spread
+        lists, _ = script.draw_lists(history, 10, [41, 42], np.random.default_rng(9))
+        assert (lists["all"][:, :2] == [41, 42]).all()
+        assert set(lists["all"].ravel()) == set(range(43))
+        half = set(lists["steadier_half"][:, 2:].ravel())
+        assert len(half) == 20 and max(half) < 26
+
+    def test_table_and_figures(self, study):
+        text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
+        labels = dict(all_dates="all eligible dates", without_flagged="without flagged dates")
+        keys = ("cut", "power", "false_effects", "false_effects_all")
+        for size in (5, 10, 20):
+            for scoring, label in labels.items():
+                start = f"  | {size} | {label} | "
+                (row,) = [line for line in text.splitlines() if line.startswith(start)]
+                quoted = row[len(start) :].rstrip(" |").split(" | ")
+                for panel, cell in zip(self.NEW + ("claims_old", "iowa_old"), quoted, strict=True):
+                    found = study["cells"][f"{panel}_K{size}"][scoring]
+                    values = [float(v) for v in re.findall(r"-?\d+", cell)]
+                    expected = [100 * found[key] for key in keys]
+                    assert values == pytest.approx(expected, abs=0.51), (panel, size, scoring)
+        decision = [study["decision"][f"K{k}"] for k in (5, 10, 20)]
+        assert [d["advice"] for d in decision] == ["steadier half", "steadier half", "none"]
+        cuts = [f"{100 * d['all_dates']['cut']:.1f}%" for d in decision]
+        assert f"The average cut was {cuts[0]}, {cuts[1]} and {cuts[2]}." in text
+        for key, words in (("false_effects", "had"), ("false_effects_all", "against")):
+            rates = [
+                f"{100 * study['cells'][f'claims_K{k}']['all_dates'][key]:.1f}%"
+                for k in (5, 10, 20)
+            ]
+            assert f"{words} {rates[0]}, {rates[1]} and {rates[2]}" in text
+        meta = study["meta"]
+        assert f"{meta['library_fits']:,} library fits and {meta['diagnose_design_runs']}" in text
+        for key in ("library_fits", "diagnose_design"):
+            assert meta[f"largest_difference_from_{key}"] < 1e-9
+
+    def test_figures_of_the_api_page(self, study):
+        page = (REPO_ROOT / "docs" / "api" / "design.rst").read_text(encoding="utf-8")
+        words = " ".join(page.split())
+        cuts = [100 * study["decision"][f"K{k}"]["all_dates"]["cut"] for k in (5, 10)]
+        assert f"by {cuts[0]:.0f}% on average with 5 markets and by {cuts[1]:.0f}% with 10" in words
+        cell = study["cells"]["claims_K10"]["all_dates"]
+        assert (
+            f"{100 * cell['false_effects']:.0f}% of the time with 10 markets from the steadier half, "
+            f"against {100 * cell['false_effects_all']:.0f}% with a draw from all states" in words
+        )
+
+    def test_a_source_without_launch_dates_leaves_the_others_scored(self, script, capsys):
+        rng = np.random.default_rng(10)
+        weeks = pd.date_range("2022-01-01", periods=150, freq="7D")
+        names = ["CA", "NY", *(f"S{i}" for i in range(40))]
+        full = pd.DataFrame(np.exp(rng.normal(size=(150, 42))), index=weeks, columns=names)
+        # One week short of a launch date, and too short for any comparison.
+        tables = {"claims": full, "groceries": full[:107], "applications": full[:15]}
+        panels = {name: script.prepare(name, table) for name, table in tables.items()}
+        script.print_events(tables, panels)
+        assert capsys.readouterr().out.count("42 markets, 0 launch dates") == 2
+        tasks = script.build_tasks(panels)
+        sample = script.validation_sample(tasks)
+        assert {task[0] for task in tasks} == {"claims"}
+        assert {task[2] for task in sample} == set(script.COUNTS)
+        script.set_panels(panels)
+        cell, cuts = script.summarize("groceries", 5, {})
+        assert cuts == {} and not any(cell[scoring]["counts"] for scoring in script.SCORINGS)
+        assert script.validation_sample([]) == []
+
+    def test_every_list_has_the_requested_size(self, script):
+        history = np.random.default_rng(11).normal(size=(104, 38))
+        lists, _ = script.draw_lists(history, 20, [0, 1], np.random.default_rng(12))
+        assert {found.shape for found in lists.values()} == {(script.LISTS, 20)}
+        with pytest.raises(ValueError, match="17 markets cannot fill 18 open places"):
+            script.draw_lists(history[:, :37], 20, [0, 1], np.random.default_rng(12))
+
+    def test_the_census_period_of_14_days_becomes_two_weeks(self, script):
+        weeks = pd.MultiIndex.from_tuples(
+            [(2020, 51), (2020, 52), (2021, 1)], names=["Year", "Week"]
+        )
+        table = pd.DataFrame({"CA": [7.0, 6.0, 10.0], "NY": [4.0, 3.0, 7.0]}, index=weeks)
+        found = script.split_long_week(table)
+        assert list(found.index) == [(2020, 51), (2020, 52), (2020, 53), (2021, 1)]
+        assert found["CA"].tolist() == [7.0, 3.0, 3.0, 10.0]
+        assert found["NY"].tolist() == [4.0, 1.5, 1.5, 7.0]
+        pd.testing.assert_frame_equal(script.split_long_week(table[:1]), table[:1])
+        with pytest.raises(ValueError, match="week 53"):
+            script.split_long_week(found)
+
+    def test_no_launch_between_the_two_halves_of_a_period(self, script):
+        names = ["CA", "NY", *(f"S{i}" for i in range(20))]
+        weeks = pd.MultiIndex.from_tuples(
+            [(year, week) for year in range(2018, 2022) for week in range(1, 53)],
+            names=["Year", "Week"],
+        )
+        values = np.exp(np.random.default_rng(13).normal(size=(len(weeks), 22)))
+        # Start so that a launch falls on the second half: 104 weeks and two steps before it.
+        table = script.split_long_week(pd.DataFrame(values, index=weeks, columns=names))[40:]
+        between = table.index.get_loc((2020, 53))
+        assert (between - script.HISTORY) % script.STEPS["applications"] == 0
+        launches = script.prepare("applications", table)["launches"]
+        assert between not in launches and {between - 6, between + 6} <= set(launches)

@@ -531,10 +531,22 @@ often a 5% test finds an effect that is not there:
      - 4%
      - 17%
 
-So decide first how many markets, and fill the open places at random. If the test has to stay small, settle
-on one of the two other ways before seeing results. :doc:`/tutorials/40_choosing_markets`
-works through this on real data, and the `Methodology Registry
-<../methodology/REGISTRY.html#choosing-declared-units>`__ has the full results.
+We then tested the steadier half on data that the first comparison had not used: recent claims, business applications
+and grocery sales by state, and recent spirits sales in Iowa. Among lists that pass both size checks, on launch dates
+where both draws had such a list, and compared with a draw from all markets, it cut the lift you'd need by 14% on
+average with 5 markets and by 13% with 10, and it helped in all four. With 20 it gained nothing on average. Leaving
+out launch dates at which some market moved unusually far from the others, as after a hurricane, hardly changed this.
+In the recent claims, though, a 5% test found an effect that is not there 9% of the time with 10 markets from the
+steadier half, against 5% with a draw from all states. We tested only 5, 10 and 20 markets, and counted every week
+before a launch as known, while real figures often arrive later.
+
+So decide first how many markets, and fill the open places at random from all of them. If the test has to stay small, such as
+the 5 and 10 markets we tested, settle before seeing results on a random draw from the steadier half, or on a search judged on
+held-back weeks. Check the false effects on your own history, and remember that the result then describes
+the markets on the list: your must-haves and steadier ones. :doc:`/tutorials/40_choosing_markets`
+works through this on real data. The Methodology Registry has the full results of the `first
+<../methodology/REGISTRY.html#choosing-declared-units>`__ and the `second comparison
+<../methodology/REGISTRY.html#choosing-declared-units-later-data>`__.
 
 diagnose_design
 ---------------

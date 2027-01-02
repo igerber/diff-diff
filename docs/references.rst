@@ -444,6 +444,14 @@ Design Diagnosis
 
   Source of the advice to choose units on one part of the history and evaluate the choice on another.
 
+- **U.S. Census Bureau.** "Business Formation Statistics, weekly business applications by state." https://www.census.gov/econ/bfs/
+
+  One of the panels in the library's study of drawing units from the steadier half (``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``).
+
+- **U.S. Department of Agriculture, Economic Research Service.** "Weekly Retail Food Sales." https://www.ers.usda.gov/data-products/weekly-retail-food-sales
+
+  Grocery sales by state, used in the same study.
+
 - **Daw, J. R., & Hatfield, L. A. (2018).** "Matching and Regression to the Mean in Difference-in-Differences Analysis." *Health Services Research*, 53(6), 4138-4156. https://doi.org/10.1111/1475-6773.12993
 
   Shows that selecting units on pre-period outcome levels can bias difference-in-differences through regression to the mean. Motivates ``recent_gap`` of ``diagnose_design(treated_units=...)``, which is a library description and not taken from the paper.

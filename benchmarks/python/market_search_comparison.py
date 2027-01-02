@@ -198,13 +198,13 @@ def placebo_changes(kind, history):
 
 def raw_statistics(kind, changes, lists):
     """Estimate and unscaled standard error, dates x lists."""
-    k = lists.shape[1]
+    k, n = lists.shape[1], changes.shape[1]
     x = changes - changes.mean(axis=1, keepdims=True)
-    member = np.zeros((len(lists), N))
+    member = np.zeros((len(lists), n))
     np.put_along_axis(member, lists, 1.0, axis=1)
     total, squares = x.sum(axis=1)[:, None], (x**2).sum(axis=1)[:, None]
     mine, mine2 = x @ member.T, (x**2) @ member.T
-    rest = N - k
+    rest = n - k
     within = mine2 - mine**2 / k
     within_rest = (squares - mine2) - (total - mine) ** 2 / rest
     a, b = (k * (k - 1), rest * (rest - 1)) if kind == "twfe_bm" else (k**2, rest**2)
@@ -215,13 +215,13 @@ def raw_statistics(kind, changes, lists):
 
 
 @lru_cache(maxsize=None)
-def constants(kind, k):
+def constants(kind, k, n=N):
     """Scale of the standard error and critical value: they depend on the layout only."""
     found = []
     for seed in range(4):
         rng = np.random.default_rng(seed)
-        window = rng.normal(size=(N_PRE + N_POST, N)) * rng.uniform(0.5, 2.0, N)
-        treated = np.sort(rng.choice(N, k, replace=False))
+        window = rng.normal(size=(N_PRE + N_POST, n)) * rng.uniform(0.5, 2.0, n)
+        treated = np.sort(rng.choice(n, k, replace=False))
         att, se, low, high = library_fit(kind, window, treated)
         row = changes_of(kind, window[:N_PRE], window[N_PRE:])[None]
         estimate, raw = raw_statistics(kind, row, treated[None])
@@ -234,7 +234,7 @@ def constants(kind, k):
 
 def intervals(kind, changes, lists):
     """Estimate and half width of the 95% interval, dates x lists."""
-    scale, critical = constants(kind, lists.shape[1])
+    scale, critical = constants(kind, lists.shape[1], changes.shape[1])
     estimate, raw = raw_statistics(kind, changes, lists)
     return estimate, critical * scale * raw
 
@@ -262,7 +262,7 @@ def units_check(kind, changes, k, seed):
     for i in range(DRAWS):
         rng = np.random.default_rng(seeds.integers(0, 2**31))
         dates[i] = rng.integers(len(changes))
-        lists[i] = rng.choice(N, size=k, replace=False)
+        lists[i] = rng.choice(changes.shape[1], size=k, replace=False)
     rejects = 0
     for date in np.unique(dates):
         estimate, half = intervals(kind, changes[[date]], lists[dates == date])
