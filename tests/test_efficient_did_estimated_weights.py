@@ -5,6 +5,7 @@ the t reference has Welch-Satterthwaite degrees of freedom. The scores are compa
 refits of the whole estimator on the data without each block, not with the closed form.
 """
 
+import dataclasses
 import pickle
 import warnings
 
@@ -455,6 +456,86 @@ class TestSamplingBlocks:
             assert fit.se == pytest.approx(fits[0].se, rel=1e-8)
             assert fit.df_inference == pytest.approx(fits[0].df_inference, rel=1e-8)
 
+    @pytest.mark.parametrize("rho", [0.3, 0.5, 0.7, 0.9])
+    @pytest.mark.parametrize("weight", [1.0, 3.0, 0.1])
+    def test_fay_rounding_keeps_the_psus(self, rho, weight):
+        """The low factor is rounding residue of either sign once rho is taken out."""
+        from scipy.linalg import hadamard
+
+        y, cohorts = _panel(((0, 24), (4, 12), (6, 12)))
+        psu = np.arange(48) // 3
+        y = y + np.where(psu == 9, 3.0, 0.0)[:, None] * np.arange(6)  # a shock shared by a PSU
+        on = (hadamard(16)[:, 1:9][:, psu // 2].T > 0) == (psu[:, None] % 2 == 0)
+        names = [f"r{k}" for k in range(16)]
+        columns = dict(zip(names, (weight * np.where(on, 2.0 - rho, rho)).T))
+        design = SurveyDesign(
+            weights="w", replicate_weights=names, replicate_method="Fay", fay_rho=rho
+        )
+        df = _frame(y, cohorts, w=np.full(48, weight), p=psu, **columns)
+        res, clustered = _fit(df, survey_design=design), _fit(df, cluster="p")
+        blocks = res._aggregation_kit.bookkeeping["estimated_weights"].blocks
+        assert np.array_equal(blocks[:, None] == blocks, psu[:, None] == psu)
+        for cell, psi in clustered.influence_functions.items():
+            np.testing.assert_allclose(res.influence_functions[cell], psi, rtol=1e-7, atol=1e-9)
+
+    def test_jkn_scales_belong_to_the_psu_left_out(self):
+        """In a stratum of two PSUs both replicates change both of them equally."""
+        y, cohorts = _panel(((0, 22), (4, 22)))
+        psu = np.arange(44) % 22
+        stratum = (psu >= 2).astype(int)
+        y = y * np.where(stratum == 0, 5.0, 1.0)[:, None]
+        sizes = np.array([2, 20])
+        of_column = np.repeat([0, 1], sizes)
+        n_h = sizes[of_column]
+        same = stratum[:, None] == of_column
+        replicates = np.where(same, (psu[:, None] != np.arange(22)) * n_h / (n_h - 1.0), 1.0)
+        scales = np.r_[0.05, 0.5, np.full(20, 0.95)]
+        names = [f"r{k}" for k in range(22)]
+        fits = []
+        for order in (np.arange(22), np.r_[1, 0, 2:22]):
+            design = SurveyDesign(
+                weights="w",
+                replicate_weights=names,
+                replicate_method="JKn",
+                replicate_strata=list(of_column[order]),
+                replicate_rscales=list(scales[order]),
+            )
+            columns = dict(zip(names, replicates[:, order].T))
+            fits.append(_fit(_frame(y, cohorts, w=np.ones(44), **columns), survey_design=design))
+        a, b = fits
+        assert a.df_inference == pytest.approx(b.df_inference, rel=1e-10)
+        assert a.conf_int == pytest.approx(b.conf_int, rel=1e-10)
+        # The terms of the replicate variance, one per PSU, by hand
+        kit = a._aggregation_kit.bookkeeping["estimated_weights"]
+        psi = a.influence_functions[4, 5]
+        shift = replicates.T @ psi - psi.sum()
+        terms = np.bincount(of_column, scales * shift**2)
+        by_stratum = terms.sum() ** 2 / np.sum(terms**2 / (sizes - 1))
+        one_cohort = dataclasses.replace(kit, cohorts=np.zeros(44))
+        assert one_cohort.df(psi, [(4, 5)], np.inf) == pytest.approx(by_stratum, rel=1e-8)
+
+    @pytest.mark.parametrize("method", ["JK1", "JKn"])
+    def test_units_that_no_replicate_moves_do_not_count(self, method):
+        """Four sampled treated units and sixteen drawn with certainty."""
+        y, cohorts = _panel(((0, 40), (4, 20)))
+        sampled = np.arange(44)
+        replicates = np.ones((60, 44))
+        replicates[:44] = 44 / 43
+        replicates[sampled, sampled] = 0.0
+        names = [f"r{k}" for k in range(44)]
+        extra = {"replicate_strata": [0] * 44} if method == "JKn" else {}
+        design = SurveyDesign(
+            weights="w", replicate_weights=names, replicate_method=method, **extra
+        )
+        df = _frame(y, cohorts, w=np.ones(60), **dict(zip(names, replicates.T)))
+        res, told = _report(EfficientDiD().fit, df, **KW, survey_design=design, store_eif=True)
+        assert len(told) == 1 and "only 4 units in cohort 4" in told[0]
+        weights = res._aggregation_kit.bookkeeping["estimated_weights"]
+        psi = res.influence_functions[4, 5]
+        changed = np.where(np.arange(60) >= 44, 5.0 * psi, psi)
+        df_of = res.group_time_effects[4, 5]["df_used"]
+        assert weights.df(changed, [(4, 5)], np.inf) == pytest.approx(df_of, rel=1e-10)
+
     @pytest.mark.parametrize("fpc, scale", [(False, 1.0), (True, 1.0), (False, 0.9)])
     def test_jkn_keeps_the_limit_of_its_strata(self, fpc, scale):
         """Strata of 4 and 40 PSUs, the small one with nearly all the variance: the same
@@ -500,7 +581,8 @@ class TestSamplingBlocks:
         assert len(np.unique(blocks)) == 8
 
     def test_units_by_default(self):
-        assert np.array_equal(sampling_blocks(4, None, None), np.arange(4))
+        blocks, replicates = sampling_blocks(4, None, None)
+        assert np.array_equal(blocks, np.arange(4)) and replicates is None
 
     def test_fpc_scales_the_same_scores(self):
         y, cohorts = _panel()
@@ -774,6 +856,20 @@ class TestEdgeCases:
         y, cohorts = _panel(((0, 40), (8, 8)))
         with pytest.warns(UserWarning, match="only 8 units in cohort 8"):
             EfficientDiD().fit(_frame(y, cohorts), **KW)
+
+    @pytest.mark.parametrize("treated, warned", [(20, True), (60, False)])
+    def test_hausman_warns_with_few_units_per_event_time(self, treated, warned):
+        """30 periods, 10 of them after adoption: 20 treated units are 2 per event time."""
+        y = np.random.default_rng(0).normal(size=(200 + treated, 30))
+        df = _frame(y, np.repeat([0, 21], [200, treated]))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = EfficientDiD.hausman_pretest(df, **KW)
+        told = [str(w.message) for w in caught if "are few for a test" in str(w.message)]
+        assert result.df == 10 and np.isfinite(result.p_value)
+        assert len(told) == int(warned)
+        if warned:
+            assert "20 treated units in cohort 21" in told[0] and "10 event times" in told[0]
 
     def test_zero_omega_keeps_uniform_weights(self):
         y, cohorts = np.zeros((20, 6)), np.repeat([0, 4], 10)

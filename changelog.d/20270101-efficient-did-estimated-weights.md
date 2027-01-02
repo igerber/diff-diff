@@ -7,6 +7,9 @@
   `pt_assumption="post"`. A new warning names a cohort or control group that counts as
   fewer than ten units, clusters or PSUs: standard errors can still be too small there.
   Frequency weights without a PSU count every copy of a row as a unit here too (#1367).
+- **`EfficientDiD.hausman_pretest` warns when a cohort has fewer than five treated units (or
+  clusters) per tested event time.** There it can reject valid parallel trends far more often
+  than its level (#1508). Its result does not change.
 
 ### Fixed
 - **EfficientDiD standard errors were far too small with many pre-treatment periods and

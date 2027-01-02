@@ -43,7 +43,6 @@ from diff_diff.efficient_did_aggregation import (
     _compute_se_from_eif,
     _EfficientAggregationMixin,
     _label,
-    jackknife_strata,
     sampling_blocks,
 )
 from diff_diff.efficient_did_bootstrap import (
@@ -100,6 +99,11 @@ __all__ = ["EfficientDiD", "EfficientDiDResults", "EDiDBootstrapResults"]
 #: Fewest independent units in a group of a PT-All fit for which ``fit()`` does not warn.
 #: From the coverage simulations in REGISTRY.md.
 _FEW_UNITS = 10
+
+
+#: Treated units (or clusters) per cohort and event time below which the Hausman pretest
+#: warns: a library rule from simulations (REGISTRY.md, EfficientDiD, "Hausman pretest").
+_HAUSMAN_UNITS_PER_CONTRAST = 5
 
 
 def _warn_few_units(
@@ -1070,12 +1074,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         estimated_weights: Optional[EstimatedWeights] = None
         leave_out: Optional[LeaveOutScores] = None
         if self.pt_assumption == "all":
+            blocks, replicates = sampling_blocks(
+                n_units, unit_cluster_indices, self._unit_resolved_survey
+            )
             estimated_weights = EstimatedWeights(
                 cells=set(),
                 cohorts=unit_cohorts,
-                blocks=sampling_blocks(n_units, unit_cluster_indices, self._unit_resolved_survey),
+                blocks=blocks,
                 design=self._unit_resolved_survey,
-                jackknife=jackknife_strata(self._unit_resolved_survey),
+                replicates=replicates,
             )
             if not use_covariates:
                 leave_out = LeaveOutScores(
@@ -1777,9 +1784,14 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             }
             if reported:
                 counted, design = unit_level_weights, self._unit_resolved_survey
-                if design is not None and not design.uses_replicate_variance:
-                    # Only the PSUs that the variance uses, as for lone units
-                    counted = np.where(variance_status(design) == SAMPLED, design.weights, 0.0)
+                if design is not None:  # only the PSUs that the variance uses, as for lone units
+                    replicates = estimated_weights.replicates
+                    in_variance = (
+                        variance_status(design) == SAMPLED
+                        if replicates is None
+                        else replicates[1] > 0
+                    )
+                    counted = np.where(in_variance, design.weights, 0.0)
                 _warn_few_units(
                     sorted(reported | compared),
                     cohort_masks,
@@ -2274,6 +2286,24 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
             if effective_rank == 0:
                 return record.returned(_nan_result())
+            # The chi-square reference takes cov_delta as known. With few treated units for
+            # the number of contrasts it is not (REGISTRY, Hausman pretest).
+            sampled = np.arange(n_units) if cl_idx is None else cl_idx
+            cohort_of = unit_cohorts[row_finite]
+            sizes = {g: np.unique(sampled[cohort_of == g]).size for g in cohorts_compared}
+            smallest = min(sizes, key=lambda g: sizes[g])
+            if sizes[smallest] < _HAUSMAN_UNITS_PER_CONTRAST * effective_rank:
+                kind = "units" if cl_idx is None else "clusters"
+                warnings.warn(
+                    f"Hausman pretest: {sizes[smallest]} treated {kind} in cohort "
+                    f"{_label(smallest)} are few for a test of {effective_rank} event times. "
+                    "With fewer than "
+                    f"{_HAUSMAN_UNITS_PER_CONTRAST} per event time the test can reject valid "
+                    "parallel trends far more often than its level. Do not choose between "
+                    "pt_assumption='all' and 'post' by this result.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             reject = p_value < alpha
 
             es_details = pd.DataFrame(
