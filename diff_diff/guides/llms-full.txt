@@ -1907,7 +1907,7 @@ refit, returning a NEW object and leaving the result unchanged.
 `"event_study"` returns `EventStudyResults`; the others return
 `AggregationResult`. `"total"` is the estimator-owned total
 incremental outcome: the sum of `n_treated` x effect over the estimated
-post-treatment cells (single `target="total"` row, `n` = treated rows used).
+cells with `t >= g - anticipation` (single `target="total"` row, `n` = treated rows used).
 Without units missing from a cell it equals `n` x overall ATT; with them it does
 not, because the overall ATT weights cells by cohort size. Panel non-survey fits
 only: repeated-cross-section-routed and declared-`survey_design` fits raise

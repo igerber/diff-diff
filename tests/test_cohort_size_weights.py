@@ -310,11 +310,15 @@ class TestTotal:
             )
         )
 
+    @pytest.mark.parametrize("null", [False, True])
     @pytest.mark.parametrize("estimator", [CallawaySantAnna, DMLDiD])
-    def test_clustered_bootstrap_by_hand(self, unbalanced, estimator):
+    def test_clustered_bootstrap_by_hand(self, unbalanced, estimator, null):
         """The fit's draws, one per cluster, applied to the cluster sums of the influence."""
         codes = np.random.default_rng(8).permutation(120) % 24  # five units each, scattered
         data = unbalanced.assign(region=[f"r{codes[u]:02d}" for u in unbalanced.unit])
+        if null:  # no effect, so that the p-value is a count of draws
+            effect = np.select([data.g == 3, data.g == 4], [1.0, 3.0], 0.0)
+            data["y"] -= effect * ((data.g > 0) & (data.time >= data.g))
         params = dict(cluster="region", n_bootstrap=199, seed=4)
         covariates = ["x"] if estimator is DMLDiD else None
         res = _fit(data, estimator, covariates=covariates, **params)
@@ -338,12 +342,13 @@ class TestTotal:
         weights = generate_bootstrap_weights_batch(199, 24, "rademacher", rng)
         weights = (weights - weights.mean(axis=1, keepdims=True)) * np.sqrt(24 / 23)
         draws = count * (average + weights @ sums)
-        below = np.mean(draws <= 0)
+        tail = np.mean(draws <= 0) if average > 0 else np.mean(draws >= 0)
         assert total.att[0] == pytest.approx(count * average, rel=1e-12)
         assert total.se[0] == pytest.approx(np.std(draws, ddof=1), rel=1e-10)
         assert total.conf_int_lower[0] == pytest.approx(np.percentile(draws, 2.5), rel=1e-10)
         assert total.conf_int_upper[0] == pytest.approx(np.percentile(draws, 97.5), rel=1e-10)
-        assert total.p_value[0] == pytest.approx(max(2 * below, 1 / 200))
+        assert total.p_value[0] == pytest.approx(min(max(2 * tail, 1 / 200), 1))
+        assert (total.p_value[0] > 1 / 200) == null
         assert np.isnan(total.df[0])
 
     def test_bootstrap_that_cannot_be_replayed_is_refused(self, unbalanced, balanced):

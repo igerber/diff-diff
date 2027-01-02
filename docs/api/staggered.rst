@@ -194,8 +194,8 @@ Results container for Callaway-Sant'Anna estimation.
 
    ``aggregate()`` levels: ``'simple'``, ``'event_study'``, ``'group'``, and
    ``'total'`` - the estimator-owned total incremental outcome
-   (the sum of ``n_treated`` times effect over the estimated post-treatment
-   cells; panel non-survey fits only, consumed by :mod:`diff_diff.mmm` with no
+   (the sum of ``n_treated`` times effect over the estimated cells with
+   ``t >= g - anticipation``; panel non-survey fits only, consumed by :mod:`diff_diff.mmm` with no
    scale).
 
    The overall ATT and the event study weight each ATT(g,t) by the size of its

@@ -545,7 +545,7 @@ print(results.aggregate('event_study').to_dataframe())  # Dynamic effects
 # balance_e moves onto aggregate() too:
 print(results.aggregate('event_study', balance_e=2).to_dataframe())
 # The estimator-owned TOTAL incremental outcome (sum of n_treated x
-# effect over the post-treatment cells; single row; panel non-survey fits only):
+# effect over cells t >= g - anticipation; single row; panel non-survey fits only):
 print(results.aggregate('total').to_dataframe())
 # BOOTSTRAPPED fits: the CS, DMLDiD, and EfficientDiD recompute levels
 # (event_study/group) REPLAY the fit-time multiplier bootstrap post-fit

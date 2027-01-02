@@ -660,7 +660,7 @@ Non-adopters keep the fail-closed vocabulary error.
 units missing from some cells, the overall ATT weights cells by cohort size, so
 `C x overall` is no longer the total. There `"total"` is computed from the cells
 (`Σ n_treated x effect`) with inference of the fit's own kind: analytical, a
-bootstrap replay, or the jackknife. CS and DMLDiD bare-`cluster=` fits with
+bootstrap replay, or, on CS only, the jackknife. CS and DMLDiD bare-`cluster=` fits with
 incomplete treated cells, refused until then, are therefore ADMITTED. Analytical
 and bootstrapped fits whose kept cells use their whole cohorts keep the relay;
 CS jackknife fits always compute it from the cells, with the SE from the same

@@ -4749,8 +4749,9 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   estimates can still move through one accepted channel: PSU-cohesive
   folds (inherent to clustered cross-fitting). On a fully complete panel
   with an identity PSU the folds and point estimates are bit-identical to
-  unclustered; the standard errors carry the CR1 factor `sqrt(G/(G-1))` and
-  inference uses `G - 1` degrees of freedom. `survey_metadata` stays `None` (it is the
+  unclustered with the same `seed`; the standard errors carry the CR1 factor
+  `sqrt(G/(G-1))`, and analytical inference uses `G - 1` degrees of freedom
+  (a bootstrapped fit takes p-values and intervals from its draws). `survey_metadata` stays `None` (it is the
   DECLARED-design marker); the bare-cluster df (`n_PSU − 1`) is carried
   on `df_inference`.
 
