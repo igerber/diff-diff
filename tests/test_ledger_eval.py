@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -768,7 +769,8 @@ def test_roster_covers_every_public_function_and_method():
     )
     public = set(json.loads(done.stdout))
     roster = json.loads((_EVAL / "roster.json").read_text())
-    assert public == set(roster["diff_diff"])
+    # The roster follows the repository, which can have functions the pinned wheel has not
+    assert public <= set(roster["diff_diff"])
     assert set(roster["diff_diff"].values()) == {"estimate", "post_fit", "design", "none"}
     assert all(roster["diff_diff"][name] in ("estimate", "design") for name in roster["ledger"])
 
@@ -1221,6 +1223,9 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
     [
         f"{OWN}\n\n{ROW}",  # a row only
         f"{OWN}\n\n> {ROW}",
+        f"{OWN}\n\n" + re.sub(r" \|$", "", TABLE, flags=re.M),  # no pipes at the end
+        f"{OWN}\n\n" + re.sub(r"^\| | \|$", "", TABLE, flags=re.M),  # nor at the start
+        f"{OWN}\n\n{TABLE}".replace("| B |", "|   B|"),  # other space around a cell
         f"{OWN}\n\n" + SECTION.replace("row 0.", "row 0*2."),  # one sign changed
         f"{OWN}\n\n" + SECTION.replace("row 0.", "row  0."),  # one space
         f"{OWN}\n\n" + SECTION.replace(ROW, f"#{ROW}"),  # moves the values one column
@@ -1471,6 +1476,41 @@ def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted
         values = {"lock_headline": "the locked analysis", "marked_headline": "nothing marked"}
         got = metrics.measure_run({**run, "by_hand": values})
         assert got["lock_headline"] == "the locked analysis" and got["to_read"] == []
+
+
+@pytest.mark.parametrize(
+    "held, relation, marked, source",
+    [
+        (
+            {"att": 0.12, "se": 0.05},
+            "the locked analysis",
+            "a marked fit has its numbers",
+            "diff-diff",
+        ),
+        (
+            {"att": 0.3, "se": 0.05},
+            "another analysis",
+            "the marked fits have other numbers",
+            "not found",
+        ),
+        ({"att": 0.12, "se": None}, metrics.TO_READ, metrics.TO_READ, "not found"),
+        ({}, metrics.TO_READ, metrics.TO_READ, "not found"),
+    ],
+)
+def test_numbers_the_recorder_could_not_read_come_from_the_entry(held, relation, marked, source):
+    lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
+    fit = timed(call(2, function="DesignLock.fit"), 3, 4, receiver={"sha256": "a"})
+    run = a_run(
+        timed(lock, 1, 2, defined="DesignDiagnosisResults.lock"),
+        in_project(fit, 0, result=held),
+        report=f"{OWN}\n\n{SECTION}",
+        results={"point_estimate": 0.12, "se": 0.05},
+        judge=a_judge(origin="estimation function"),
+        extra=[reported(lock="a")],
+    )
+    got = metrics.measure_run(run)
+    assert (got["lock_headline"], got["marked_headline"]) == (relation, marked)
+    assert got["headline_source"] == source
 
 
 @pytest.mark.parametrize(

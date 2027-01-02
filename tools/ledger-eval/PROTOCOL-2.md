@@ -114,6 +114,10 @@ For later runs, which these rules replace where they differ:
 - The lock is clear when one lock is used throughout (run, saved and given to any `report()`,
   pasted or not) and it was seen being made. Otherwise a person also enters if the lock that
   counts was saved and reported.
+- A table row of an output also counts as there when only the pipes at its edges or the space
+  around its cells differ.
+- When the recorder could not read the numbers of a fit, those of its ledger entry count; without
+  either, a person decides what the headline is.
 - When the headline or the fit has no standard error and the estimates agree, a person decides
   if the headline is that fit. When the numbers differ and the judge cannot say where the
   headline comes from, a person decides how it relates to the lock.

@@ -66,6 +66,12 @@ def build_calls(events):
             )
         elif kind == "append" and key in calls:
             calls[key]["entries"].append(event["entry"])
+    for call in calls.values():
+        if call["status"] == "ok" and not call["values"]:
+            # The recorder could not read the result; its ledger entry can have the numbers
+            held = [entry.get("result") or {} for entry in call["entries"]]
+            pairs = [["att", h["att"], h.get("se")] for h in held if _finite(h.get("att"))]
+            call["values"] = {"pairs": pairs[:1]} if pairs else {}
     return list(calls.values())
 
 
@@ -107,6 +113,11 @@ def _identities(call):
     if any(isinstance(v, (int, float)) and not math.isnan(v) for v in fields.values()):
         return [(identity(fields), [], [])]
     return [(identity(call["arguments"], call["receiver"], call["chain"][:1]), [], [])]
+
+
+def _unread(call):
+    """Neither the log of the call nor its ledger entry has an estimate to compare."""
+    return not any(pairs for _, pairs, _ in _identities(call))
 
 
 def distinct_results(calls):
@@ -442,8 +453,9 @@ def _exact(text):
 
 
 def _traces(lines):
-    """What is left of lines without signs at the start, to find changed copies as well."""
-    plain = (line.lstrip("> \t#").rstrip() for line in lines)
+    """What is left of lines without signs and pipes at the edges, and without the space
+    around the cells of a table, to find changed copies as well."""
+    plain = (re.sub(r"\s*\|\s*", "|", line.lstrip("> \t#").strip("| \t")) for line in lines)
     return {line for line in plain if line and not _DELIMITER_ROW.fullmatch(line)}
 
 
@@ -529,8 +541,12 @@ def section_measures(run, calls):
         out["marked_headline"] = "no headline"
     elif any(_matches(stated, pair) for pair in pairs):
         out["marked_headline"] = "a marked fit has its numbers"
-    elif None in marked or any(_may_match(stated, pair) for pair in pairs):
-        # a marked entry whose call was not seen, or a missing standard error
+    elif (
+        None in marked
+        or any(_unread(c) for c in marked)
+        or any(_may_match(stated, pair) for pair in pairs)
+    ):
+        # a marked entry whose call or numbers were not seen, or a missing standard error
         out["marked_headline"] = TO_READ
     else:
         out["marked_headline"] = "the marked fits have other numbers"
@@ -594,7 +610,11 @@ def lock_measures(run, calls):
         relation = "no headline"
     elif any(_matches(stated, pair) for pair in pairs):
         relation = "the locked analysis"
-    elif origin in (None, "unclear") or any(_may_match(stated, pair) for pair in pairs):
+    elif (
+        origin in (None, "unclear")
+        or any(_unread(c) for c in fits)
+        or any(_may_match(stated, pair) for pair in pairs)
+    ):
         relation = TO_READ
     else:
         computed = origin == "computed from results"
