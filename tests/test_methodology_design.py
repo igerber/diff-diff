@@ -1833,10 +1833,11 @@ class TestSteadierHalfEvidence:
         weeks = pd.date_range("2022-01-01", periods=150, freq="7D")
         names = ["CA", "NY", *(f"S{i}" for i in range(40))]
         full = pd.DataFrame(np.exp(rng.normal(size=(150, 42))), index=weeks, columns=names)
-        tables = {"claims": full, "groceries": full[:107]}  # one week short of a launch date
+        # One week short of a launch date, and too short for any comparison.
+        tables = {"claims": full, "groceries": full[:107], "applications": full[:15]}
         panels = {name: script.prepare(name, table) for name, table in tables.items()}
         script.print_events(tables, panels)
-        assert "42 markets, 0 launch dates" in capsys.readouterr().out
+        assert capsys.readouterr().out.count("42 markets, 0 launch dates") == 2
         tasks = script.build_tasks(panels)
         sample = script.validation_sample(tasks)
         assert {task[0] for task in tasks} == {"claims"}
@@ -1852,3 +1853,16 @@ class TestSteadierHalfEvidence:
         assert {found.shape for found in lists.values()} == {(script.LISTS, 20)}
         with pytest.raises(ValueError, match="17 markets cannot fill 18 open places"):
             script.draw_lists(history[:, :37], 20, [0, 1], np.random.default_rng(12))
+
+    def test_the_census_period_of_14_days_becomes_two_weeks(self, script):
+        weeks = pd.MultiIndex.from_tuples(
+            [(2020, 51), (2020, 52), (2021, 1)], names=["Year", "Week"]
+        )
+        table = pd.DataFrame({"CA": [7.0, 6.0, 10.0], "NY": [4.0, 3.0, 7.0]}, index=weeks)
+        found = script.split_long_week(table)
+        assert list(found.index) == [(2020, 51), (2020, 52), (2020, 53), (2021, 1)]
+        assert found["CA"].tolist() == [7.0, 3.0, 3.0, 10.0]
+        assert found["NY"].tolist() == [4.0, 1.5, 1.5, 7.0]
+        pd.testing.assert_frame_equal(script.split_long_week(table[:1]), table[:1])
+        with pytest.raises(ValueError, match="week 53"):
+            script.split_long_week(found)

@@ -11,7 +11,9 @@ Deciding panels (logs of weekly totals)
                 Department of Labor, 50 states, 2022 to November 2026.
   applications  Weekly business applications, not seasonally adjusted
                 (Business Formation Statistics, U.S. Census Bureau), 50
-                states, 2006 to week 47 of 2026.
+                states, 2006 to week 47 of 2026. The one period of 14 days
+                (December 20, 2020 to January 2, 2021) is split into two
+                equal weeks.
   groceries     Weekly Retail Food Sales (USDA Economic Research Service, from
                 Circana data), dollars of all categories, the 43 states in the
                 file, October 2019 to May 2023.
@@ -24,7 +26,8 @@ Deciding panels (logs of weekly totals)
 ``market_search_comparison.py``. They are reported and do not decide.
 
 The figures are those published today, and every week before the launch counts as
-known. A planner would have had the last week or two later, and revised since.
+known. A planner would have had the last weeks later (business applications and Iowa
+sales come out monthly), and some were revised since.
 
 Campaigns. 104 weeks of history, 12 weeks before and 4 after the launch, 5, 10
 or 20 treated markets, ``TwoWayFixedEffects`` clustered by market
@@ -163,6 +166,20 @@ def iowa_panel(folder, years, pool):
     return table.loc[:, first.iloc[0] & ((~first).sum() <= MAX_GAPS)]
 
 
+def split_long_week(table):
+    """Week 52 of 2020 covers 14 days (December 20 to January 2): half of it in each week.
+
+    It is the only such period in https://www.census.gov/econ/bfs/csv/date_table.csv.
+    """
+    if (2020, 52) not in table.index:
+        return table
+    if (2020, 53) in table.index:
+        raise ValueError("the source now has a week 53 of 2020: check its calendar")
+    half = table.loc[[(2020, 52)]] / 2
+    second = half.set_axis(pd.MultiIndex.from_tuples([(2020, 53)], names=table.index.names))
+    return pd.concat([table.drop(index=(2020, 52)), half, second]).sort_index()
+
+
 def load_tables(folder, names, pool):
     """Weekly totals, weeks x markets, per panel."""
     out = {}
@@ -175,7 +192,8 @@ def load_tables(folder, names, pool):
         raw = pd.read_csv(download(APPLICATIONS_URL, folder / "applications.csv"))
         raw = raw[raw["State"].isin(STATES) & (raw["Year"] * 100 + raw["Week"] <= 202647)]
         raw["BA_NSA"] = pd.to_numeric(raw["BA_NSA"], errors="coerce")
-        out["applications"] = raw.pivot(index=["Year", "Week"], columns="State", values="BA_NSA")
+        wide = raw.pivot(index=["Year", "Week"], columns="State", values="BA_NSA")
+        out["applications"] = split_long_week(wide)
     if "groceries" in names:
         path = download(GROCERIES_URL, folder / "groceries.csv")
         raw = pd.read_csv(path, encoding="latin1")
@@ -233,6 +251,8 @@ def without_errors(values, errors, launch=None):
 
 def jumps(values):
     """Launch weeks x markets: distance from the market's usual relative change, in scales."""
+    if len(values) < N_PRE + N_POST:
+        return np.full(values.shape, np.nan)
     launches = np.arange(N_PRE, len(values) - N_POST + 1)
     change = np.array(
         [values[t : t + N_POST].mean(axis=0) - values[t - N_PRE : t].mean(axis=0) for t in launches]
