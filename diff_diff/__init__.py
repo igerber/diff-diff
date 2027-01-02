@@ -114,6 +114,8 @@ from diff_diff.estimators import (
     TwoWayFixedEffects,
 )
 from diff_diff.fit_ledger import FitLedger
+from diff_diff.forecasted_effects import ForecastedTreatmentEffects
+from diff_diff.forecasted_effects_results import ForecastedTreatmentEffectsResults
 from diff_diff.had import (
     HeterogeneousAdoptionDiD,
     HeterogeneousAdoptionDiDEventStudyResults,
@@ -431,6 +433,9 @@ __all__ = [
     "DurationDiD",
     "DurationDiDResults",
     "DurationDiDPretestResults",
+    # ForecastedTreatmentEffects (Botosaru, Giacomini & Weidner 2027, no untreated group)
+    "ForecastedTreatmentEffects",
+    "ForecastedTreatmentEffectsResults",
     # One call signature for the staggered event-study estimators
     "event_study",
     # Visualization

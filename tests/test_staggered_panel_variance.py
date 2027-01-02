@@ -216,8 +216,9 @@ class TestPanelVarianceUnidentified:
 
     @pytest.mark.parametrize("variant", ["dr", "survey_reg", "cluster_reg", "reg_error"])
     def test_single_control_general_route_raises(self, variant):
-        # Fewer controls than outcome-regression parameters: the general route
-        # aborts the fit; the vectorized reg route fits the reduced design instead.
+        # Fewer controls than outcome-regression parameters: the general route has no
+        # estimate for the cell, and the fit has no other cell; the vectorized reg route
+        # fits the reduced design instead.
         # The treated units share the control's covariate value, so it covers them.
         data = single_control()
         data["x"] = 0.5
@@ -233,7 +234,8 @@ class TestPanelVarianceUnidentified:
             est = CallawaySantAnna(estimation_method="reg", cluster="cl")
         else:
             est = CallawaySantAnna(estimation_method="reg", rank_deficient_action="error")
-        with pytest.raises(ValueError, match="Fewer observations"):
+        match = "Fewer observations" if variant == "reg_error" else "fewer observations than coef"
+        with pytest.raises(ValueError, match=match):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 est.fit(data, "y", "unit", "period", "first_treat", **kw)
@@ -784,10 +786,10 @@ class TestPanelVarianceUnidentified:
         assert len(_msgs(caught, NAN_MARKER)) == 1
 
     @pytest.mark.parametrize("where", ["positive", "zero_weight"])
-    def test_nan_covariate_fallback_skips_leverage(self, where):
-        # A NaN covariate in the cell makes it fall back to unconditional
-        # estimation, so the control regression that would put a control at
-        # leverage 1 is never fitted: no flag.
+    def test_nan_covariate_unit_leaves_before_the_leverage_check(self, where):
+        # The unit with the NaN covariate (a treated one, or one of weight zero) leaves
+        # the cell. The others keep the covariate, so the control at leverage 1 is
+        # flagged as it is without the missing value.
         data = leverage_one_row()
         if where == "positive":
             data.loc[(data.unit == 0) & (data.period == 1), "b"] = np.nan
@@ -804,9 +806,12 @@ class TestPanelVarianceUnidentified:
         if design is not None:
             kw["survey_design"] = design
         res, _, _, caught = _fit(CallawaySantAnna(estimation_method="reg"), fit_data, **kw)
-        _assert_finite_cell(res, 2, 2)
-        assert not _msgs(caught, NAN_MARKER)
-        assert any("Missing values in covariates" in str(w.message) for w in caught)
+        _assert_nan_cell(res, 2, 2)
+        assert np.isfinite(res.group_time_effects[(2, 2)]["effect"])
+        assert res.group_time_effects[(2, 2)]["n_treated"] == (39 if where == "positive" else 40)
+        assert len(_msgs(caught, NAN_MARKER)) == 1
+        warned = any("Missing values in covariates" in str(w.message) for w in caught)
+        assert warned == (where == "positive")
 
     @pytest.mark.parametrize("n_positive", [1, 2])
     def test_survey_subpopulation_one_control(self, n_positive):

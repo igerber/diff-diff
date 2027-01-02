@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
-from diff_diff._lone_clusters import sampling_levels, two_by_two
+from diff_diff._lone_clusters import moving_outcomes, sampling_levels, two_by_two
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.estimators import DifferenceInDifferences
@@ -1077,6 +1077,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             weights=survey_weights,
             unit_effects=data[unit],
             design=resolved_survey,
+            moves=lambda: moving_outcomes(X, [att_idx], coefficients, survey_weights)[:, 0],
         )
         # A replicate design does not say which units its replicates resample.
         if lone.withheld and not _uses_replicate_twfe:

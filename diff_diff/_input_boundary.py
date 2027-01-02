@@ -54,7 +54,7 @@ from typing import (
 import numpy as np
 import pandas as pd
 
-from diff_diff.utils import stacklevel_outside_package
+from diff_diff.utils import _covariate_values, stacklevel_outside_package
 
 __all__ = [
     "check_inputs",
@@ -539,21 +539,72 @@ def _check_finite(
         )
 
 
+def complete_covariates(
+    data: Any, covariates: Optional[Iterable[Hashable]], *, owner: str
+) -> Tuple[Optional[np.ndarray], List[Hashable]]:
+    """A boolean mask of the rows with a value in every covariate, and what is missing.
+
+    Returns ``(None, [])`` when no covariate value is missing, else the mask and the
+    names of the covariates with missing values. Covariates are read as the fit
+    reads them, in any storage. A column that is absent, repeated or does not hold
+    numbers counts as complete, so that the estimator's own checks report it.
+
+    Raises
+    ------
+    ValueError
+        No row has a value in every covariate.
+    """
+    if not isinstance(data, pd.DataFrame) or covariates is None or len(data) == 0:
+        return None, []
+    complete = np.ones(len(data), dtype=bool)
+    missing: List[Hashable] = []
+    for name in dict.fromkeys(covariates):
+        column = _single_column(data, name)
+        values = None if column is None else _covariate_values(column)
+        if (
+            values is None
+            and column is not None
+            and isinstance(column.dtype, pd.CategoricalDtype)
+            and column.cat.categories.dtype.kind in "biuf"
+        ):
+            # Estimation reads a categorical with number labels as those numbers.
+            values = column.astype(np.float64).to_numpy()
+        if values is not None and np.isnan(values).any():
+            complete &= ~np.isnan(values)
+            missing.append(name)
+    if complete.all():
+        return None, []
+    if not complete.any():
+        raise ValueError(
+            f"{owner}: no row has a value in every covariate (missing values in "
+            f"{', '.join(map(repr, missing))}); there is nothing to estimate."
+        )
+    return complete, missing
+
+
 def observed_rows(
-    data: Any, *, owner: str, outcome: Hashable, unit: Optional[Hashable] = None
+    data: Any,
+    *,
+    owner: str,
+    outcome: Hashable,
+    unit: Optional[Hashable] = None,
+    complete: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """IC-03 exempt estimators: a boolean mask of the rows to keep, or ``None``.
 
     With ``unit=<column>``, a row is kept when its unit has at least one observed
     (finite) outcome; rows with a missing unit ID are kept for the estimator's own
     handling. With ``unit=None``, a row is kept when its own outcome is observed.
+    ``complete`` marks the rows with complete covariates (:func:`complete_covariates`):
+    a unit then also needs one such row, and with ``unit=None`` the row itself has to
+    be one.
     ``None`` means every row is kept, and is also returned when ``data`` is not a
     DataFrame or a named column is absent (the estimator's own checks report that).
 
     Raises
     ------
     ValueError
-        No outcome is observed at all.
+        No outcome is observed at all, or none together with complete covariates.
     """
     if not isinstance(data, pd.DataFrame):
         return None
@@ -565,7 +616,7 @@ def observed_rows(
     except (TypeError, ValueError):
         return None
     observed = np.isfinite(values)
-    if observed.all():
+    if observed.all() and complete is None:
         return None
     if not observed.any():
         raise ValueError(
@@ -573,12 +624,21 @@ def observed_rows(
             "nothing to estimate."
         )
     if unit is None:
-        return observed
-    units = _single_column(data, unit)
-    if units is None:
-        return None
-    seen = units[observed].dropna().unique()
-    keep = (units.isin(seen) | units.isna()).to_numpy(dtype=bool)
+        keep = observed if complete is None else observed & complete
+        kept = keep
+    else:
+        units = _single_column(data, unit)
+        if units is None:
+            return None
+        kept = units.isin(units[observed].dropna().unique()).to_numpy(dtype=bool)
+        if complete is not None:
+            kept = kept & units.isin(units[complete].dropna().unique()).to_numpy(dtype=bool)
+        keep = kept | units.isna().to_numpy(dtype=bool)
+    if complete is not None and not kept.any():
+        raise ValueError(
+            f"{owner}: no {'row' if unit is None else 'unit'} has both an observed "
+            f"{outcome!r} and a value in every covariate; there is nothing to estimate."
+        )
     return None if keep.all() else keep
 
 

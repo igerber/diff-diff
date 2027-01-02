@@ -2,7 +2,20 @@
 
 /* Improve code block readability */
 .highlight {
-    background: #f8f8f8 !important;
+    background: var(--pst-color-surface) !important;
+}
+
+/* Notebook cells in dark mode: nbsphinx only has colors for a light page. */
+html[data-theme="dark"] div.nboutput.container div.output_area.stderr {
+    background: #4a2328;
+}
+
+html[data-theme="dark"] div.nboutput.container div.output_area.stderr .highlight {
+    background: none !important;
+}
+
+html[data-theme="dark"] div.nbinput.container div.input_area {
+    border-color: var(--pst-color-border);
 }
 
 /* Better table styling */
@@ -29,4 +42,85 @@ table.docutils td, table.docutils th {
 /* Better parameter list styling */
 .field-list {
     margin-top: 1em;
+}
+
+/* Copy button on code blocks (copy-code.js) */
+.dd-has-copy {
+    position: relative;
+}
+
+.dd-has-copy > pre {
+    /* Room for the button, also at the end of a long scrolled line. */
+    padding-right: 3.25rem !important;
+}
+
+.dd-copy {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 34px;
+    height: 34px;
+    padding: 8px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: var(--pst-color-surface);
+    color: var(--pst-color-text-muted);
+    line-height: 1;
+    cursor: pointer;
+}
+
+.dd-copy:is(:hover, :focus-visible) {
+    border-color: currentColor;
+    color: var(--pst-color-text-base);
+}
+
+.dd-copy svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+}
+
+.dd-copy .dd-copy-done,
+.dd-copied .dd-copy-idle {
+    display: none;
+}
+
+.dd-copied .dd-copy-done {
+    display: inline;
+}
+
+.dd-copy > span,
+.dd-copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+/* A failed copy shows its message in place of the icon. */
+.dd-copy.dd-copy-failed {
+    width: auto;
+    border-color: currentColor;
+    color: var(--pst-color-text-base);
+}
+
+.dd-copy-failed svg {
+    display: none;
+}
+
+.dd-copy-failed > span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+}
+
+@media print {
+    .dd-copy {
+        display: none;
+    }
 }

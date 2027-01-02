@@ -240,6 +240,17 @@ discharged) observed over time for a treated and a control group?
 |        read results.pretest (fixed-anchor specification test) instead
 |        of check_parallel_trends(); HonestDiD does not apply.
 |
+Did the launch reach EVERY unit on the same date, at the same dose (no
+untreated group)?
+|-- YES: Use ForecastedTreatmentEffects (Botosaru, Giacomini & Weidner
+|        2027, experimental). Forecasts each unit from its own past;
+|        forecast_window= is REQUIRED. There are no parallel trends to
+|        test: state what else changed at the launch and how its date was
+|        chosen, and read to_dataframe(level="placebo_dates"). Too little
+|        history gives NaN inference; shorten horizon_max, and do not
+|        switch to variance_method="cross_sectional" for a p-value.
+|        HonestDiD does not apply.
+|
 Is treatment adoption staggered (multiple cohorts, different timing)?
 |-- YES: Do NOT use plain TWFE. Use one of:
 |   |-- CallawaySantAnna (CS)  -- most general, doubly robust, recommended default
@@ -484,7 +495,8 @@ designs but NOT for staggered, synthetic control, or other advanced estimators.
 
 **For non-2x2 estimators**, use specification-based falsification appropriate
 to your estimator's API. Examples:
-- **CS/SA**: compare `control_group='never_treated'` vs `'not_yet_treated'`
+- **CS**: compare `control_group='never_treated'` vs `'not_yet_treated'`
+- **SA**: vary `anticipation`; `control_group='not_yet_treated'` raises
 - **StackedDiD**: vary `control_group` definition
 - **EfficientDiD**: compare `control_group='never_treated'` vs `'last_cohort'`
 - **ImputationDiD/TwoStageDiD**: leave-one-cohort-out, cross-estimator comparison

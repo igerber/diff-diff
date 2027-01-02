@@ -663,7 +663,6 @@ class TestPlaceboDatesEvidence:
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-EVENT_STUDY_SCRIPT = REPO_ROOT / "benchmarks" / "python" / "placebo_dates_event_study.py"
 _THREAD_VARIABLES = (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -674,17 +673,22 @@ _THREAD_VARIABLES = (
 
 @pytest.fixture(scope="module")
 def event_study_script():
+    return _import_study("placebo_dates_event_study")
+
+
+def _import_study(name):
+    """A script of ``benchmarks/python``, without the thread settings and path it leaves behind."""
     import importlib
     import os
     import sys
 
-    if not EVENT_STUDY_SCRIPT.exists():
-        pytest.skip("benchmarks/python/placebo_dates_event_study.py is absent.")
+    if not (REPO_ROOT / "benchmarks" / "python" / f"{name}.py").exists():
+        pytest.skip(f"benchmarks/python/{name}.py is absent.")
     saved = {name: os.environ.get(name) for name in _THREAD_VARIABLES}
     saved_path = list(sys.path)
     sys.path.insert(0, str(REPO_ROOT))
     try:
-        return importlib.import_module("benchmarks.python.placebo_dates_event_study")
+        return importlib.import_module(f"benchmarks.python.{name}")
     finally:
         sys.path[:] = saved_path
         for name, value in saved.items():
@@ -1471,3 +1475,220 @@ class TestChoiceOfUnitsEvidence:
         region = cells["state_claims_region"]
         assert 100 * region["false_effects"]["mean"] == pytest.approx(44.6, abs=0.051)
         assert 100 * region["passes"]["mean"] == pytest.approx(3.6, abs=0.051)
+
+
+class TestChoosingUnitsEvidence:
+    """`Note (choosing declared units)` of REGISTRY and the API page."""
+
+    PANELS = ("state_claims", "iowa_sales", "iowa_category")
+    LABELS = {
+        "random": "at random",
+        "pairs": "similar pairs, coin flip",
+        "search_10000": "best of 10,000",
+        "holdout_10000": "best of 10,000, held-back weeks",
+        "corrected_10000": "best of 10,000, corrected",
+        "steady_half": "random from the steadier half",
+        "steadiest": "only the steadiest",
+    }
+
+    @pytest.fixture
+    def study(self):
+        return _load_evidence(REPO_ROOT / "benchmarks" / "data" / "market_search_comparison.json")
+
+    @staticmethod
+    def cell(study, panel, size):
+        return study["cells"][f"{panel}_104w_K{size}_must_{'twfe' if size == 20 else 'twfe_bm'}"]
+
+    def test_configuration(self, study):
+        meta = study["meta"]
+        assert meta["complete"] is True and len(study["cells"]) == 138
+        assert meta["diagnose_design_runs"] == 42
+        assert meta["largest_difference_from_library_fits"] < 1e-9
+        assert meta["largest_difference_from_diagnose_design"] < 1e-9
+        claims = self.cell(study, "state_claims", 20)["random"]
+        assert claims["launch_dates"] == 151
+
+    @pytest.mark.parametrize("size", [5, 10, 20])
+    def test_table(self, study, size):
+        text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
+        for method, label in self.LABELS.items():
+            start = f"  | {size} | {label} | "
+            (row,) = [line for line in text.splitlines() if line.startswith(start)]
+            for panel, quoted in zip(self.PANELS, row[len(start) :].rstrip(" |").split(" | ")):
+                found = self.cell(study, panel, size)[method]
+                values = [float(value.rstrip("%")) for value in quoted.split(" / ")]
+                expected = [100 * found[key] for key in ("gain", "power", "false_effects")]
+                assert values == pytest.approx(expected, abs=0.51), (panel, method)
+
+    def test_decision(self, study):
+        decision = study["decision"]
+        for weeks in (52, 104, 208):
+            ten = decision[f"{weeks}w_K10_M10000"]
+            held = weeks == 104
+            assert ten["build"] == ["search"] + ["holdout"] * held + ["corrected"]
+            assert ten["promise"] == ("holdout" if held else "corrected")
+            assert decision[f"{weeks}w_K20_M10000"] == {"build": [], "promise": None}
+            both = {"steady": True, "as_good": True}
+            assert decision[f"{weeks}w_K10_steady"] == {"steadiest": both, "steady_half": both}
+            twenty = decision[f"{weeks}w_K20_steady"]
+            assert not any(verdict["steady"] for verdict in twenty.values())
+            five = decision[f"{weeks}w_K5_steady"]
+            assert five["steadiest"] == {"steady": weeks == 208, "as_good": True}
+            assert five["steady_half"] == {"steady": weeks != 52, "as_good": False}
+        assert decision["52w_K5_M10000"] == {
+            "build": ["search", "corrected"],
+            "promise": "corrected",
+        }
+        for weeks in (104, 208):
+            five = decision[f"{weeks}w_K5_M10000"]
+            assert five == {"build": ["search", "holdout", "corrected"], "promise": "holdout"}
+        text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
+        missed = study["cells"]["iowa_sales_208w_K10_must_twfe_bm"]["holdout_10000"]
+        assert f"{100 * missed['false_effects']:.1f}% false effects in Iowa" in text
+        steadiest = [self.cell(study, "iowa_category", k)["steadiest"] for k in (5, 10, 20)]
+        rates = [f"{100 * found['false_effects']:.0f}%" for found in steadiest]
+        assert f"had {rates[0]}, {rates[1]} and {rates[2]} false effects" in text
+        # The search's own promise is never found often enough on both panels, the corrected one is.
+        for weeks in (52, 104, 208):
+            for size in (5, 10):
+                assert (
+                    min(
+                        study["cells"][f"{panel}_{weeks}w_K{size}_must_twfe_bm"]["search_10000"][
+                            "power"
+                        ]
+                        for panel in self.PANELS[:2]
+                    )
+                    < 0.75
+                )
+                for panel in self.PANELS[:2]:
+                    cell = study["cells"][f"{panel}_{weeks}w_K{size}_must_twfe_bm"]
+                    assert cell["corrected_10000"]["power"] >= 0.75
+
+    def test_held_back_weeks_do_not_decide_which_markets_are_largest(self):
+        study = _import_study("market_search_comparison")
+        history = np.random.default_rng(0).normal(size=(208, 50))
+        for weeks, late in ((52, 0), (104, 47), (208, 69)):
+            assert study.late_weeks(weeks) == late
+            used = study.before_holdout(history[:weeks])
+            np.testing.assert_array_equal(used, history[max(0, weeks - late - 104) : weeks - late])
+        # The county list and the category come from weeks that even the first search sees.
+        assert study.FIRST_WEEKS == 104 - study.late_weeks(104)
+
+    def test_a_search_without_a_passing_list_promises_nothing(self, monkeypatch):
+        study = _import_study("market_search_comparison")
+        monkeypatch.setattr(study, "POOL", 100)
+        monkeypatch.setattr(study, "units_check", lambda *args: (True, 0.05))
+        real, history = study.score, np.random.default_rng(1).normal(size=(104, 50))
+
+        def methods(failing_dates):
+            def score(kind, changes, lists):
+                passes, mde, rate = real(kind, changes, lists)
+                return (passes & (len(changes) not in failing_dates)), mde, rate
+
+            monkeypatch.setattr(study, "score", score)
+            rng = np.random.default_rng(2)
+            found, _ = study.choose("twfe", history, 10, np.arange(2), np.arange(0), rng, 3)
+            return {name: np.isfinite(promised).all() for name, (_, promised) in found.items()}
+
+        everything = methods(())
+        assert (
+            everything["holdout_100"] and everything["corrected_100"] and everything["search_100"]
+        )
+        # 57 weeks are searched before the held-back part: 42 placebo dates. A half has 37.
+        early = methods((42,))
+        assert not early["holdout_100"] and early["search_100"] and early["corrected_100"]
+        halves = methods((37,))
+        assert not halves["corrected_100"] and halves["search_100"] and halves["holdout_100"]
+
+    def test_library_comparison_does_not_need_a_winner(self, monkeypatch):
+        study = _import_study("market_search_comparison")
+        logs = np.random.default_rng(1).normal(size=(104, 50))
+        monkeypatch.setattr(study, "POOL", 100)
+        monkeypatch.setattr(study, "PANELS", {"state_claims": (logs, lambda x: np.arange(5))})
+        real, held = study.score, []
+
+        def score(kind, changes, lists):
+            passes, mde, rate = real(kind, changes, lists)
+            return passes & (len(changes) != 42), mde, rate  # only the 57 searched weeks fail
+
+        def choose(*args):
+            found = real_choose(*args)
+            held.append(found[0]["holdout_100"][1][0])
+            found[0]["search_100"][1][:] *= factor
+            return found
+
+        real_choose, factor = study.choose, 1
+        task = ("state_claims", 104, 10, "must", 104, "twfe_bm")
+        monkeypatch.setattr(study, "score", score)
+        monkeypatch.setattr(study, "choose", choose)
+        gap, parts, with_mde = study.compare_with_library(task)
+        assert np.isnan(held[0])
+        assert gap < 1e-9 and (parts, with_mde) == (2, 2)
+        factor = 2  # a promise that is not the library's number is noticed
+        assert study.compare_with_library(task)[0] == np.inf
+
+    def test_gaps_are_never_filled_from_later_weeks(self):
+        logs = _import_study("market_search_comparison").logs
+        weeks = pd.date_range("2014-01-06", periods=6, freq="7D")
+        sales = pd.DataFrame(5.0, index=weeks, columns=range(50))
+        sales.iloc[2, 7], sales.iloc[3, 7], sales.iloc[4, 7] = np.nan, 0.0, 30.0
+        values, facts = logs(sales)
+        assert np.exp(values[:, 7]) == pytest.approx([5, 5, 5, 5, 30, 5])
+        assert facts["values_filled"] == 2
+        sales.iloc[0, 7] = 0.0
+        with pytest.raises(ValueError, match="no value in the first week"):
+            logs(sales)
+
+    @pytest.mark.parametrize("method", ["steadiest", "steady_half", "search_10000"])
+    def test_too_few_comparable_dates_leave_a_verdict_open(self, study, method):
+        script = _import_study("market_search_comparison")
+        assert script.decide(study["cells"]) == study["decision"]
+        cell = study["cells"]["iowa_sales_104w_K10_must_twfe_bm"][method]
+        for key in ("gain", "detectable", "power"):  # what summarize() leaves out
+            del cell[key]
+        decision = script.decide(study["cells"])
+        steady = decision["104w_K10_steady"]
+        if method == "search_10000":
+            verdict = {"steady": True, "as_good": None}
+            assert steady == {"steadiest": verdict, "steady_half": verdict}
+            assert "search" not in decision["104w_K10_M10000"]["build"]
+        else:
+            assert steady.pop(method) is None and None not in steady.values()
+        for key in study["decision"]:
+            if not key.startswith("104w_K10"):
+                assert decision[key] == study["decision"][key]
+
+    def test_figures_of_the_api_page(self, study):
+        page = (REPO_ROOT / "docs" / "api" / "design.rst").read_text(encoding="utf-8")
+        found = [
+            100 * self.cell(study, panel, size)["search_10000"]["power"]
+            for panel in self.PANELS
+            for size in (5, 10, 20)
+        ]
+        assert f"only {min(found):.0f}% to {max(found):.0f}% of the time instead of 80%" in page
+        words = " ".join(page.split())
+        for method, sentence in (
+            (
+                "holdout_10000",
+                "by {}% (claims) and {}% (all Iowa sales) with 5 markets, and by {}% and {}% with 10",
+            ),
+            ("steady_half", "It cut it by {}% and {}% with 5 markets, and by {}% and {}% with 10"),
+        ):
+            cuts = [
+                f"{100 * self.cell(study, panel, size)[method]['gain']:.0f}"
+                for size in (5, 10)
+                for panel in self.PANELS[:2]
+            ]
+            assert sentence.format(*cuts) in words
+        for size in (5, 10, 20):
+            for method, label in (
+                ("random", "at random"),
+                ("holdout_10000", "by a search, judged on held-back weeks"),
+                ("steady_half", "at random from the steadier half"),
+                ("steadiest", "only the steadiest"),
+            ):
+                rates = [
+                    f"     - {100 * self.cell(study, panel, size)[method]['false_effects']:.0f}%\n"
+                    for panel in self.PANELS
+                ]
+                assert f"   * - {size}\n     - {label}\n" + "".join(rates) in page

@@ -461,7 +461,7 @@ Sun-Abraham (2021) interaction-weighted estimator for staggered DiD.
 
 ```python
 SunAbraham(
-    control_group: str = "never_treated",        # "never_treated" or "not_yet_treated"
+    control_group: str = "never_treated",        # the only value; "not_yet_treated" raises (use CallawaySantAnna or WooldridgeDiD)
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)
@@ -1501,6 +1501,8 @@ Key contracts:
 - `SieveLearner(k_max=None, criterion="bic")` is the exported configurable learner (adaptive polynomial degree by IC); any sklearn-style estimator object also plugs in (seed stochastic learners yourself — the library seed pins folds, not learner internals).
 - Per-cell complete cases (one consolidated unbalanced-input warning); degenerate cells (fewer members than folds, singleton treated stratum, fail-closed learner) become NaN cells with machine-readable skip_reason and a consolidated warning; surviving cells still aggregate.
 - Missing outcomes (input contract IC-03): without a survey design, units with no observed outcome (rows, with panel=False) leave the sample at entry, so the fit equals the fit without those rows when every period keeps an observed outcome. A period with no observed outcome stays on the time axis (the fit without those rows would drop it): the cells that need it are NaN, and since DMLDiD's cross-fitting folds depend on the calendar, its other cells keep their base periods but can differ in value. Under base_period="universal" a cohort none of whose units has an observed outcome at its base period (missing outcomes or absent rows) raises ValueError (both estimators; with a survey design only outcomes with a positive weight count, and a CallawaySantAnna jackknife delete-one refit leaves such a cohort out instead). When the cohort's own units are observed at its base but none of its cells can be estimated (for example, no comparison unit is observed there), its reference cell is left out with a warning; a fit with no estimable cell at all still raises. `n_obs` counts observed outcomes. With a survey design those units (rows) stay in the design with zero weight, outside the estimation domain: estimates, cohort masses and counts follow the observed units, while their strata and PSUs stay in the variance. CallawaySantAnna follows the same rule (except `allow_unbalanced_panel=True` on unbalanced data, which drops every missing-outcome row as R does).
+- Missing covariates in CallawaySantAnna: a unit with a missing value in any covariate at a cell's base period is left out of that cell, and out of the sample if none of its rows is complete (rows leave with `panel=False`, and with `allow_unbalanced_panel=True` without a survey design; under a survey design what leaves keeps zero weight). The adjustment is kept for the other units; the estimates are for the treated units that remain, and conditional parallel trends has to hold among the remaining units. One warning gives the counts and names the cells this empties (NaN). A covariate measured only at baseline has to be filled into every period first.
+- Poor overlap in CallawaySantAnna (`ipw`, `dr`): one warning names the ATT(g,t) cells in which at least half of the treated units have a covariate value outside the range of the comparison units used. The estimate stays but extrapolates and may be wrong: restrict the sample to covariate values both groups have (the effect is then for those units only). Leaving out the covariate ends the warning but not the bias if untreated trends depend on it. Smaller shares and gaps inside the range give no warning.
 - Bad controls (Caetano, Callaway, Payne & Sant'Anna 2026): `fit(..., bad_control='x', bad_control_covariates=[outcome])` swaps the cell score for the paper's Neyman-orthogonal doubly-robust score (Eq. 10; parallel trends conditional on the bad control's UNTREATED path, its untreated evolution identified by covariate unconfoundedness given the base-period bad control, W and Z; four cross-fitted nuisances incl. two nested second stages) and stores the per-cell `ATT_X(g,t)` pre-test (`results.bad_control_summary()`, `results.bad_control_diagnostics`; analytical SE only, never bootstrapped/aggregated). Panel lane only, bare `cluster=` only (`survey_design=` raises), `anticipation=0` and `base_period='varying'` only; the bad control may not appear in `covariates`; `bad_control_covariates=None` means no W. Headline `att` keeps the CS simple weighting (not the paper's Remark 4 overall). Approach 1 (condition on the PRE-treatment bad control) = pass it in `covariates` on the panel lane instead.
 - Survey/cluster support on BOTH designs (bad-control lane: panel only, `cluster=` only). `survey_design=` (pweight-only): weighted moment kernels (Hajek p-hat/lambda-hat/theta), sample_weight into the nuisance learners (user learner objects must accept sample_weight by keyword — rejected up front otherwise); two variance lanes. Full-design TSL (weights/strata/PSU/FPC): PSU-cohesive cross-fitting folds when the PSU is strictly coarser than the sampling unit (at most as many folds as PSUs with positive weight in each group-time cell), design-based per-cell/aggregate variance with df = n_PSU - n_strata t-inference. Replicate weights (BRR/Fay/JK1/JKn/SDR): per-cell AND aggregate IF-reweighting variance on the augmented cross-fitted scores with df = rank(replicate matrix) - 1 t-inference (nuisances not re-estimated per replicate; replicate + cluster= and replicate + bootstrap rejected). A documented library EXTENSION of Chang's i.i.d. theory (Theorem 2's coverage claim does not carry over on the weighted-lambda RCS lane — REGISTRY DMLDiD Notes). Bare cluster= keeps the kernels unweighted (variance/folds/df only). aggregate('total') fails closed on declared-survey fits. panel=False requires row-unique unit IDs and assumes stationary cross-sectional sampling (Assumption 2.3, warned, not data-checkable). Reproducibility: set seed (fold draws move point estimates; PSU folds consume the RNG differently than stratified folds).
 
@@ -1530,6 +1532,33 @@ Key contracts:
 - `results.pretest` (`DurationDiDPretestResults`, a Diagnostic): contrasts of the CD gap / PH ratio at every interior pre-date against the fixed anchor `last_pre_period`, simultaneous band, `statistic`, `p_value`, `reject`, `status` (needs at least three pre-dates). A non-rejection does not establish identification.
 - `results.aggregate('event_study')` returns the unified `EventStudyResults` (event time 0 = first post-treatment date, reference -1, `n_kind='units'`); no pre-treatment ATT rows exist (the pretest is not an event study). `results.aggregate('simple')` relays the stored headline quintet verbatim (`n = n_units`, `df` NaN - bootstrap-only inference). Do NOT run `check_parallel_trends` or HonestDiD on this estimator; `DiagnosticReport`/`BusinessReport` reject `DurationDiDResults` by type; `practitioner_next_steps` has a dedicated handler.
 - Not supported in this version: covariates, staggered adoption, censoring, survey weights, cluster dependence, repeated cross-sections.
+
+### ForecastedTreatmentEffects
+
+Botosaru, Giacomini & Weidner (2027, *J. Econometrics* 259, 106358) forecasted average treatment effect (FAT), experimental: the effect of a launch that reached every unit on one date, with NO untreated group. Each unit's outcome without the launch is forecast from its own last `forecast_window` periods with a polynomial trend; `att` is the average of actual minus forecast over units and event times `0..horizon_max`.
+
+```python
+ForecastedTreatmentEffects(
+    forecast_window: int,                     # REQUIRED: pre-launch periods each forecast is fitted on (>= trend_degree + 1)
+    trend_degree: int = 0,                    # 0-5; 0 = mean of the window
+    season_length: int | None = None,         # e.g. 52 for weekly data: work on changes from one season earlier; >= horizon_max + 1
+    horizon_max: int | None = None,           # last event time averaged (0 = launch period); None = all observed
+    variance_method: str = "placebo_dates",   # or "cross_sectional" (the paper's SE; always warns)
+    alpha: float = 0.05,
+).fit(
+    data: pd.DataFrame,
+    outcome: str,
+    unit: str,
+    time: str,                                # periods one apart; balanced through the last period averaged
+    first_treat: str,                         # the SAME launch period for every unit; never-treated units raise
+) -> ForecastedTreatmentEffectsResults
+```
+
+- `placebo_dates` (library addition, default): repeats the calculation at non-overlapping earlier dates; SE^2 = their mean squared miss, plus the excess of the cross-sectional variance at the launch over its mean at those dates; t distribution with `n_placebo_dates` df. Captures shocks shared by units. Needs 12 placebo dates, i.e. `forecast_window + season_length + 12 * (horizon_max + 1)` pre-launch periods; with fewer the estimate is kept and SE/p-value/interval are NaN with a `UserWarning`. Accepts a single unit.
+- `cross_sectional`: the paper's SE, normal inference, needs two or more units. Assumes independent units, so shocks shared by units are left out and false alarms can be frequent. Do not switch to it to obtain a p-value.
+- Assumes: nothing else changed from the launch on, the forecast is right on average, the launch date is unrelated to the untreated path, no anticipation, and post-launch periods as hard to forecast as earlier ones. The interval is for the average effect on the units in the data; responses shared by groups of units are not in the SE, so do not extend it to a wider population without saying so.
+- If any unit is untreated use a DiD estimator; for several launch dates use a staggered one. No covariates, clustering or survey weights.
+- HonestDiD, PreTrendsPower, `check_parallel_trends`, `BusinessReport` and `DiagnosticReport` do not apply; `practitioner_next_steps` has a dedicated handler.
 
 ### TROP
 
@@ -1905,8 +1934,8 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
 study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`), `CallawaySantAnna` (except `vcov_type='jackknife'`, which refits), `ChainedDiD` and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
-UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
-fully enumerated stratum, is exempt). Do not
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked). Of survey PSUs only those that the variance uses count: not those that `lonely_psu="remove"` leaves out
+(alone in their stratum; `"adjust"` keeps them), nor certainty or full-census PSUs, except that a side in such PSUs only is exempt. Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical", n_bootstrap=0)`, the one exempt `LWDiD` option, which assumes
 normal errors with equal variance in both arms (staggered: NaN for an average over cells with different units; with
@@ -1938,6 +1967,21 @@ Returned by `ChainedDiD.fit()`.
 | `epv_diagnostics` | `dict | None` | Per-cell minimum events per variable over contributing pairs |
 
 **Methods:** `aggregate("simple"|"event_study")` (event study returns `EventStudyResults`), `get_aggregation_weights_df(level)`, `summary()`, `print_summary()`, `to_dataframe(level="group_time")` (`skip_reason` missing for estimable cells; test with `pd.isna`), `to_dict()`.
+
+### ForecastedTreatmentEffectsResults
+
+Returned by `ForecastedTreatmentEffects.fit()`.
+
+| Attribute | Type | Description |
+|-----------|------|-------------|
+| `att`, `se`, `t_stat`, `p_value`, `conf_int` | | Average of actual minus forecast; inference is NaN with fewer than 12 placebo dates under `placebo_dates` |
+| `n_placebo_dates` | `int` | Placebo launches run (under either variance method) |
+| `df_inference` | `int | None` | Degrees of freedom of the headline; None with normal or withheld inference |
+| `n_obs`, `n_units` | `int` | Rows and units used, through the last period averaged |
+| `first_treat`, `horizon_max` | | Launch period; last event time averaged |
+| `forecast_window`, `trend_degree`, `season_length`, `variance_method`, `alpha` | | Settings of the fit |
+
+**Methods:** `aggregate("simple"|"event_study")`, `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"simple"|"placebo_dates")` (`placebo_dates` has columns `date, is_launch, target, event_time, gap, cross_sectional_se`), `to_dict()`.
 
 ### SunAbrahamResults
 
@@ -2139,7 +2183,7 @@ Individual 2x2 DiD comparison (used in BaconDecompositionResults).
 
 ### Common Results Pattern for Staggered Estimators
 
-**`to_dataframe(level="event_study")`:** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call). Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are available; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference raises with a pointer to `aggregate('group')`.
+**`to_dataframe(level="event_study")`:** every results class that carries an event-study surface returns the unified `EVENT_STUDY_SCHEMA` frame (`event_time, att, se, t_stat, p_value, conf_int_lower, conf_int_upper, cband_lower, cband_upper, n, df, is_reference, estimand`) - identical to `results.aggregate('event_study').to_dataframe()` (CallawaySantAnna/DMLDiD, EfficientDiD, ImputationDiD, TwoStageDiD, StackedDiD, ContinuousDiD, TripleDifference staggered, ChaisemartinDHaultfoeuille, HAD event-study, DurationDiD, LWDiD, ForecastedTreatmentEffects) or to `build_event_study_surface(results).to_dataframe()` (SunAbraham, LPDiD, WooldridgeDiD, SpilloverDiD). Analytical fits recompute from the retained kit (bootstrapped CallawaySantAnna/EfficientDiD/TripleDifference fits REPLAY the fit-time bootstrap on every call). Two producers append fit-configuration columns AFTER the schema: WooldridgeDiD (`cohort_trends`, `aggregation_weights`; its frame requires a prior `aggregate('event_study', weights=)` and raises otherwise) and LWDiD (`rolling`, `estimation_method`, `vcov_type`). `SpilloverDiDResults.to_dataframe(level='simple'|'event_study')` and `DurationDiDResults.to_dataframe(level='event_study')` are available; `level='group'` on CallawaySantAnna/EfficientDiD/TripleDifference raises with a pointer to `aggregate('group')`.
 
 ImputationDiDResults, TwoStageDiDResults, StackedDiDResults, and EfficientDiDResults share a similar structure:
 
@@ -3388,6 +3432,8 @@ print(results.survey_metadata.effective_n)  # Effective sample size
 print(results.survey_metadata.df_survey)    # Survey degrees of freedom
 ```
 
+**Frequency weights:** `weight_type='fweight'` takes whole-number counts. Without `psu` (or a named `cluster=`), each copy of a row is a sampling unit: analytical standard errors, `df_survey`, `n_psu`, the `fpc` check and the singleton rule equal those of the same data written out, for the same fitted model (weights-only bootstrap standard errors of SunAbraham differ slightly, by about `1/(2n)` for `n` units). Two estimators tune on stored units and can fit a different model to the written-out data, with another estimate and standard error: EfficientDiD with covariates, and ContinuousDiD with its default knots and dose grid. All exceptions are in the Methodology Registry, "Weight Type Effects on Inference". A named `psu` or `cluster=` keeps all copies of its rows together, so `cluster='unit'` counts each stored unit once; SunAbraham's default clustering counts the copies. ContinuousDiD follows this only for weights-only designs; with `strata` or `fpc` it counts stored units and gives standard errors that are too large.
+
 **Replicate weight designs:**
 
 ```python
@@ -3636,7 +3682,7 @@ DIFF_DIFF_BACKEND=rust pytest     # Force Rust (fail if unavailable)
 
 ## BusinessReport
 
-Plain-English stakeholder narrative from a fitted estimator result (every scalar estimator result except the two rejected by type: `EventStudyResults` surfaces and `DurationDiDResults`).
+Plain-English stakeholder narrative from a fitted estimator result (every scalar estimator result except the three rejected by type: `EventStudyResults` surfaces, `DurationDiDResults` and `ForecastedTreatmentEffectsResults`).
 Renders `summary()` (short paragraph), `full_report()` (multi-section
 markdown), and `to_dict()` (stable AI-legible schema — single source of
 truth; prose renders from the dict).

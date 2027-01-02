@@ -521,6 +521,11 @@ Inference uses the t-distribution with survey degrees of freedom:
 | Replicate weights | rank(W_rep) - 1 |
 | No survey structure | n - 1 |
 
+Frequency weights (`weight_type="fweight"`) without a named PSU make each copy of a row a PSU:
+`n` and `n_PSU` are then sums of the frequencies, here and in the variance, the finite-population
+correction and the singleton rule. A named PSU holds all copies of its rows and counts once. The
+rule and its exceptions are in the registry, "Weight Type Effects on Inference".
+
 For replicate weights, the degrees of freedom are computed via the QR
 rank of the analysis-weight matrix, matching R's `survey::degf()`.
 
@@ -695,7 +700,9 @@ estimates are less precise than the nominal sample size suggests. (This
 captures only the weighting component of the full design effect discussed in
 Section 1.1, which also incorporates clustering and stratification effects.)
 diff-diff reports this quantity as `SurveyMetadata.design_effect` (the Kish
-deff_w) to help users assess weight variability.
+deff_w) to help users assess weight variability. For `weight_type="fweight"`
+(observation counts rather than sampling weights), `effective_n` equals
+`sum(w)` and `design_effect` equals `1.0`.
 
 **Model misspecification.** For doubly-robust and IPW estimators
 (CallawaySantAnna with `estimation_method='dr'` or `'ipw'`), the IF
@@ -781,8 +788,7 @@ Two bootstrap strategies interact with survey designs:
   ImputationDiD, TwoStageDiD, ContinuousDiD, EfficientDiD,
   TripleDifference staggered mode):
   With weights only (no strata, PSU or FPC in the resolved design) CallawaySantAnna,
-  DMLDiD, ContinuousDiD, EfficientDiD and staggered TripleDifference draw plain unit
-  multipliers, without the centering and rescaling below (REGISTRY "which fits take the
+  DMLDiD and staggered TripleDifference draw plain unit multipliers, without the centering and rescaling below (REGISTRY "which fits take the
   PSU path"). Otherwise the bootstrap
   generates multiplier weights at the PSU level within strata, then
   centers them within each stratum and rescales them by

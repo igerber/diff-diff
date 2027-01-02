@@ -49,6 +49,7 @@ _ESTIMATOR_NAMES: Dict[str, str] = {
     "HeterogeneousAdoptionDiDEventStudyResults": "HeterogeneousAdoptionDiD (Event Study)",
     "ChangesInChangesResults": "ChangesInChanges / QDiD",
     "DurationDiDResults": "DurationDiD (Deaner & Ku 2026 duration DiD)",
+    "ForecastedTreatmentEffectsResults": "ForecastedTreatmentEffects (no untreated group)",
 }
 
 
@@ -186,6 +187,9 @@ def practitioner_next_steps(
     # statement (same step_name, so completed_steps filtering is unchanged).
     if type_name == "DurationDiDResults":
         pre_estimation[1] = _duration_did_assumptions_step(results)
+    # No untreated group, so no parallel trends to state.
+    if type_name == "ForecastedTreatmentEffectsResults":
+        pre_estimation[1] = _forecasted_effects_assumptions_step(results)
 
     if not diagnostic_input:
         steps = pre_estimation + steps
@@ -617,19 +621,16 @@ def _handle_dml_did(results: Any):
 
 
 def _handle_sa(results: Any):
+    anticipation = int(getattr(results, "anticipation", 0) or 0)
     steps = [
         _parallel_trends_step(staggered=True),
         _step(
             baker_step=6,
             label="Specification-based falsification",
-            why=(
-                "Compare results across control group definitions "
-                "(never_treated vs not_yet_treated) and anticipation "
-                "settings to assess robustness."
-            ),
+            why=("Compare results across anticipation settings to assess " "robustness."),
             code=(
-                "# Re-estimate with different control group / anticipation:\n"
-                "# sa_alt = SunAbraham(control_group='not_yet_treated')"
+                "# Re-estimate with one more anticipation period:\n"
+                f"# sa_alt = SunAbraham(anticipation={anticipation + 1})"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification
@@ -2588,6 +2589,130 @@ def _handle_duration_did(results: Any):
 
 
 # ---------------------------------------------------------------------------
+# ForecastedTreatmentEffects (Botosaru, Giacomini & Weidner 2027) handler
+# ---------------------------------------------------------------------------
+
+
+def _forecasted_effects_assumptions_step(results: Any) -> Dict[str, Any]:
+    """Step 2 for an estimator without an untreated group."""
+    return _step(
+        baker_step=2,
+        label="State identification assumptions (no untreated group)",
+        why=(
+            "There is no comparison group, so the forecast carries the whole argument. State "
+            "why (1) the forecast without the launch would be right on average, which a trend "
+            "that trend_degree misses breaks even when nothing else happened; (2) nothing else "
+            "moved the outcome from the launch on, such as another campaign, a price change or "
+            "a holiday; (3) the launch date is unrelated to the path the outcome would have "
+            "taken without it, so it was chosen neither after unusually good or bad results nor "
+            "ahead of an expected rise; (4) there was no effect before the launch; and (5) the "
+            "periods after the launch were about as hard to forecast as the earlier ones, "
+            "which the interval relies on."
+        ),
+        code=(
+            "# What else happened at the launch? How was the date chosen? "
+            "Could anyone react early? Were the periods after it unusual?"
+        ),
+        priority="high",
+        step_name="assumptions",
+    )
+
+
+def _can_extrapolate(window: int, degree: int, length: int) -> bool:
+    """Whether ``ForecastedTreatmentEffects`` accepts a forecast this far from the window."""
+    from diff_diff.forecasted_effects import _MAX_WEIGHT_SUM, _forecast_weights
+
+    if degree == 0:
+        return True
+    weights = _forecast_weights(window, degree, length)
+    return bool(abs(weights).sum(axis=1).max() <= _MAX_WEIGHT_SUM)
+
+
+def _handle_forecasted_effects(results: Any):
+    """Guidance for a launch without an untreated group.
+
+    Parallel-trends tests and HonestDiD are never recommended: both need an untreated group
+    or pre-period coefficients, and this estimator has neither.
+    """
+    window = getattr(results, "forecast_window", 1)
+    degree = getattr(results, "trend_degree", 0)
+    season = getattr(results, "season_length", None)
+    horizon = getattr(results, "horizon_max", 0)
+    settings = (
+        f"trend_degree={degree}, season_length={season!r}, horizon_max={horizon}, "
+        f"variance_method={getattr(results, 'variance_method', 'placebo_dates')!r}, "
+        f"alpha={getattr(results, 'alpha', 0.05)}"
+    )
+    # Periods before the launch that a forecast can use.
+    history = getattr(results, "n_obs", 0) // max(getattr(results, "n_units", 1), 1)
+    longest = history - (horizon + 1) - (season or 0)
+    windows = [window]
+    for shorter in (max(degree + 1, window // 2), 3 * window // 4, window - 1):
+        if degree < shorter < window and _can_extrapolate(shorter, degree, horizon + 1):
+            windows.insert(0, shorter)
+            break
+    if longest > window:
+        windows.append(min(2 * window, longest))
+    steps = [
+        _step(
+            baker_step=3,
+            label="Read the misses at the placebo dates",
+            why=(
+                "The same calculation at earlier dates, when nothing was launched, shows how "
+                "far this forecast is usually off. Misses mostly on one side mean that the "
+                "settings miss a trend or a season. Misses near zero do not show that the "
+                "periods after the launch were normal."
+            ),
+            code=(
+                "misses = results.to_dataframe(level='placebo_dates')\n"
+                "print(misses[(misses['target'] == 'att')])  # is_launch marks the real launch"
+            ),
+            step_name="parallel_trends",
+        ),
+        _step(
+            baker_step=6,
+            label="Sensitivity: vary the forecast window",
+            why=(
+                "The window is a choice, and the data before the launch cannot prove it right. "
+                "Report a shorter and a longer one, where the history allows them, next to the "
+                "main result, all decided before looking at the effect."
+            ),
+            code=(
+                f"for window in {windows}:\n"
+                "    alt = ForecastedTreatmentEffects(\n"
+                f"        window, {settings}).fit(\n"
+                "        data, outcome='y', unit='unit', time='period', first_treat='first_treat')\n"
+                "    print(window, alt.att, alt.conf_int)"
+            ),
+            step_name="sensitivity",
+        ),
+        _step(
+            baker_step=7,
+            label="Report the effect by event time",
+            why=(
+                "An average can hide an effect that fades or builds up. Forecasts also get "
+                "worse with distance, so later event times usually have wider intervals."
+            ),
+            code="results.aggregate('event_study').to_dataframe()",
+            step_name="heterogeneity",
+        ),
+    ]
+    if len(windows) == 1:  # the history and the trend degree leave no other window
+        steps = [s for s in steps if s["_step_name"] != "sensitivity"]
+    warnings = _check_nan_att(results)
+    if getattr(results, "variance_method", None) == "cross_sectional":
+        warnings.append(
+            "variance_method='cross_sectional' assumes independent units: its intervals leave out "
+            "shocks that units share. Prefer variance_method='placebo_dates' when there is "
+            "enough history."
+        )
+    reason = getattr(results, "_inference_withheld_reason", None)
+    if reason is not None:
+        warnings.append(f"The estimate has no standard error or interval: {reason}.")
+    return steps, warnings
+
+
+# ---------------------------------------------------------------------------
 # Handler registry — maps result type *names* (not classes) to avoid
 # import-time circular dependencies
 # ---------------------------------------------------------------------------
@@ -2610,6 +2735,7 @@ _HANDLERS = {
     "HeterogeneousAdoptionDiDEventStudyResults": _handle_had_event_study,
     "ChangesInChangesResults": _handle_cic,
     "DurationDiDResults": _handle_duration_did,
+    "ForecastedTreatmentEffectsResults": _handle_forecasted_effects,
 }
 
 

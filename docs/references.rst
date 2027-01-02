@@ -350,6 +350,21 @@ Causal Duration DiD
 
   Primary source for the ``DurationDiD`` estimator: two-group, common-timing difference-in-differences for a binary absorbing outcome under a restriction on the groups' untreated hazards (common dynamics or proportional hazards, Theorem 1), the whole-individual pooled bootstrap with centered pointwise and simultaneous bands (Appendix B, Algorithm 1), and the fixed-anchor pre-treatment specification test (Algorithm 2).
 
+Treatment Effects Without an Untreated Group
+--------------------------------------------
+
+- **Botosaru, I., Giacomini, R., & Weidner, M. (2027).** "Forecasted treatment effects with short panels." *Journal of Econometrics*, 259, 106358. https://doi.org/10.1016/j.jeconom.2026.106358
+
+  Primary source for the ``ForecastedTreatmentEffects`` estimator: each treated unit's untreated outcome is forecast from its own pre-treatment periods with a polynomial trend, and the effect is the average of actual minus forecast, with a cross-sectional standard error. The default standard error from placebo launch dates is an addition of this library.
+
+- **Chernozhukov, V., Wüthrich, K., & Zhu, Y. (2021).** "An Exact and Robust Conformal Inference Method for Counterfactual and Synthetic Controls." *Journal of the American Statistical Association*, 116(536), 1849-1864. https://doi.org/10.1080/01621459.2021.1920957
+
+- **Andrews, D. W. K. (2003).** "End-of-Sample Instability Tests." *Econometrica*, 71(6), 1661-1694. https://doi.org/10.1111/1468-0262.00466
+
+- **Schuemie, M. J., Hripcsak, G., Ryan, P. B., Madigan, D., & Suchard, M. A. (2018).** "Empirical confidence interval calibration for population-level effect estimation studies in observational healthcare data." *Proceedings of the National Academy of Sciences*, 115(11), 2571-2577. https://doi.org/10.1073/pnas.1708282114
+
+  Related work for the placebo-date standard error: model errors at times without an intervention as the reference (Andrews; Chernozhukov et al.), and systematic error estimated where the true effect is zero (Schuemie et al.).
+
 Changes-in-Changes / Distributional DiD
 ---------------------------------------
 
@@ -424,6 +439,10 @@ Design Diagnosis
 - **Doudchenko, N., Gilinson, D., Taylor, S., & Wernerfelt, N. (2019).** "Designing Experiments with Synthetic Controls." Working paper.
 
   Undated working paper (2019 from citations in later work). Source of the placebo used when the treated units are declared (``diagnose_design(treated_units=...)``): a simulated launch date moved through the history of fixed units, with the false-positive rate and power counted over those dates. The size rule and the minimum detectable effect reported there are library choices; see ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
+
+- **Chen, A., Longfils, M., & Remy, N. (2021).** "Trimmed Match Design for Randomized Paired Geo Experiments." https://arxiv.org/abs/2105.07060
+
+  Source of the advice to choose units on one part of the history and evaluate the choice on another.
 
 - **Daw, J. R., & Hatfield, L. A. (2018).** "Matching and Regression to the Mean in Difference-in-Differences Analysis." *Health Services Research*, 53(6), 4138-4156. https://doi.org/10.1111/1475-6773.12993
 

@@ -42,6 +42,11 @@ _MAX_BASIS_ROUNDING = 1e-3
 # as in ``utils.snap_absorbed_regressors``.
 _ABSORBED = 1e-10
 
+# Share of the treated units outside the range of the comparison units from which
+# :func:`poor_overlap_message` is given. Library choice: REGISTRY, CallawaySantAnna,
+# "Note (treated units outside the range of the comparison units)".
+POOR_OVERLAP_SHARE = 0.5
+
 
 class ComparisonSupport:
     """The covariate directions that are present among a set of comparison units.
@@ -157,6 +162,64 @@ def uncovered_covariates(
     """
     found = ComparisonSupport(X_comparison, w_comparison).uncovered(X_treated, w_treated)
     return covariate_names(found, names)
+
+
+def share_outside_range(
+    X_treated: np.ndarray,
+    X_comparison: np.ndarray,
+    w_treated: Optional[np.ndarray] = None,
+    w_comparison: Optional[np.ndarray] = None,
+) -> float:
+    """Share of the treated units with a covariate outside the comparison units' range.
+
+    The range is the minimum to the maximum of each covariate on its own. The share
+    counts treated units by their weight; comparison units of zero weight do not count.
+    0.0 when a side is empty or holds a non-finite value.
+    """
+    compared = _positive_weight_rows(X_comparison, w_comparison)
+    treated = _positive_weight_rows(X_treated, w_treated)
+    if not compared.size or not treated.size:
+        return 0.0
+    if not (np.all(np.isfinite(compared)) and np.all(np.isfinite(treated))):
+        return 0.0
+    low, high = compared.min(axis=0), compared.max(axis=0)
+    rounding = _LEVEL_ROUNDING * np.maximum(np.abs(low), np.abs(high))
+    outside = ((treated < low - rounding) | (treated > high + rounding)).any(axis=1)
+    if w_treated is None:
+        return float(outside.mean())
+    w = np.asarray(w_treated, dtype=np.float64)
+    w = w[w > 0]
+    return float(w[outside].sum() / w.sum())
+
+
+def is_poor_overlap(share: float) -> bool:
+    """Is ``share`` at least ``POOR_OVERLAP_SHARE``, up to rounding of summed weights?"""
+    return share >= POOR_OVERLAP_SHARE * (1.0 - 1e-12)
+
+
+def poor_overlap_message(
+    owner: str,
+    found: Sequence[Tuple[Any, float]],
+    how_counted: str = "",
+    what: str = "ATT(g,t) cell(s)",
+) -> str:
+    """The warning for estimates with poor overlap: ``(label, share)`` per estimate.
+
+    ``how_counted`` is a sentence on what the shares refer to, where that is not plain.
+    """
+    labels = [f"{label} ({share:.0%})" for label, share in found]
+    if how_counted:
+        how_counted = f" {how_counted}"
+    return (
+        f"{owner}: poor overlap in {len(labels)} {what}: {_listing(labels)}. In each, at "
+        "least half of the treated units (share in parentheses) have a covariate value below "
+        "the smallest or above the largest value among the comparison units used."
+        f"{how_counted} No comparison unit is like them, so the estimate relies on "
+        "extrapolation and may be wrong, and its standard error does not show this. Compare "
+        "the covariates of the two groups. Restricting the sample to values that both have "
+        "gives the effect for those units only. Leaving out the covariate ends this warning, "
+        "but not the problem if untreated trends depend on it."
+    )
 
 
 class EffectCoverage(NamedTuple):

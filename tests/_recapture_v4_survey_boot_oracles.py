@@ -31,7 +31,8 @@ ACRT the contract test also pins) were registered later, for the re-baseline tha
 put the cohort-share and dose-mix terms into that estimator's bootstrap.
 
 ``EfficientDiD.clustered_all`` and ``EfficientDiD.survey_weights_all`` were
-controls for the centering (neither fit takes the PSU multiplier path). The other
+controls for the centering (neither fit took the PSU multiplier path then); they
+moved when issue #1445 put both on that path. The other
 EfficientDiD arms without a survey design were registered for the re-baseline that
 put the cohort-share term into that estimator's overall and event-study bootstrap.
 
@@ -52,7 +53,8 @@ tests assert. ``--write`` splices only the arms named in ``--arms`` and refuses
 if any other registered arm moved; it records the re-baseline under
 ``provenance.rebaselines[<--record-key>]`` (``bootstrap.survey_centering`` and
 ``bootstrap.continuous_share_variance``, ``bootstrap.efficient_share_variance``,
-``bootstrap.continuous_leverage``), once per backend.
+``bootstrap.continuous_leverage``, ``bootstrap.efficient_cluster_centering``), once
+per backend.
 """
 
 from __future__ import annotations

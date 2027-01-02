@@ -89,8 +89,8 @@ class BaseResults:
     _headline_se_withheld: bool = False
     # Why, when a side of the comparison rests on one cluster or unit.
     _inference_withheld_reason: Optional[str] = None
-    # Its kind: "lone side", "slopes" (not identified) or "variance" (negative). A larger sample
-    # can cure the first two.
+    # Its kind: "lone side", "slopes" (not identified), "variance" (negative) or "history" (too
+    # few earlier periods). A larger sample can cure the first two, more periods the last.
     _withheld_for: str = "lone side"
     # On an event-study surface: the same per event time.
     _inference_notes: Optional[Dict[Any, str]] = None

@@ -17,7 +17,7 @@ References
 import hashlib
 import warnings
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -70,6 +70,11 @@ def validate_raw_weights(raw_weights: np.ndarray, weight_type: Optional[str] = N
                     "Frequency weights (fweight) must be non-negative integers. "
                     "Fractional values detected. Use pweight for non-integer weights."
                 )
+            if np.any(np.round(raw_weights[pos_mask]) == 0):
+                raise ValueError(
+                    "Frequency weights (fweight) must be non-negative integers. "
+                    "A positive weight that rounds to 0 stands for no observation."
+                )
 
 
 def _nested_label_codes(strata_codes: np.ndarray, labels: Any) -> np.ndarray:
@@ -108,6 +113,11 @@ class SurveyDesign:
     weight_type : str, default "pweight"
         Weight type: "pweight" (inverse selection probability),
         "fweight" (frequency/expansion), or "aweight" (inverse variance).
+        A frequency is a whole number of identical copies of the row. Without
+        ``psu`` (or an estimator's ``cluster=``) each copy is a sampling unit,
+        as in the data written out; a named PSU holds all copies of its rows.
+        ``fpc`` then counts copies, not stored rows. ``ContinuousDiD`` counts
+        stored units with ``strata`` or ``fpc``.
     nest : bool, default False
         Whether PSU IDs are nested within strata (i.e., PSU IDs may repeat
         across strata). If True, PSU IDs are made unique by combining with
@@ -247,6 +257,12 @@ class SurveyDesign:
                 weights = raw_weights.copy()
         else:
             weights = np.ones(n, dtype=np.float64)
+
+        # A frequency weight stands for that many copies of its row. Without a PSU
+        # each copy is a PSU of its own; a named PSU holds all copies of its rows.
+        psu_copies = None
+        if self.weight_type == "fweight" and self.psu is None and self.replicate_weights is None:
+            psu_copies = self._frequency_copies(data)
 
         # --- Replicate weights (short-circuit strata/psu/fpc) ---
         if self.replicate_weights is not None:
@@ -416,7 +432,22 @@ class SurveyDesign:
             lonely_psu=self.lonely_psu,
             nest=self.nest,
             stratum_labels=stratum_labels,
+            psu_copies=psu_copies,
         )
+
+    def _raw_copies(self, data: pd.DataFrame) -> Optional[np.ndarray]:
+        """The frequency of each row as the data state it (``None`` without weights)."""
+        if self.weights is None:
+            return None
+        return np.asarray(data[self.weights].values, dtype=np.float64)
+
+    def _frequency_copies(self, data: pd.DataFrame) -> Optional[np.ndarray]:
+        """Copies of each row under frequency weights, or ``None`` if every row is one."""
+        raw = self._raw_copies(data)
+        if raw is None:
+            return None
+        copies = np.rint(raw)
+        return None if np.all(copies == 1) else copies
 
     def subpopulation(
         self,
@@ -447,6 +478,9 @@ class SurveyDesign:
             the design's ``weights`` names the column used).  The pair should
             be used together: pass the returned DataFrame to ``fit()`` with the
             returned SurveyDesign.
+            With frequency weights and no ``psu`` the DataFrame also gets a
+            ``_subpop_copies`` column, since the excluded copies still count
+            as sampling units.
         """
         # Resolve mask to boolean array
         if callable(mask):
@@ -543,8 +577,34 @@ class SurveyDesign:
                 if col in data.columns:
                     data_out[col] = np.where(mask_arr, data[col].values, 0.0)
 
+        # The rows outside the subpopulation stay in the design: their copies still
+        # count as PSUs, which their zero weight no longer shows.
+        design_class: Any = SurveyDesign
+        copies_field: Dict[str, Any] = {}
+        if self.weight_type == "fweight" and self.psu is None and self.replicate_weights is None:
+            copies = self._raw_copies(data)
+            if copies is None:
+                copies = np.ones(len(data))
+            finite = np.where(np.isfinite(copies), copies, -1.0)
+            unusable = ~mask_arr & ((finite < 0) | (np.abs(finite - np.rint(finite)) > 1e-10))
+            if np.any(unusable):
+                warnings.warn(
+                    f"{int(np.sum(unusable))} row(s) outside the subpopulation have a frequency "
+                    "weight that is not a non-negative integer. They do not count as sampling "
+                    "units in the variance.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                copies = np.where(unusable, 0.0, copies)
+            copies_name = _unused_name(
+                "_subpop_copies", data_out, reserved=[n for n in declared if n is not None]
+            )
+            data_out[copies_name] = copies
+            design_class = _SubpopulationDesign
+            copies_field = {"_copies_column": copies_name}
+
         # Return new SurveyDesign using the synthetic column
-        new_design = SurveyDesign(
+        new_design = design_class(
             weights=wt_name,
             strata=self.strata,
             psu=self.psu,
@@ -560,9 +620,32 @@ class SurveyDesign:
             replicate_scale=self.replicate_scale,
             replicate_rscales=self.replicate_rscales,
             mse=self.mse,
+            **copies_field,
         )
 
         return new_design, data_out
+
+
+@dataclass
+class _SubpopulationDesign(SurveyDesign):
+    """A frequency-weighted design restricted to a subpopulation.
+
+    The weights of the excluded rows are 0, so the copies of every row are kept in a
+    column of their own. Private, because the fields of :class:`SurveyDesign` are an
+    interface other packages rely on.
+    """
+
+    _copies_column: Optional[str] = None
+
+    def _raw_copies(self, data: pd.DataFrame) -> Optional[np.ndarray]:
+        if self._copies_column is None:
+            return super()._raw_copies(data)
+        if self._copies_column not in data.columns:
+            raise ValueError(
+                f"Column '{self._copies_column}' not found in data. Pass the data that "
+                "subpopulation() returned together with the design."
+            )
+        return np.asarray(data[self._copies_column].values, dtype=np.float64)
 
 
 @dataclass
@@ -571,6 +654,11 @@ class ResolvedSurveyDesign:
     Internal class with extracted numpy arrays from SurveyDesign.resolve().
 
     Not intended for direct construction by users.
+
+    ``psu_copies`` holds the number of copies each row's PSU stands for (frequency
+    weights without a named PSU). ``None`` means that every PSU is one. It is set by
+    ``SurveyDesign.resolve()`` only: a design built by hand with ``weight_type="fweight"``
+    and without this field counts each row once.
     """
 
     weights: np.ndarray
@@ -596,6 +684,8 @@ class ResolvedSurveyDesign:
     nest: bool = False
     # The user's label of each code in `strata`, for messages: position = code.
     stratum_labels: Optional[Tuple[Any, ...]] = None
+    # Per row, constant within a PSU. Designs saved by earlier versions have None.
+    psu_copies: Optional[np.ndarray] = None
 
     def stratum_label(self, code: Any) -> Any:
         """The user's label of a stratum code (the code itself without labels)."""
@@ -636,6 +726,11 @@ class ResolvedSurveyDesign:
             rank = int(np.sum(diag_abs > tol * diag_abs.max())) if diag_abs.max() > 0 else 0
             df = rank - 1
             return df if df > 0 else None
+        if self.psu_copies is not None:
+            n_h = _copy_layout(self, check_fpc=False).n_h
+            # More degrees of freedom than float64 counts exactly change no quantile.
+            n_copies = min(float(n_h.sum()), 2.0**53)
+            return int(n_copies) - int(np.count_nonzero(n_h > 0))
         if self.psu is not None and self.n_psu > 0:
             if self.strata is not None and self.n_strata > 0:
                 return self.n_psu - self.n_strata
@@ -695,6 +790,7 @@ class ResolvedSurveyDesign:
             mse=self.mse,
             nest=self.nest,
             stratum_labels=self.stratum_labels,
+            psu_copies=None if self.psu_copies is None else self.psu_copies[row_idx],
         )
 
     def subset_to_units_by_row_idx(
@@ -828,10 +924,12 @@ class SurveyMetadata:
     weight_type : str
         Type of weights used.
     effective_n : float
-        Kish effective sample size: (sum(w))^2 / sum(w^2).
+        Kish effective sample size: (sum(w))^2 / sum(w^2) for pweight/aweight,
+        and sum(w) for fweight (integer frequency counts).
     design_effect : float
-        Kish DEFF: n * sum(w^2) / (sum(w))^2, where n counts the rows with
-        positive weight. Equals n / effective_n.
+        Kish DEFF: n * sum(w^2) / (sum(w))^2 for pweight/aweight, where n
+        counts the rows with positive weight (equals n / effective_n); 1.0
+        for fweight.
     sum_weights : float
         Sum of original (pre-normalization) weights.
     n_strata : int or None
@@ -876,23 +974,35 @@ def compute_survey_metadata(
     SurveyMetadata
     """
     sum_w = float(np.sum(raw_weights))
-    # Relative to the largest weight, so that squares of extreme weights stay finite
-    w_max = float(np.max(raw_weights))
-    relative = raw_weights / w_max if w_max > 0 else raw_weights
-    sum_rel2 = float(np.sum(relative**2))
-    effective_n = (
-        float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
-    )
-    # Zero-weight rows (outside a subpopulation, or without an outcome) are not
-    # part of the sample whose weights vary, so they do not count here.
-    n_positive = int(np.count_nonzero(raw_weights > 0))
-    design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
+    if resolved.weight_type == "fweight":
+        # Frequency weights are observation counts: expanded data has sum(w)
+        # equal-weight observations, so effective_n = sum(w) and weighting DEFF = 1.
+        effective_n = sum_w
+        design_effect = 1.0
+    else:
+        # Relative to the largest weight, so that squares of extreme weights stay finite
+        w_max = float(np.max(raw_weights))
+        relative = raw_weights / w_max if w_max > 0 else raw_weights
+        sum_rel2 = float(np.sum(relative**2))
+        effective_n = (
+            float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
+        )
+        # Zero-weight rows (outside a subpopulation, or without an outcome) are not
+        # part of the sample whose weights vary, so they do not count here.
+        n_positive = int(np.count_nonzero(raw_weights > 0))
+        design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
 
     n_strata = resolved.n_strata if resolved.strata is not None else None
     if resolved.uses_replicate_variance:
         # Replicate designs don't have meaningful PSU/strata counts
         n_psu = None
         n_strata = None
+    elif resolved.psu_copies is not None:
+        # Each copy a frequency weight stands for is a PSU
+        n_h = _copy_layout(resolved, check_fpc=False).n_h
+        n_psu = int(n_h.sum())
+        if n_strata is not None:
+            n_strata = int(np.count_nonzero(n_h > 0))
     elif resolved.psu is not None:
         n_psu = resolved.n_psu
     else:
@@ -931,7 +1041,9 @@ class DEFFDiagnostics:
     deff : np.ndarray
         Per-coefficient DEFF: survey_var / srs_var. Shape (k,).
     effective_n : np.ndarray
-        Effective sample size per coefficient: n / DEFF. Shape (k,).
+        Effective sample size per coefficient: n / DEFF, where n is the
+        positive-weight row count for pweight/aweight and sum(weights) for
+        fweight. Shape (k,).
     srs_se : np.ndarray
         SRS (HC1) standard errors. Shape (k,).
     survey_se : np.ndarray
@@ -969,9 +1081,12 @@ def compute_deff_diagnostics(
     survey_vcov : np.ndarray
         Survey variance-covariance matrix, shape (k, k).
     weights : np.ndarray
-        Observation weights (normalized), shape (n,).
+        Observation weights, shape (n,): normalized, but the unchanged counts for
+        ``weight_type="fweight"``.
     weight_type : str, default "pweight"
-        Weight type for SRS computation.
+        Weight type for SRS computation. For ``"fweight"``, ``effective_n``
+        uses ``sum(weights)`` as the sample size instead of the positive-weight
+        row count.
     coefficient_names : list of str, optional
         Names for display.
 
@@ -982,9 +1097,14 @@ def compute_deff_diagnostics(
     from diff_diff.linalg import compute_robust_vcov
 
     n = X.shape[0]
-    # Use positive-weight count for effective n (zero-weight rows from
-    # subpopulation don't contribute to the effective sample)
-    n_eff = int(np.count_nonzero(weights > 0)) if np.any(weights == 0) else n
+    if weight_type == "fweight":
+        # Frequency weights represent observation counts, so the expanded sample
+        # size is sum(w) (zero-weight subpopulation rows contribute 0).
+        n_eff = float(np.sum(weights, dtype=np.float64))
+    else:
+        # Use positive-weight count for effective n (zero-weight rows from
+        # subpopulation don't contribute to the effective sample)
+        n_eff = int(np.count_nonzero(weights > 0)) if np.any(weights == 0) else n
 
     # SRS baseline: HC1 weighted sandwich ignoring design structure
     srs_vcov = compute_robust_vcov(
@@ -1041,6 +1161,7 @@ def _validate_unit_constant_survey(data, unit_col, survey_design):
         survey_design.strata,
         survey_design.psu,
         survey_design.fpc,
+        getattr(survey_design, "_copies_column", None),
     ]
     # Also validate replicate weight columns for within-unit constancy
     if survey_design.replicate_weights is not None:
@@ -1271,6 +1392,16 @@ def collapse_survey_to_unit_level(resolved_survey, df, unit_col, all_units):
             .values
         )
 
+    copies_unit = None
+    if resolved_survey.psu_copies is not None:
+        copies_unit = (
+            pd.Series(resolved_survey.psu_copies, index=df.index)
+            .groupby(df[unit_col])
+            .first()
+            .reindex(all_units)
+            .values
+        )
+
     # Collapse replicate weights to unit level (same groupby pattern)
     rep_weights_unit = None
     if resolved_survey.replicate_weights is not None:
@@ -1305,6 +1436,7 @@ def collapse_survey_to_unit_level(resolved_survey, df, unit_col, all_units):
         mse=resolved_survey.mse,
         nest=resolved_survey.nest,
         stratum_labels=resolved_survey.stratum_labels,
+        psu_copies=copies_unit,
     )
 
 
@@ -1516,6 +1648,9 @@ def _warn_lonely_implicit_psu(
     # An explicit or injected PSU has been checked already
     if design is None or design.strata is None or design.psu is not None:
         return
+    if getattr(design, "psu_copies", None) is not None:
+        _warn_lonely_copies(design, stacklevel)
+        return
     # One count for all strata: _warn_lonely_psu scans every row once per stratum
     strata, counts = np.unique(design.strata, return_counts=True)
     alone = strata[counts == 1]
@@ -1524,7 +1659,22 @@ def _warn_lonely_implicit_psu(
         _warn_lonely_psu(alone, rows, design.lonely_psu, design.stratum_labels, stacklevel)
 
 
-def _inject_cluster_as_psu(resolved, cluster_ids):
+def _warn_lonely_copies(design: "ResolvedSurveyDesign", stacklevel: int) -> None:
+    """:func:`_warn_lonely_psu` for a design that counts copies."""
+    layout = _copy_layout(design)
+    alone = layout.labels[layout.n_h == 1]
+    if len(alone):
+        strata = None if design.strata is None else alone
+        _warn_lonely_psu(
+            strata,
+            np.arange(len(alone)),
+            design.lonely_psu,
+            design.stratum_labels,
+            stacklevel + 1,
+        )
+
+
+def _inject_cluster_as_psu(resolved, cluster_ids, keep_copies=False):
     """
     When survey design has no PSU but cluster_ids are provided,
     inject cluster_ids as the effective PSU for TSL variance estimation.
@@ -1537,6 +1687,11 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
       - ``nest=False`` AND strata present: cluster labels must be
         globally unique (no overlap across strata); raise if they
         repeat, mirroring the explicit-PSU `nest=False` contract.
+
+    ``keep_copies``: under frequency weights, each copy of a cluster's rows is a
+    cluster of its own. For estimators that cluster by unit without being asked to.
+    By default, as for ``psu=``, all copies of a row belong to the cluster that the
+    caller named.
 
     Returns a new ResolvedSurveyDesign (no mutation) or the original unchanged.
     """
@@ -1582,11 +1737,124 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
         codes, _ = pd.factorize(cluster_ids)
     n_clusters = len(np.unique(codes))
 
+    if keep_copies and resolved.psu_copies is not None:
+        injected = replace(resolved, psu=codes, n_psu=n_clusters)
+        _warn_lonely_copies(injected, 4)  # checks the FPC too
+        return injected
+
     # The variance of a replicate-weight fit does not use the PSUs
     if not resolved.uses_replicate_variance:
         _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes, resolved.stratum_labels)
         _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu, resolved.stratum_labels)
-    return replace(resolved, psu=codes, n_psu=n_clusters)
+    return replace(resolved, psu=codes, n_psu=n_clusters, psu_copies=None)
+
+
+@dataclass(frozen=True)
+class _CopyLayout:
+    """PSUs, strata and counts of a design whose PSUs stand for several copies.
+
+    Strata are numbered 0, 1, ... in the order of ``labels`` (one stratum without
+    strata), PSUs in the order of their sorted labels (by row without a PSU). A
+    stratum with ``n_h == 0`` has no copies and plays no part in the variance.
+    """
+
+    psu_codes: np.ndarray  # (n,) PSU of each row
+    psu_stratum: np.ndarray  # (P,) stratum of each PSU
+    copies: np.ndarray  # (P,) copies of each PSU
+    n_h: np.ndarray  # (S,) copies per stratum
+    fraction: np.ndarray  # (S,) sampling fraction, 0 without an FPC
+    labels: np.ndarray  # (S,) stratum codes of the design
+    stratified: bool
+    lonely_psu: str
+
+    @property
+    def single(self) -> np.ndarray:
+        """By stratum: one copy only, and the design centres it at the grand mean."""
+        return (self.n_h == 1) & (self.stratified and self.lonely_psu == "adjust")
+
+    @property
+    def factor(self) -> np.ndarray:
+        """By stratum: ``(1 - f_h) n_h / (n_h - 1)``, 0 with fewer than two copies."""
+        several = self.n_h >= 2
+        bessel = np.where(several, self.n_h / np.where(several, self.n_h - 1, 1.0), 0.0)
+        return np.asarray((1.0 - self.fraction) * bessel)
+
+    @property
+    def legitimate_zeros(self) -> int:
+        """Strata that add no variance by design (censuses, certainty PSUs)."""
+        zeros = int(np.count_nonzero((self.n_h >= 2) & (self.fraction >= 1)))
+        if self.stratified and self.lonely_psu == "certainty":
+            zeros += int(np.count_nonzero(self.n_h == 1))
+        return zeros
+
+    @property
+    def computable(self) -> bool:
+        """Whether any stratum has a variance."""
+        return bool(np.any(self.n_h >= 2) or np.any(self.single))
+
+    def deviations(self, totals: np.ndarray) -> np.ndarray:
+        """Rows ``r`` with ``r' r`` the design's variance of the summed PSU ``totals`` (P, k).
+
+        Each of a PSU's ``c`` copies has the total ``z / c``, so the copies' squared
+        distances from the stratum's mean add up to ``c (z / c - mean)^2``.
+        """
+        n_h, stratum = self.n_h, self.psu_stratum
+        sums = np.zeros((len(n_h), totals.shape[1]))
+        np.add.at(sums, stratum, totals)
+        centre = sums / np.where(n_h > 0, n_h, 1.0)[:, None]
+        single = self.single
+        if single.any():
+            centre[single] = totals.sum(axis=0) / n_h.sum()
+        scale = np.where(single, 1.0, self.factor)[stratum] * self.copies
+        per_copy = totals / np.where(self.copies > 0, self.copies, 1.0)[:, None]
+        return np.asarray(np.sqrt(scale)[:, None] * (per_copy - centre[stratum]))
+
+
+def _copy_layout(resolved: "ResolvedSurveyDesign", check_fpc: bool = True) -> _CopyLayout:
+    """The layout of a design with ``psu_copies``.
+
+    Raises when a population size is smaller than the number of copies sampled from it.
+    """
+    copies_by_row = resolved.psu_copies
+    assert copies_by_row is not None
+    n = len(copies_by_row)
+    if resolved.strata is None:
+        labels, stratum_by_row = np.zeros(1, dtype=int), np.zeros(n, dtype=int)
+    else:
+        labels, stratum_by_row = np.unique(resolved.strata, return_inverse=True)
+    if resolved.psu is None:
+        codes, first = np.arange(n), np.arange(n)
+    else:
+        _, first, codes = np.unique(resolved.psu, return_index=True, return_inverse=True)
+    psu_stratum, copies = stratum_by_row[first], copies_by_row[first]
+    n_h = np.bincount(psu_stratum, weights=copies, minlength=len(labels))
+    fraction = np.zeros(len(labels))
+    if resolved.fpc is not None and check_fpc:
+        size = np.ones(len(labels))
+        size[psu_stratum[::-1]] = np.asarray(resolved.fpc)[first[::-1]]
+        for h in np.flatnonzero(size < n_h)[:1]:
+            where = (
+                ""
+                if resolved.strata is None
+                else f" in stratum {resolved.stratum_label(labels[h])}"
+            )
+            raise ValueError(
+                f"FPC ({size[h]}) is less than the number of PSUs ({n_h[h]:.0f}){where}, "
+                "counting each observation as often as its frequency weight says. "
+                "FPC must be >= n_PSU."
+            )
+        # A stratum without copies may have any population size, also 0
+        fraction = n_h / np.where(n_h > 0, size, 1.0)
+    return _CopyLayout(
+        psu_codes=codes,
+        psu_stratum=psu_stratum,
+        copies=copies,
+        n_h=n_h,
+        fraction=fraction,
+        labels=labels,
+        stratified=resolved.strata is not None,
+        lonely_psu=resolved.lonely_psu,
+    )
 
 
 def _compute_stratified_psu_meat(
@@ -1623,6 +1891,15 @@ def _compute_stratified_psu_meat(
     k = scores.shape[1] if scores.ndim > 1 else 1
     if scores.ndim == 1:
         scores = scores[:, np.newaxis]
+
+    if getattr(resolved, "psu_copies", None) is not None:
+        layout = _copy_layout(resolved)
+        totals = scores
+        if resolved.psu is not None:
+            totals = np.zeros((len(layout.copies), k))
+            np.add.at(totals, layout.psu_codes, scores)
+        rows = layout.deviations(totals)
+        return rows.T @ rows, layout.computable, layout.legitimate_zeros
 
     strata = resolved.strata
     psu = resolved.psu
@@ -1790,7 +2067,7 @@ class _PsuScaffolding:
     :func:`compute_survey_if_variance` up to sub-ULP reduction-order drift.
     """
 
-    mode: str  # "no_strata_no_psu" | "psu_only" | "stratified"
+    mode: str  # "no_strata_no_psu" | "psu_only" | "stratified" | "copies"
     n: int
     lonely_psu: str
     variance_computable: bool
@@ -1807,6 +2084,8 @@ class _PsuScaffolding:
     adjustment_only: Optional[float] = None  # (1-f)*n_psu/(n_psu-1) or 0
     # no_strata_no_psu-mode fields (None in other modes):
     adjustment_direct: Optional[float] = None  # (1-f)*n/(n-1) or 0
+    # copies mode (None in other modes):
+    copy_layout: Optional[_CopyLayout] = None
 
 
 def _precompute_psu_scaffolding(resolved: "ResolvedSurveyDesign") -> _PsuScaffolding:
@@ -1842,6 +2121,17 @@ def _precompute_psu_scaffolding(resolved: "ResolvedSurveyDesign") -> _PsuScaffol
     psu = resolved.psu
     fpc = resolved.fpc
     lonely_psu = resolved.lonely_psu
+
+    if getattr(resolved, "psu_copies", None) is not None:
+        layout = _copy_layout(resolved)
+        return _PsuScaffolding(
+            mode="copies",
+            n=n,
+            lonely_psu=lonely_psu,
+            variance_computable=layout.computable,
+            legitimate_zero_count=layout.legitimate_zeros,
+            copy_layout=layout,
+        )
 
     if strata is None and psu is None:
         # Implicit per-observation PSUs
@@ -2038,6 +2328,13 @@ def _compute_if_variance_fast(
                 return 0.0
             return float("nan")
         return meat_scalar
+
+    if scaffolding.mode == "copies":
+        layout = scaffolding.copy_layout
+        assert layout is not None
+        totals = np.bincount(layout.psu_codes, weights=psi, minlength=len(layout.copies))
+        rows = layout.deviations(totals[:, None])[:, 0]
+        return _finalize(float(rows @ rows))
 
     if scaffolding.mode == "no_strata_no_psu":
         # Mode invariant: the scaffolding builder fills this field for this mode.
@@ -3312,6 +3609,10 @@ def rows_that_vary(design: ResolvedSurveyDesign) -> np.ndarray:
     stratum decides. Without a PSU column each row is one, and the FPC counts rows.
     """
     n = len(design.weights)
+    if getattr(design, "psu_copies", None) is not None:
+        copies = _copy_layout(design)
+        sampled = (copies.factor > 0) | copies.single
+        return np.asarray(sampled[copies.psu_stratum[copies.psu_codes]])
     if design.psu is None:
         design = replace(design, psu=np.arange(n))
     layout = _precompute_psu_scaffolding(design)
@@ -3324,32 +3625,50 @@ def rows_that_vary(design: ResolvedSurveyDesign) -> np.ndarray:
     return np.asarray(varies[layout.psu_stratum[layout.psu_codes]])
 
 
-def varying_clusters(
-    resolved_survey: ResolvedSurveyDesign,
-    clusters: np.ndarray,
-    needed: List[int],
-    bootstrap: bool,
-) -> List[int]:
-    """The clusters in ``needed`` with a row that the survey variance treats as sampled.
+#: What :func:`variance_status` says about a row.
+FIXED, SAMPLED, LEFT_OUT = 0, 1, 2
 
-    ``bootstrap``: by the draws of the bootstrap, not the factors of the Taylor variance
-    (:func:`rows_that_vary`). ``clusters`` are codes 0, 1, ... by row.
+
+def variance_status(design: ResolvedSurveyDesign) -> np.ndarray:
+    """By row: what the design-based variance does with the row's PSU.
+
+    ``SAMPLED``: it uses the PSU (:func:`rows_that_vary`). ``FIXED``: the PSU has no sampling
+    variance (a fully enumerated stratum, or one PSU under ``lonely_psu="certainty"``).
+    ``LEFT_OUT``: it has, but the variance misses it, because ``lonely_psu="remove"`` leaves
+    out a PSU that is alone in its stratum. A population of one PSU (``fpc`` 1) is ``FIXED``.
     """
-    from diff_diff.bootstrap_utils import generate_rao_wu_weights
-
-    if bootstrap:
-        design = resolved_survey
-        if design.psu is None:  # the draws resample units
-            design = replace(design, psu=clusters)
-        # Every draw changes the weights of every PSU that it resamples.
-        design = replace(design, weights=np.ones(len(clusters)))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            varies = generate_rao_wu_weights(design, np.random.default_rng(0)) != 1.0
+    status = rows_that_vary(design).astype(np.int8)
+    if design.lonely_psu != "remove" or design.strata is None:
+        return status
+    if getattr(design, "psu_copies", None) is not None:  # each copy is a PSU
+        layout = _copy_layout(design)
+        alone = (layout.n_h == 1)[layout.psu_stratum[layout.psu_codes]]
     else:
-        varies = rows_that_vary(resolved_survey)
-    moved = np.bincount(clusters, weights=varies) > 0
-    return [k for k in needed if moved[k]]
+        strata = pd.factorize(np.asarray(design.strata))[0]
+        psu = np.arange(len(strata)) if design.psu is None else np.asarray(design.psu)
+        alone = pd.Series(psu).groupby(strata).transform("nunique").to_numpy() == 1
+    if design.fpc is not None:
+        alone &= np.asarray(design.fpc) > 1
+    status[alone] = LEFT_OUT
+    return status
+
+
+def rao_wu_design(design: ResolvedSurveyDesign) -> ResolvedSurveyDesign:
+    """The design whose :func:`variance_status` says which PSUs the draws of
+    :func:`bootstrap_utils.generate_rao_wu_weights` vary.
+
+    ``lonely_psu="adjust"`` pools the PSUs that are alone in their strata. A single one has
+    nothing to be pooled with and keeps its weight in every draw, as under ``"remove"``.
+    """
+    if design.lonely_psu == "adjust" and design.strata is not None:
+        if getattr(design, "psu_copies", None) is not None:
+            n_psu = _copy_layout(design).n_h
+        else:
+            psu = np.arange(len(design.weights)) if design.psu is None else design.psu
+            n_psu = pd.Series(np.asarray(psu)).groupby(np.asarray(design.strata)).nunique()
+        if (n_psu == 1).sum() == 1:
+            return replace(design, lonely_psu="remove")
+    return design
 
 
 def aggregate_to_psu(
