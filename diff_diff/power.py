@@ -3096,7 +3096,8 @@ def simulate_mde(
     effect_range : tuple of (float, float), optional
         ``(lo, hi)`` bracket for the search. If None, auto-brackets.
     tol : float, default=0.02
-        Convergence tolerance on power.
+        Convergence tolerance: the search stops when its range is narrower than
+        ``tol`` times the effect at the upper end, which is the one returned.
     max_steps : int, default=15
         Maximum bisection steps.
     seed : int, optional
@@ -3272,9 +3273,21 @@ def simulate_mde(
         else:
             lo = mid
 
-        # Convergence: effect range is tight or power is close enough
-        if hi - lo < max(tol * hi, 1e-6) or abs(pwr - power) < tol:
+        # Only the width counts, relative to the effect itself (`sigma` can be far larger, or
+        # not used by a custom generator). Simulated power close to the target does not show
+        # that the effect is close to the smallest one.
+        if hi - lo < tol * hi:
             break
+
+    if best_power >= power and hi - lo >= tol * hi:
+        warnings.warn(
+            f"The MDE search stopped after max_steps={max_steps} steps with the range "
+            f"still {lo:.4g} to {hi:.4g}, wider than tol={tol} times its upper end: the "
+            "minimum detectable effect can be well below the one returned. Use a narrower "
+            "effect_range or more steps.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     return SimulationMDEResults(
         mde=best_effect,

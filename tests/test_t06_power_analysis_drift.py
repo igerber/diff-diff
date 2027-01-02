@@ -269,7 +269,7 @@ class TestNotebookSurface:
                 "Units needed for an effect of 5              32           35",
                 "  (closed form, 1 pre and 1 post)            64",
                 "Simulated power with 32 units: 79.5% (95% CI 77.0% to 82.0%)",
-                "Callaway-Sant'Anna MDE: 3.28",
+                "Callaway-Sant'Anna MDE: 3.20",
                 "Effective N: None",
             ],
             surface="output",

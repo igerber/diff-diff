@@ -3571,3 +3571,110 @@ class TestWithheldForAnotherReason:
                     seed=1,
                     progress=False,
                 )
+
+
+class TestSimulateMDEConvergence:
+    """Regression tests for the simulate_mde stopping rules (#1493)."""
+
+    def test_power_stop_checks_returned_effect(self):
+        """A below-target trial must not stop the search while best is far above MDE."""
+        result = simulate_mde(DifferenceInDifferences(), n_units=100, seed=3, progress=False)
+        assert 1.0 < result.mde < 1.15
+        assert abs(result.power_at_mde - result.target_power) < 0.05
+
+    def test_width_convergence_is_scale_relative(self):
+        """Small outcome units must not stop on the absolute 1e-6 width floor."""
+        from diff_diff.prep_dgp import generate_did_data
+
+        scale = 1e-7
+
+        def tiny_generator(*, treatment_effect, noise_sd, **kwargs):
+            return generate_did_data(
+                treatment_effect=treatment_effect,
+                noise_sd=noise_sd,
+                unit_fe_sd=2.0 * scale,
+                time_trend=0.5 * scale,
+                **kwargs,
+            )
+
+        result = simulate_mde(
+            DifferenceInDifferences(),
+            n_units=100,
+            sigma=scale,
+            effect_range=(0.0, 3 * scale),
+            data_generator=tiny_generator,
+            seed=7,
+            progress=False,
+        )
+        assert 0.9 * scale < result.mde < 1.3 * scale
+        assert abs(result.power_at_mde - result.target_power) <= 0.05
+
+    def test_width_convergence_does_not_depend_on_sigma(self):
+        """A generator with its own noise ignores sigma, which is then far above the effect."""
+        from diff_diff.prep_dgp import generate_did_data
+
+        def rate_generator(*, treatment_effect, noise_sd, **kwargs):
+            return generate_did_data(
+                treatment_effect=treatment_effect,
+                noise_sd=0.01,
+                unit_fe_sd=0.02,
+                time_trend=0.005,
+                **kwargs,
+            )
+
+        result = simulate_mde(
+            DifferenceInDifferences(),
+            n_units=100,
+            effect_range=(0.0, 0.05),
+            data_generator=rate_generator,
+            n_simulations=100,
+            seed=0,
+            progress=False,
+        )
+        assert 0.0100 < result.mde < 0.0115  # 0.0125 (power 0.95) with a width relative to sigma
+
+    @pytest.mark.parametrize(
+        "seed, effect_range, largest", [(3, None, 1.35), (9, (0.0, 1.5), 1.3125)]
+    )
+    def test_power_close_to_the_target_does_not_stop_a_wide_search(
+        self, seed, effect_range, largest
+    ):
+        """Power 0.99 to 1.00 is close to 0.99, also for effects far above the minimum."""
+        result = simulate_mde(
+            DifferenceInDifferences(),
+            n_units=100,
+            power=0.99,
+            effect_range=effect_range,
+            seed=seed,
+            progress=False,
+        )
+        assert result.power_at_mde >= 0.99
+        assert result.mde <= largest  # 2.0 and 1.5 when the power can stop the search
+        tested = [step["effect_size"] for step in result.search_path]
+        below = max(effect for effect in tested if effect < result.mde)
+        assert result.mde - below < 0.02 * result.mde
+
+    @pytest.mark.parametrize("max_steps, mde", [(0, 1000.0), (3, 125.0)])
+    def test_warns_when_the_steps_run_out(self, max_steps, mde):
+        with pytest.warns(UserWarning, match=f"stopped after max_steps={max_steps} steps"):
+            result = simulate_mde(
+                DifferenceInDifferences(),
+                effect_range=(0.0, 1000.0),
+                max_steps=max_steps,
+                n_simulations=20,
+                seed=3,
+                progress=False,
+            )
+        assert result.mde == mde
+
+    def test_target_out_of_range_gives_only_its_own_warning(self):
+        with pytest.warns(UserWarning, match="not bracketed") as caught:
+            simulate_mde(
+                DifferenceInDifferences(),
+                effect_range=(0.0, 0.1),
+                max_steps=1,
+                n_simulations=20,
+                seed=3,
+                progress=False,
+            )
+        assert not any("max_steps" in str(w.message) for w in caught)
