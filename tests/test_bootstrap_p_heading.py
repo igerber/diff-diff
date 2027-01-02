@@ -64,9 +64,13 @@ def test_pre_trend_leads_of_imputation_did_keep_their_t_test(anticipation):
             fits[n_bootstrap] = ImputationDiD(
                 pretrends=True, anticipation=anticipation, n_bootstrap=n_bootstrap, seed=1
             ).fit(data, **COLUMNS)
-    boot, analytical = (fits[n].event_study_effects for n in (50, 0))
+    boot = fits[50].event_study_effects
+    surface = fits[0].aggregate("event_study")
+    analytical = dict(zip(surface.event_time, surface.p_value))
     leads = [h for h in boot if h < -anticipation and not boot[h].get("is_reference", False)]
-    assert leads and all(boot[h]["p_value"] == analytical[h]["p_value"] for h in leads)
+    assert leads
+    for h in leads:
+        assert boot[h]["p_value"] == pytest.approx(analytical[h], rel=1e-10)
 
     overall, event_study = (
         part.splitlines() for part in fits[50].summary().split("Event Study (Dynamic) Effects")
