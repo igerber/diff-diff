@@ -2815,6 +2815,14 @@ class TestSolvePoisson:
         beta_w, _ = solve_poisson(X, y, weights=np.full(len(y), scale))
         np.testing.assert_allclose(beta_w, beta, atol=1e-10)
 
+    def test_as_many_positive_weight_rows_as_parameters_are_enough(self):
+        X = np.array([[1.0, 0], [1, 1], [1, 2]])
+        y, weights = np.array([2.0, 7, 5]), np.array([1.0, 1, 0])
+        beta, _ = solve_poisson(X[:2], y[:2], weights=weights[:2])
+        beta_zero, mu = solve_poisson(X, y, weights=weights)
+        np.testing.assert_allclose(beta_zero, beta, rtol=1e-8)
+        np.testing.assert_allclose(mu[:2], y[:2], rtol=1e-8)
+
     def test_solution_near_the_rounding_limit_of_the_likelihood(self):
         # The last steps gain less than the total log-likelihood can represent.
         X = np.array([[1.0, 0], [1, 0], [1, 1], [1, 1]])

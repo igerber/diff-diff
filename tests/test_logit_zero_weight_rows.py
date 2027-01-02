@@ -67,3 +67,11 @@ def test_zero_weight_unit_does_not_change_the_att_or_se(method):
     near, far = fit(0.0), fit(1e10)
     assert np.isfinite([near.att, near.se]).all()
     assert (far.att, far.se) == pytest.approx((near.att, near.se), rel=1e-8)
+
+
+def test_as_many_positive_weight_rows_as_parameters_are_enough_for_shares():
+    X, y = np.array([[0.0], [1.0], [2.0]]), np.array([0.2, 0.7, 0.5])
+    weights = np.array([1.0, 1.0, 0.0])
+    beta, _ = solve_logit(X[:2], y[:2], weights=weights[:2], outcome_model=True)
+    beta_zero, _ = solve_logit(X, y, weights=weights, outcome_model=True)
+    np.testing.assert_allclose(beta_zero, beta, rtol=1e-8)

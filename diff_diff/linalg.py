@@ -4104,7 +4104,9 @@ def solve_logit(
             X_with_intercept = np.delete(X_with_intercept, eff_rank_info[1], axis=1)
             k = X_with_intercept.shape[1]
         # Check sample-size identification AFTER column dropping
-        if n_pos <= k:
+        # With as many rows as parameters, outcomes that are all 0 or 1 are separated
+        # and have no finite fit. Shares between 0 and 1 are identified.
+        if n_pos < k or (n_pos == k and np.all((y_pos == 0) | (y_pos == 1))):
             raise ValueError(
                 f"Only {n_pos} positive-weight observation(s) for "
                 f"{k} parameters (after rank reduction). "
@@ -6017,7 +6019,7 @@ def solve_poisson(
                 kept_cols = eff_kept
                 dropped_cols = list(eff_dropped)
             n, k = X.shape
-        if n_pos <= k:
+        if n_pos < k:
             raise ValueError(
                 f"Only {n_pos} positive-weight observation(s) for "
                 f"{k} parameters (after rank reduction). "
