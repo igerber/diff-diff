@@ -725,13 +725,20 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
 
         # Event study effects
         if self.event_study_effects:
+            # The bootstrap leaves out the pre-trend leads: their p-values are t-tests of the
+            # lead regression (Test 1), also after a bootstrap fit.
+            leads = self.bootstrap_results is not None and any(
+                h < -self.anticipation and np.isfinite(eff["p_value"])
+                for h, eff in self.event_study_effects.items()
+            )
+            es_p_heading = "p-value" if leads else p_heading
             lines.extend(
                 [
                     "-" * 85,
                     "Event Study (Dynamic) Effects".center(85),
                     "-" * 85,
                     f"{'Rel. Period':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                    f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
+                    f"{'t-stat':>10} {es_p_heading:>10} {'Sig.':>6}",
                     "-" * 85,
                 ]
             )
@@ -760,6 +767,10 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                         f"{e_t} {e_p} {e_sig:>6}"
                     )
 
+            if leads:
+                lines.append(
+                    f"p-value: t-test before period {-self.anticipation}, bootstrap from there on"
+                )
             lines.extend(["-" * 85, ""])
 
         # Group effects
