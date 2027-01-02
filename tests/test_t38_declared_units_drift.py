@@ -79,8 +79,11 @@ class FakeResponse(io.BytesIO):
     pass
 
 
-def load_with(monkeypatch, payload):
-    """The namespace after the data cell, with ``payload`` (bytes or an error) as the download."""
+def load_with(monkeypatch, payload, source=None):
+    """The namespace after the data cell, with ``payload`` (bytes or an error) as the download.
+
+    ``source``: the data cell to run, by default the one of this notebook.
+    """
 
     def fake(url, timeout):
         assert timeout > 0
@@ -90,7 +93,7 @@ def load_with(monkeypatch, payload):
 
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     namespace: dict = {}
-    text = run(cell_with("def download_claims"), namespace)
+    text = run(source or cell_with("def download_claims"), namespace)
     return namespace, text
 
 
@@ -313,10 +316,10 @@ def test_iowa_figures_match_the_published_replay():
 # --------------------------------------------------------------------------- #
 # The published data
 # --------------------------------------------------------------------------- #
-def published_claims(mode):
+def published_claims(mode, source=None):
     """The namespace after the data cell on the real file, or a skip / failure by ``mode``."""
     namespace: dict = {}
-    text = run(cell_with("def download_claims"), namespace)
+    text = run(source or cell_with("def download_claims"), namespace)
     if "SIMULATED" in text or "REVISED" in text:
         reason = (
             f"the published claims cannot confirm the tutorial's numbers: {text.splitlines()[0]}"

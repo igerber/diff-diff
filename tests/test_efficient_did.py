@@ -4306,3 +4306,102 @@ class TestInversePropensityZeroWeightCap:
         # units scales the finite-sample PSU correction from sqrt(100/99) to sqrt(500/499).
         expected_se_ratio = np.sqrt((500 / 499) / (100 / 99))
         assert res_pad.se == pytest.approx(res_base.se * expected_se_ratio, rel=1e-12, abs=1e-12)
+
+
+class TestEfficientDiDReplicateWeightScaleInvariance:
+    def test_replicate_weights_scale_invariance(self):
+        from diff_diff import EfficientDiD, SurveyDesign
+
+        rng = np.random.default_rng(3)
+        psu = np.repeat(np.arange(20), 15)
+        n = len(psu)
+        y = np.cumsum(rng.normal(size=(20, 4))[psu] * 0.3 + rng.normal(size=(n, 4)), axis=1)
+        unit = np.repeat(np.arange(n), 4)
+        df = pd.DataFrame({"unit": unit, "t": np.tile([1, 2, 3, 4], n), "y": y.ravel()})
+        df["g"] = np.where(psu[unit] < 10, 3, 0)
+        names = [f"r{j}" for j in range(20)]
+
+        results = []
+        for total in (n, 30, 3, 1, 0.01):
+            df["w"] = total / n
+            for j, name in enumerate(names):
+                df[name] = np.where(psu[unit] == j, 0, 20 / 19) * df["w"]
+            design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
+            results.append(EfficientDiD().fit(df, "y", "unit", "t", "g", survey_design=design))
+
+        base = results[0]
+        for res in results[1:]:
+            np.testing.assert_allclose(res.att, base.att, rtol=1e-10, atol=1e-12)
+            np.testing.assert_allclose(res.se, base.se, rtol=1e-10, atol=1e-12)
+
+    @pytest.mark.parametrize("omega_ridge", [None, 0.0])
+    def test_a_cohort_with_small_weights_keeps_its_covariance(self, omega_ridge):
+        """Units with weight zero lower the average weight, not the information in a cohort."""
+        from diff_diff import EfficientDiD, SurveyDesign
+
+        rng = np.random.default_rng(1)
+        n, periods = 40, 4
+        unit = np.repeat(np.arange(n), periods)
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "t": np.tile(np.arange(1, periods + 1), n),
+                "y": np.cumsum(rng.normal(size=(n, periods)), axis=1).ravel(),
+                "g": np.where(unit < 20, 3, 0),
+                "w": np.where(unit < 20, 0.25, 20.0),  # the cohort's share of the sum is 1/80
+            }
+        )
+        padding = df[df["unit"] >= 20].assign(w=0.0)
+        padded = [df] + [padding.assign(unit=padding["unit"] + 100 * k) for k in (1, 2, 3, 4)]
+        options = {} if omega_ridge is None else {"omega_ridge": omega_ridge}
+        design = SurveyDesign(weights="w")
+        fits = [
+            EfficientDiD(**options).fit(d, "y", "unit", "t", "g", survey_design=design)
+            for d in (df, pd.concat(padded, ignore_index=True))
+        ]
+        # Weights are equal within each group, so the covariances are the unweighted ones
+        # and only the cohort shares differ from the fit without weights.
+        assert fits[0].att == pytest.approx(fits[1].att, rel=1e-9)
+        assert fits[0].se == pytest.approx(fits[1].se, rel=0.02)
+
+    def test_covariance_weights(self):
+        from diff_diff.efficient_did_weights import _sample_cov, covariance_weights
+
+        a, b = np.array([1.0, 2.5, 4.0, 6.5]), np.array([2.0, 1.5, 5.0, 7.0])
+        w, everyone = np.array([0.1, 0.2, 0.3, 0.4]), [np.ones(4, dtype=bool)]
+        by_hand = (w * (a - w @ a) * (b - w @ b)).sum() / (1 - (w**2).sum())
+        for scale in (1e-3, 1.0, 1e3):
+            scaled = covariance_weights(w * scale, everyone, "pweight")
+            assert _sample_cov(a, b, w=scaled) == pytest.approx(by_hand, rel=1e-12)
+        equal = covariance_weights(np.full(4, 0.01), everyone, "pweight")
+        assert _sample_cov(a, b, w=equal) == pytest.approx(np.cov(a, b)[0, 1], rel=1e-12)
+        # One positive weight leaves no variation to measure
+        single = covariance_weights(np.array([0.0, 0.3, 0.0, 0.0]), everyone, "pweight")
+        assert _sample_cov(a, b, w=single) == 0.0
+        counts = np.array([1.0, 2.0, 3.0, 4.0])
+        assert covariance_weights(counts, everyone, "fweight") is counts
+
+    def test_frequency_weights_match_the_written_out_data(self):
+        """The divisor sum(w) - 1 of the covariances counts every copy of a row."""
+        from diff_diff import EfficientDiD, SurveyDesign
+
+        rng = np.random.default_rng(0)
+        n, periods = 30, 5
+        steps = rng.normal(size=(n, periods)) * [1, 2, 0.5, 1, 3]
+        unit = np.repeat(np.arange(n), periods)
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "t": np.tile(np.arange(1, periods + 1), n),
+                "y": np.cumsum(steps, axis=1).ravel(),
+                "g": np.array([3, 4, 0])[unit % 3],
+                "freq": rng.choice([1, 2, 5], n)[unit],
+            }
+        )
+        written_out = df.loc[df.index.repeat(df["freq"])].copy()
+        copy = written_out.groupby(["unit", "t"]).cumcount()
+        written_out["unit"] = written_out["unit"] * 10 + copy
+        design = SurveyDesign(weights="freq", weight_type="fweight")
+        stored = EfficientDiD().fit(df, "y", "unit", "t", "g", survey_design=design)
+        expected = EfficientDiD().fit(written_out, "y", "unit", "t", "g")
+        assert stored.att == pytest.approx(expected.att, rel=1e-9)

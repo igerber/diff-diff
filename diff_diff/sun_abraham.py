@@ -71,8 +71,10 @@ from diff_diff.results_base import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
+    outcome_scale,
     pre_demean_norms,
     resolve_tail_df,
     safe_inference,
@@ -953,6 +955,69 @@ class _Draw(NamedTuple):
         return self.overall_att if e is None else self.event_study.get(e, np.nan)
 
 
+def _unit_level_design(
+    units: pd.Series, resolved_survey: "ResolvedSurveyDesign"
+) -> Tuple["ResolvedSurveyDesign", np.ndarray, np.ndarray]:
+    """The design of the Rao-Wu draws by unit, which units are in it, and ``fixed``.
+
+    Units are in order of first appearance. A unit gets one weight for all its periods:
+    without a PSU each row would be drawn on its own, and the periods of a unit would get
+    different weights.
+
+    With ``cluster=False`` the rows are the PSUs, so the FPC counts rows. The units drawn
+    here take the sampling fraction of their stratum's rows. Where all rows are sampled,
+    or none counts, the units are left out of the draws and keep their weights.
+
+    ``fixed`` is the part of each drawn unit's weight that the draws leave alone. The
+    generator pools units that are alone in their stratum (``lonely_psu="adjust"``) without
+    an FPC. Where such a unit stands for several sampled rows, ``fixed`` applies theirs.
+    """
+    first_row = np.flatnonzero(~units.duplicated().to_numpy())
+    drawn = np.ones(len(first_row), dtype=bool)
+    fixed = np.zeros(len(first_row))
+    fpc = resolved_survey.fpc
+    if fpc is not None and resolved_survey.psu is None:
+        stratum = np.zeros(len(units), dtype=int)
+        if resolved_survey.strata is not None:
+            stratum = np.unique(resolved_survey.strata, return_inverse=True)[1]
+        copies = resolved_survey.psu_copies
+        copies = np.ones(len(units)) if copies is None else copies
+        n_rows = np.bincount(stratum, weights=copies)[stratum]
+        n_units = np.bincount(stratum[first_row], weights=copies[first_row])[stratum]
+        census = (n_rows >= 2) & (fpc <= n_rows)
+        drawn = ~(census | (n_rows == 0))[first_row]
+        alone = (n_units == 1) & (n_rows >= 2) & ~census
+        if resolved_survey.strata is not None and resolved_survey.lonely_psu == "adjust":
+            fraction = np.where(alone, n_rows / np.where(alone, fpc, 1.0), 0.0)[first_row]
+            fixed = fraction / (1.0 + np.sqrt(1.0 - fraction))
+        fpc = fpc * n_units / np.maximum(n_rows, 1.0)
+    rows = first_row[drawn]
+
+    def by_unit(values: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        return None if values is None else np.asarray(values)[rows]
+
+    design = replace(
+        resolved_survey,
+        weights=resolved_survey.weights[rows].astype(np.float64),
+        strata=by_unit(resolved_survey.strata),
+        psu=by_unit(resolved_survey.psu),
+        fpc=by_unit(fpc),
+        psu_copies=by_unit(resolved_survey.psu_copies),
+    )
+    return design, drawn, fixed[drawn]
+
+
+def _status_in_unit_draws(units: pd.Series, resolved_survey: "ResolvedSurveyDesign") -> np.ndarray:
+    """``survey.variance_status`` by row, for the draws of :func:`_unit_level_design`."""
+    from diff_diff.survey import FIXED, rao_wu_design, variance_status
+
+    design, drawn, _ = _unit_level_design(units, resolved_survey)
+    by_unit = np.full(len(drawn), FIXED, dtype=np.int8)
+    if drawn.any():
+        by_unit[drawn] = variance_status(rao_wu_design(design))
+    return by_unit[pd.factorize(units)[0]]
+
+
 class SunAbraham(BaseEstimator):
     """
     Sun-Abraham (2021) interaction-weighted estimator for staggered DiD.
@@ -992,7 +1057,10 @@ class SunAbraham(BaseEstimator):
         be ``str``. With ``n_bootstrap > 0`` whole clusters of a named
         column are resampled, unless ``survey_design`` has its own ``psu``.
         Every unit must then stay in one cluster (``ValueError`` otherwise).
-        Naming the unit column is the same as the default. Whatever the
+        Naming the unit column is the same as the default, except under
+        frequency weights (``weight_type="fweight"``): by default each copy
+        of a unit is a cluster, while a named column holds all copies of
+        its units. Whatever the
         setting, an event time or overall ATT that cannot be computed without
         one cluster or unit keeps its estimate and has NaN inference, with a
         warning (for example when all treated observations, or all that reach
@@ -1690,7 +1758,11 @@ class SunAbraham(BaseEstimator):
         if resolved_survey is not None and effective_cluster_ids is not None:
             from diff_diff.survey import _inject_cluster_as_psu, compute_survey_metadata
 
-            resolved_survey = _inject_cluster_as_psu(resolved_survey, effective_cluster_ids)
+            # Nobody named the units as clusters: each copy of a frequency-weighted
+            # unit is then a cluster of its own, as in the data written out.
+            resolved_survey = _inject_cluster_as_psu(
+                resolved_survey, effective_cluster_ids, keep_copies=user_cluster is None
+            )
             if resolved_survey.psu is not None and survey_metadata is not None:
                 # resolved_survey non-None implies survey_design was passed.
                 assert survey_design is not None
@@ -1700,12 +1772,11 @@ class SunAbraham(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
-        no_draws = resolved_survey is not None and (
-            resolved_survey.weight_type == "fweight" and resolved_survey.fpc is not None
-        )
-        if self.n_bootstrap == 0 or no_draws:
-            # cluster=False: the rows are the PSUs. The bootstrap draws units instead,
-            # but it does not run for frequency weights with an FPC.
+        if resolved_survey is not None and resolved_survey.psu_copies is not None:
+            # The pairs bootstrap would draw the stored units, not their copies.
+            _use_rao_wu = True
+        if self.n_bootstrap == 0:
+            # cluster=False: the rows are the PSUs. The bootstrap draws units instead.
             _warn_lonely_implicit_psu(resolved_survey)
 
         # Fit saturated regression
@@ -2280,14 +2351,14 @@ class SunAbraham(BaseEstimator):
             _names = dict(unit=unit, time=time, first_treat=first_treat, rel_col=rel_col)
             for _level, _blocks in _named.items():
                 # The cells keep analytical standard errors in a bootstrap fit too
-                _designs = [resolved_survey]
+                _statuses = [None if resolved_survey is None else variance_status(resolved_survey)]
                 if resolved_survey is not None and self.n_bootstrap > 0:
-                    # Without a PSU the draws resample units
-                    _draws = replace(resolved_survey, psu=_blocks) if _psu is None else None
-                    _draws = rao_wu_design(_draws or resolved_survey)
-                    if _draws is not resolved_survey:
-                        _designs.append(_draws)
-                _statuses = [None if d is None else variance_status(d) for d in _designs]
+                    if _psu is None:  # the draws resample units
+                        _statuses.append(_status_in_unit_draws(df_reg[unit], resolved_survey))
+                    else:
+                        _draws = rao_wu_design(resolved_survey)
+                        if _draws is not resolved_survey:
+                            _statuses.append(variance_status(_draws))
                 for _status in _statuses:
                     _lost, _cells_lost, _few, _few_cells = self._rest_on_one_cluster(
                         df_reg,
@@ -3651,8 +3722,14 @@ class SunAbraham(BaseEstimator):
         original_overall_att: float,
         weight_type: str,
         withheld: AbstractSet[Optional[int]],
+        outcomes: np.ndarray,
     ) -> SABootstrapResults:
-        """Bootstrap inference from the draws, NaN for the estimates in ``withheld``."""
+        """Bootstrap inference from the draws, NaN for the estimates in ``withheld``.
+
+        Also NaN, with a warning, where the standard error is at the rounding level of
+        ``outcomes``, those of the rows with a positive weight.
+        """
+        screen = RoundingScreen(outcome_scale([outcomes]))
         stats: Dict[Optional[int], Tuple[float, Tuple[float, float], float]] = {}
         distributions: Dict[Optional[int], np.ndarray] = {}
         rel_periods = sorted(original_event_study)
@@ -3668,7 +3745,10 @@ class SunAbraham(BaseEstimator):
                     values,
                     alpha=self.alpha,
                     context="overall ATT" if e is None else f"event study e={e}",
+                    screen=screen,
+                    label=("overall", None) if e is None else ("event", e),
                 )
+        screen.warn("SunAbraham", ("overall", "event"))
         return SABootstrapResults(
             n_bootstrap=self.n_bootstrap,
             weight_type=weight_type,
@@ -3707,7 +3787,8 @@ class SunAbraham(BaseEstimator):
         """
         Run bootstrap for inference.
 
-        When use_rao_wu is True (survey design with explicit strata/PSU/FPC),
+        When use_rao_wu is True (survey design with explicit strata/PSU/FPC, or
+        frequency weights whose copies are sampled one by one),
         uses Rao-Wu rescaled bootstrap (weight perturbation). Otherwise, uses
         pairs bootstrap (resampling units, or the clusters the caller named,
         with replacement). The estimates in ``withheld`` (event times, ``None`` for the
@@ -3722,38 +3803,6 @@ class SunAbraham(BaseEstimator):
             )
 
         rng = np.random.default_rng(self.seed)
-
-        if (
-            use_rao_wu
-            and resolved_survey is not None
-            and resolved_survey.weight_type == "fweight"
-            and resolved_survey.fpc is not None
-        ):
-            # The draws would count the stored units, not the population the
-            # frequency weights expand to, so a census can look partially sampled.
-            warnings.warn(
-                "The survey bootstrap does not support frequency weights "
-                "(weight_type='fweight') together with fpc: its draws would count the "
-                "stored units rather than the units the frequency weights stand for. "
-                "Bootstrap standard errors, p-values and confidence intervals are NaN; "
-                "the estimates are unaffected.",
-                UserWarning,
-                stacklevel=3,
-            )
-            rel_periods = sorted(original_event_study)
-            nan_ci = (np.nan, np.nan)
-            return SABootstrapResults(
-                n_bootstrap=self.n_bootstrap,
-                weight_type="rao_wu",
-                alpha=self.alpha,
-                overall_att_se=np.nan,
-                overall_att_ci=nan_ci,
-                overall_att_p_value=np.nan,
-                event_study_ses={e: np.nan for e in rel_periods},
-                event_study_cis={e: nan_ci for e in rel_periods},
-                event_study_p_values={e: np.nan for e in rel_periods},
-                bootstrap_distribution=np.full(self.n_bootstrap, np.nan),
-            )
 
         if use_rao_wu:
             return self._run_rao_wu_bootstrap(
@@ -3826,6 +3875,7 @@ class SunAbraham(BaseEstimator):
             original_overall_att,
             "pairs",
             withheld,
+            df[outcome].to_numpy()[... if survey_weights is None else survey_weights > 0],
         )
 
     def _run_rao_wu_bootstrap(
@@ -3855,70 +3905,17 @@ class SunAbraham(BaseEstimator):
         The rescaled weights feed into the existing WLS regression path.
         """
         from diff_diff.bootstrap_utils import generate_rao_wu_weights
-        from diff_diff.survey import ResolvedSurveyDesign, _warn_lonely_implicit_psu
+        from diff_diff.survey import _warn_lonely_implicit_psu
 
         # Column name for rescaled weights in the bootstrap DataFrame
         _rw_col = _unused_name("__rw_boot_weight", df)
 
-        # Collapse survey design to unit level so Rao-Wu respects panel
-        # structure: each unit gets one set of weights regardless of how
-        # many time periods it has.  Without this, when there is no
-        # explicit PSU, generate_rao_wu_weights treats each observation as
-        # its own PSU and different obs of the same unit can get different
-        # weights, breaking panel semantics.
         all_units = df[unit].unique()
-
-        weights_unit = (
-            pd.Series(resolved_survey.weights, index=df.index)
-            .groupby(df[unit])
-            .first()
-            .reindex(all_units)
-            .values.astype(np.float64)
-        )
-
-        strata_unit = None
-        if resolved_survey.strata is not None:
-            strata_unit = (
-                pd.Series(resolved_survey.strata, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        psu_unit = None
-        if resolved_survey.psu is not None:
-            psu_unit = (
-                pd.Series(resolved_survey.psu, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        fpc_unit = None
-        if resolved_survey.fpc is not None:
-            fpc_unit = (
-                pd.Series(resolved_survey.fpc, index=df.index)
-                .groupby(df[unit])
-                .first()
-                .reindex(all_units)
-                .values
-            )
-
-        unit_resolved = ResolvedSurveyDesign(
-            weights=weights_unit,
-            weight_type=resolved_survey.weight_type,
-            strata=strata_unit,
-            psu=psu_unit,
-            fpc=fpc_unit,
-            n_strata=resolved_survey.n_strata,
-            n_psu=resolved_survey.n_psu,
-            lonely_psu=resolved_survey.lonely_psu,
-            stratum_labels=resolved_survey.stratum_labels,
-        )
+        unit_resolved, drawn, fixed = _unit_level_design(df[unit], resolved_survey)
+        unit_weights = resolved_survey.weights[~df[unit].duplicated().to_numpy()].astype(np.float64)
         # user -> fit -> _run_bootstrap -> this method
-        _warn_lonely_implicit_psu(unit_resolved, stacklevel=6)
+        if drawn.any():
+            _warn_lonely_implicit_psu(unit_resolved, stacklevel=6)
 
         # Build unit -> row indices mapping for expanding unit-level weights
         # Row POSITIONS (see the pairs path): `boot_weights[idx]` is positional.
@@ -3962,7 +3959,11 @@ class SunAbraham(BaseEstimator):
         for b in range(self.n_bootstrap):
             try:
                 # Generate Rao-Wu rescaled weights at unit level
-                unit_boot_weights = generate_rao_wu_weights(unit_resolved, rng)
+                unit_boot_weights = unit_weights.copy()
+                if drawn.any():
+                    resampled = generate_rao_wu_weights(unit_resolved, rng)
+                    unit_boot_weights[drawn] *= fixed
+                    unit_boot_weights[drawn] += (1.0 - fixed) * resampled
                 estimates.append(estimate(unit_boot_weights))
             except (ValueError, np.linalg.LinAlgError) as exc:
                 estimates.append(_Draw())
@@ -3974,6 +3975,7 @@ class SunAbraham(BaseEstimator):
             original_overall_att,
             "rao_wu",
             withheld,
+            df[outcome].to_numpy()[resolved_survey.weights > 0],
         )
 
     # get_params/set_params come from BaseEstimator.

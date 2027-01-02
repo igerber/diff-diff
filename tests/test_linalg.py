@@ -553,6 +553,37 @@ class TestComputeRobustVcov:
         vcov = compute_robust_vcov(X, np.zeros(4), np.array([0, 0, 1, 1]))
         assert np.all(np.isnan(vcov))
 
+    @pytest.mark.parametrize("weight_type", [None, "pweight", "aweight", "fweight"])
+    def test_saturated_classical_returns_nan(self, weight_type):
+        """A classical variance without residual DOF is NaN, not a ZeroDivisionError."""
+        X = np.column_stack([np.ones(3), [0.0, 1.0, 0.0]])
+        y = np.array([1.0, 2.0, 1.0])
+        # For fweight sum(w) counts, otherwise the number of positive weights
+        weights = np.array([1.0, 1.0, 0.0] if weight_type == "fweight" else [2.0, 3.0, 0.0])
+        if weight_type is None:
+            weights = None
+            X, y = X[:2], y[:2]
+        vcov, dof = compute_robust_vcov(
+            X,
+            np.zeros(len(y)),
+            weights=weights,
+            weight_type=weight_type or "pweight",
+            vcov_type="classical",
+            return_dof=True,
+        )
+        assert np.all(np.isnan(vcov))
+        assert np.all(np.isnan(dof))
+
+    @pytest.mark.parametrize("weights", [None, np.array([2.0, 3.0, 0.0])])
+    def test_saturated_classical_linear_regression_has_nan_inference(self, weights):
+        """LinearRegression computes its classical variance itself: same rule."""
+        X = np.array([[0.0], [1.0], [0.0]])[: 2 if weights is None else 3]
+        y = np.array([1.0, 3.0, 1.0])[: len(X)]
+        reg = LinearRegression(vcov_type="classical", weights=weights)
+        reg.fit(X, y)
+        np.testing.assert_allclose(reg.coefficients_, [1.0, 2.0])
+        assert np.all(np.isnan(reg.vcov_))
+
     def test_cluster_count_check_normalizes_series_cluster_ids(self):
         """The early cluster-count validation must normalize `cluster_ids` to an
         array before the zero-weight groupby, so a non-default-index pandas

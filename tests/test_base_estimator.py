@@ -76,6 +76,7 @@ MIXIN_CLASSES, FIT_CLASSES = _discover()
 # Required constructor kwargs for classes that cannot default-construct.
 DEFAULT_KWARGS = {
     "SpilloverDiD": {"rings": [0.0, 50.0, 100.0]},
+    "ForecastedTreatmentEffects": {"forecast_window": 8},
 }
 
 # One known constructor-rejected value per class WITH constructor validation
@@ -97,6 +98,7 @@ BAD_VALUES = {
     "LPDiD": {"alpha": 5.0},
     "ChangesInChanges": {"alpha": 5.0},
     "DurationDiD": {"method": "not_a_method"},
+    "ForecastedTreatmentEffects": {"trend_degree": 6},
     "HeterogeneousAdoptionDiD": {"design": "not_a_design"},
     "RegressionDiscontinuity": {"kernel": "not_a_kernel"},
     "RDDensityTest": {"kernel": "not_a_kernel"},

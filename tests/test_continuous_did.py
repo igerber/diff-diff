@@ -3254,7 +3254,7 @@ class TestDesignMissingVariance:
     @pytest.mark.parametrize("mse", [False, True])
     def test_the_root_gives_the_design_variance(self, name, mse):
         from diff_diff import SurveyDesign
-        from diff_diff.continuous_did import _DesignRoot
+        from diff_diff.continuous_did import _DesignRoot, _resolve_design
         from diff_diff.survey import compute_replicate_if_variance, compute_survey_if_variance
 
         unit, _, _ = self._frame((2,))
@@ -3263,7 +3263,7 @@ class TestDesignMissingVariance:
         else:
             columns, args = self._replicates(unit, name)
             unit, args = unit.assign(**columns), {**args, "mse": mse}
-        resolved = SurveyDesign(**args).resolve(unit)
+        resolved = _resolve_design(SurveyDesign(**args), unit)[0]
         rng = np.random.default_rng(1)
         idx = rng.permutation(len(unit))[:25]  # scores of some units, in any order
         X = rng.normal(size=(25, 3)) * [1.0, 1e-3, 1e3]

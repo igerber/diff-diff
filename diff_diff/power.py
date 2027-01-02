@@ -29,6 +29,7 @@ import pandas as pd
 from scipy import stats
 
 from diff_diff import _input_boundary
+from diff_diff._placebo_calibration import ShortHistoryError
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
@@ -59,7 +60,11 @@ class _NegativeVarianceError(ValueError):
 
 
 class _AllWithheldError(RuntimeError):
-    """Every replicate was one of the first two errors, which a larger sample can cure."""
+    """Every replicate was one of the first two errors or had too short a history.
+
+    A larger sample can cure the first two, and the third if the data generator gives a
+    larger sample a longer history.
+    """
 
 
 @dataclass
@@ -1228,7 +1233,7 @@ class SimulationPowerResults(Diagnostic):
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
     # The failures without inference because the sample gives none (_LoneSideError,
-    # _NoSlopesError, _NegativeVarianceError)
+    # _NoSlopesError, _NegativeVarianceError, ShortHistoryError)
     _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
@@ -2277,7 +2282,7 @@ def simulate_power(
 
     A replicate whose standard error the estimator withheld (rounding residue
     of data without noise, e.g. ``sigma=0``, or one cluster or unit on the
-    treated or comparison side) has no usable p-value and
+    treated or comparison side, or too short a history) has no usable p-value and
     counts as a failed simulation; ``RuntimeError`` is raised when every
     replicate fails. A NaN p-value for another reason, such as a standard
     error of exactly 0, counts as a non-rejection. This check reads the headline
@@ -2567,7 +2572,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = n_lone = n_no_slopes = n_negative = 0
+        n_failures = n_lone = n_no_slopes = n_negative = n_short = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2685,6 +2690,7 @@ def simulate_power(
                         "lone side": _LoneSideError,
                         "slopes": _NoSlopesError,
                         "variance": _NegativeVarianceError,
+                        "history": ShortHistoryError,
                     }
                     kind = kinds.get(getattr(result, "_withheld_for", "lone side"), ValueError)
                     raise kind(f"inference withheld: {reason}")
@@ -2733,12 +2739,21 @@ def simulate_power(
                 n_lone += isinstance(e, _LoneSideError)
                 n_no_slopes += isinstance(e, _NoSlopesError)
                 n_negative += isinstance(e, _NegativeVarianceError)
-                withheld = isinstance(e, (_LoneSideError, _NoSlopesError, _NegativeVarianceError))
+                n_short += isinstance(e, ShortHistoryError)
+                withheld = isinstance(
+                    e,
+                    (_LoneSideError, _NoSlopesError, _NegativeVarianceError, ShortHistoryError),
+                )
                 last_error = str(e) if withheld else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
 
+        if n_short and n_short == n_simulations:
+            raise _AllWithheldError(
+                "All simulations failed: the history before the launch is too short. "
+                f"Last error: {last_error}"
+            )
         if n_lone + n_no_slopes == n_simulations:
             cause = "the sample is too small, or treats too few units"
             if n_no_slopes:
@@ -2771,7 +2786,7 @@ def simulate_power(
             primary_rejections = rejections
             primary_ci_contains = ci_contains_true
             primary_n_failures = n_failures
-            primary_n_withheld = n_lone + n_no_slopes + n_negative
+            primary_n_withheld = n_lone + n_no_slopes + n_negative + n_short
 
     # Compute confidence interval for power (primary effect)
     power_val = all_powers[primary_idx]
@@ -3118,8 +3133,8 @@ def simulate_mde(
     -----
     A replicate without inference counts as a non-rejection in the power of a search
     step, as in :func:`simulate_sample_size`, if other replicates have inference: one
-    cluster or unit on a side, covariate slopes that are not identified, or a negative
-    estimated variance. ``simulate_power()`` leaves it out of ``power`` and counts it in
+    cluster or unit on a side, covariate slopes that are not identified, a negative
+    estimated variance, or too short a history. ``simulate_power()`` leaves it out of ``power`` and counts it in
     ``n_simulation_failures``.
 
     Examples
@@ -3362,16 +3377,19 @@ def simulate_sample_size(
     RuntimeError
         If every replicate of a search step fails (see :func:`simulate_power`). A
         sample size at which every replicate has a single cluster or unit on one side,
-        or no inference because the slopes of the covariates are not identified, does
-        not stop the search: it counts as power 0, unless it is the largest one tried
-        (the upper end of ``n_range``, or of the automatic range).
+        no inference because the slopes of the covariates are not identified, or too
+        short a history, does not stop the search: it counts as power 0, unless it is
+        the largest one tried (the upper end of ``n_range``, or of the automatic range).
+    ValueError
+        If the upper end of ``n_range`` is below the number of units that
+        :class:`ForecastedTreatmentEffects` needs.
 
     Notes
     -----
-    A replicate without inference for one of these two reasons, or because its
-    estimated variance is negative, counts as a non-rejection in the power of a
-    search step if other replicates have inference. ``simulate_power()`` leaves it
-    out of ``power`` and counts it in ``n_simulation_failures``.
+    A replicate without inference for one of these three reasons, or because its
+    estimated variance is negative, counts as a non-rejection in the power of a search
+    step if other replicates have inference. ``simulate_power()`` leaves it out of ``power`` and counts it in
+    ``n_simulation_failures``.
 
     Examples
     --------
@@ -3419,6 +3437,8 @@ def simulate_sample_size(
     is_ddd_grid = is_ddd and not is_ddd_panel
     grid_step = 8 if is_ddd_grid else 1
     convergence_threshold = grid_step + 1  # 9 for cross-sectional DDD, 2 otherwise
+    if estimator_name == "ForecastedTreatmentEffects":
+        convergence_threshold = 1  # one unit more or less matters when one can be enough
 
     if is_ddd_grid and data_generator_kwargs and "n_per_cell" in data_generator_kwargs:
         raise ValueError(
@@ -3461,8 +3481,8 @@ def simulate_sample_size(
                 step = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
             pwr = _search_step_power(step)
         except _AllWithheldError:
-            # One unit on a side, or slopes that are not identified: no p-value at this n, so
-            # look at larger samples.
+            # One unit on a side, slopes that are not identified, or too short a history: no
+            # p-value at this n, so look at larger samples.
             if largest:
                 raise
             pwr = 0.0
@@ -3486,12 +3506,15 @@ def simulate_sample_size(
     # --- Bracket ---
     # Cross-sectional DDD wants a >=16 floor so the 8 G×P×T cells are populated;
     # the panel path uses its split-aware viable floor (min_n above, which is
-    # >=16 and higher for skewed group_frac/partition_frac); everything else
-    # floors at 4.
+    # >=16 and higher for skewed group_frac/partition_frac). A forecast needs no
+    # comparison units: one unit is enough with placebo dates, two without.
+    # Everything else floors at 4.
     if is_ddd_panel:
         abs_min = min_n
     elif is_ddd:
         abs_min = 16
+    elif estimator_name == "ForecastedTreatmentEffects":
+        abs_min = 1 if estimator.variance_method == "placebo_dates" else 2
     else:
         abs_min = 4
     if survey_config is not None:
@@ -3502,6 +3525,16 @@ def simulate_sample_size(
             f"sample size ({abs_min}) needed to populate all (group, partition) "
             f"cells for group_frac/partition_frac. Raise the upper bound or move "
             f"the split closer to 0.5."
+        )
+    if (
+        estimator_name == "ForecastedTreatmentEffects"
+        and n_range is not None
+        and n_range[1] < abs_min
+    ):
+        raise ValueError(
+            f"n_range upper bound ({n_range[1]}) is below the {abs_min} unit(s) that "
+            f"ForecastedTreatmentEffects needs with variance_method="
+            f"{estimator.variance_method!r}."
         )
     if n_range is not None:
         lo, hi = _snap_n(n_range[0], "up", floor=abs_min), _snap_n(

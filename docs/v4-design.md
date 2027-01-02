@@ -135,6 +135,7 @@ and are counted on top of the 23.
 | LWDiD (added 3.10), DMLDiD (added 3.11), DurationDiD (added 3.12) | Keep - born on the 4.0 vocabulary (no rename rows); LWDiD's results-contract gaps were closed by the cut's PR 1 [M-151]..[M-153] (section 5) |
 | BaconDecomposition | Keep - moves into the diagnostic family (section 3.5) |
 | ChainedDiD (added 4.2) | Keep - experimental; born on the 4.0 vocabulary |
+| ForecastedTreatmentEffects (added 4.6) | Keep - experimental; born on the 4.0 vocabulary |
 
 ### 3.2 Final alias table
 

@@ -60,7 +60,8 @@ candidate unit this way). ``cohort_periods`` is still a period of the panel, not
 the future launch date: pass the period that begins the last stretch of the
 panel as long as the campaign. This mode is experimental: its arguments, its
 checks and what it reports may change in a later release.
-:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data.
+:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data, and
+:doc:`/tutorials/40_choosing_markets` shows how to choose the units before that.
 
 One call runs two checks, and an estimator passes the size check only if it
 passes both. ``summary()`` prints each rejection rate, each check's bound (the
@@ -440,6 +441,100 @@ and the checks not run. It must have been made for the results being reported.
 
 The methodology, its sources and the choices that have no paper source are in
 the Methodology Registry under ``DesignDiagnosis``.
+
+Choosing the markets
+--------------------
+
+The library takes the list of treated units as given. We compared ways to choose it in a replay on the
+claims and spirits data of the overview, with the two largest markets always in and two years of history:
+
+- **The best of 10,000 random lists** reports a minimum detectable effect that is then found
+  only 62% to 74% of the time instead of 80%, because the winner of a search is partly the luckiest
+  list. Do not use that number.
+- **The same search, judged on weeks it did not use,** keeps its promise about 80% of the time. Compared with random
+  lists it cut the minimum detectable effect by 17% (claims) and 27% (all Iowa sales) with 5 markets, and by
+  17% and 15% with 10.
+- **A random draw from the steadier half,** the markets that varied least, needs no search. It cut it by
+  16% and 18% with 5 markets, and by 15% and 19% with 10.
+
+With 20 markets neither gained much on both. The Iowa figures moved by several points when one of the 50
+counties changed, so they do not rank the last two. Steady markets also have a risk of their own. How
+often a 5% test finds an effect that is not there:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 34 18 18 18
+
+   * - Markets
+     - Chosen
+     - Claims, U.S. states
+     - Iowa, all sales
+     - Iowa, one category
+   * - 5
+     - at random
+     - 6%
+     - 2%
+     - 4%
+   * - 5
+     - by a search, judged on held-back weeks
+     - 7%
+     - 3%
+     - 9%
+   * - 5
+     - at random from the steadier half
+     - 6%
+     - 3%
+     - 4%
+   * - 5
+     - only the steadiest
+     - 5%
+     - 8%
+     - 4%
+   * - 10
+     - at random
+     - 5%
+     - 4%
+     - 4%
+   * - 10
+     - by a search, judged on held-back weeks
+     - 2%
+     - 7%
+     - 7%
+   * - 10
+     - at random from the steadier half
+     - 6%
+     - 5%
+     - 7%
+   * - 10
+     - only the steadiest
+     - 6%
+     - 5%
+     - 12%
+   * - 20
+     - at random
+     - 5%
+     - 5%
+     - 4%
+   * - 20
+     - by a search, judged on held-back weeks
+     - 2%
+     - 5%
+     - 6%
+   * - 20
+     - at random from the steadier half
+     - 6%
+     - 8%
+     - 12%
+   * - 20
+     - only the steadiest
+     - 7%
+     - 4%
+     - 17%
+
+So decide first how many markets, and fill the open places at random. If the test has to stay small, settle
+on one of the two other ways before seeing results. :doc:`/tutorials/40_choosing_markets`
+works through this on real data, and the `Methodology Registry
+<../methodology/REGISTRY.html#choosing-declared-units>`__ has the full results.
 
 diagnose_design
 ---------------
