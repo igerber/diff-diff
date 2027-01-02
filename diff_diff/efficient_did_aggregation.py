@@ -419,9 +419,9 @@ class EstimatedWeights:
             return terms.sum(axis=0), np.array([terms.sum()]), None
         assert design.replicate_strata is not None
         strata = np.unique(np.asarray(design.replicate_strata)[filled], return_inverse=True)[1]
-        sampled = ratios[self.moved]
-        left_out = sampled <= sampled.min(axis=0, initial=np.inf) + 1e-3
-        counted = (scale > 0) & (left_out & (psi[self.moved] != 0)[:, None]).any(axis=0)
+        # Nobody is left out where the PSU lies outside the subpopulation
+        left_out = ratios[self.moved & (psi != 0)] <= 0
+        counted = (scale > 0) & left_out.any(axis=0)
         return (
             terms.sum(axis=0),
             np.bincount(strata, terms.sum(axis=1)),

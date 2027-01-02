@@ -554,6 +554,47 @@ class TestSamplingBlocks:
         assert added.df_inference == pytest.approx(without.df_inference, rel=1e-8)
         assert added.p_value == pytest.approx(without.p_value, rel=1e-8)
 
+    @pytest.mark.parametrize("outside", [[2], [2, 30], [0, 1]])
+    def test_jkn_subpopulation_without_some_psus(self, outside):
+        """PSUs outside the subpopulation do not count, as in the design that names the PSUs."""
+        y, cohorts = _panel(((0, 44), (4, 44)))
+        psu = np.arange(88) % 44
+        stratum = (psu >= 4).astype(int)
+        y = y * np.where(stratum == 0, 40.0, 1.0)[:, None]
+        of_column = np.repeat([0, 1], [4, 40])
+        n_h = np.array([4, 40])[of_column]
+        same = stratum[:, None] == of_column
+        replicates = np.where(same, (psu[:, None] != np.arange(44)) * n_h / (n_h - 1.0), 1.0)
+        names = [f"r{k}" for k in range(44)]
+        df = _frame(
+            y,
+            cohorts,
+            w=np.ones(88),
+            h=stratum,
+            p=psu,
+            kept=~np.isin(psu, outside),
+            **dict(zip(names, replicates.T)),
+        )
+        jackknife = SurveyDesign(
+            weights="w",
+            replicate_weights=names,
+            replicate_method="JKn",
+            replicate_strata=list(of_column),
+            mse=True,
+        )
+        fits = []
+        for design in (jackknife, SurveyDesign(weights="w", strata="h", psu="p")):
+            within, data = design.subpopulation(df, "kept")
+            res = _fit(data, survey_design=within)
+            kit = res._aggregation_kit.bookkeeping["estimated_weights"]
+            w = np.where(np.isin(psu, outside), 0.0, 1.0)
+            fits.append((res, kit.df(w * res.influence_functions[4, 5], [(4, 5)], np.inf)))
+        (a, df_a), (b, df_b) = fits
+        assert a.att == pytest.approx(b.att, rel=1e-10)
+        assert a.se == pytest.approx(b.se, rel=1e-8)
+        assert df_b < 4 - len(set(outside) & {0, 1, 2, 3})
+        assert df_a == pytest.approx(df_b, rel=1e-8)
+
     def test_jkn_strata_of_calibrated_replicates(self):
         """Strata of 3 and 20 PSUs. One deletion has scale zero, and one replicate of the other
         stratum is 10% smaller throughout: neither moves a PSU to the other stratum."""
