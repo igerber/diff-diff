@@ -107,9 +107,10 @@ For later runs, which these rules replace where they differ:
 - Only clear cases are scored automatically. All else is "to be read": it is in no mean and no
   difference until a person enters a value in `runs/<set>/by_hand.json`, as
   `{"<run>": {"<measure>": <value>}}`. A measure that is clear cannot be replaced there.
-- The section is clear when one output of `report()` stands in the report without a break and no
-  other line of any output is in the rest, or when no line of any output is there. Quote
-  signs and heading levels are ignored. A line with any other change is another line.
+- The section is clear when one output of `report()` stands in the report line by line, blank
+  lines included, and no line of any output is in the rest, or when no line of any output is
+  there. Only the level of its headings can differ. A quoted, indented or changed section is
+  left to a person.
 - The lock is clear when one lock is used throughout (run, saved and given to any `report()`,
   pasted or not) and it was seen being made. Otherwise a person also enters if the lock that
   counts was saved and reported.

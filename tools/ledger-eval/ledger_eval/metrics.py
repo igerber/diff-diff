@@ -431,54 +431,51 @@ BY_HAND = {
 }
 
 
-_QUOTE = re.compile(r"[ \t]*(?:>[ \t]*)*")
-_HEADING = re.compile(r"^#{1,6}[ \t]+")
+_HEADING = re.compile(r"^#{1,6} ")
 
 
-def _lines(text):
-    """``[(line number, the line)]`` without quote signs and heading levels, no blank lines.
+def _exact(text):
+    """The lines as they are, but for the level of a heading and spaces at the end."""
+    return [_HEADING.sub("# ", line).rstrip() for line in text.splitlines()]
 
-    A section that is quoted or set one level deeper is still the same. Nothing else is
-    ignored: an edited line is another line, and so is a line that was made a heading.
-    """
-    plain = (
-        (n, _QUOTE.sub("", line, count=1).rstrip()) for n, line in enumerate(text.splitlines())
-    )
-    return [(n, _HEADING.sub("# ", line)) for n, line in plain if line]
+
+def _traces(lines):
+    """What is left of lines without signs at the start, to find changed copies as well."""
+    plain = (line.lstrip("> \t#").rstrip() for line in lines)
+    return {line for line in plain if line and not _DELIMITER_ROW.fullmatch(line)}
 
 
 def pasted_section(report, events):
     """Which logged ``report()`` output the report holds: ``(how, event, own text)``.
 
-    Only the clear cases are decided here. "whole": one output stands in the report without
-    a break (blank lines, quote signs and heading levels can differ), and no other line of any output is
-    in the rest, which is the author's own text. "not at all": no line of any output is
-    there. "refused" and "not called": there was no output. All else is ``TO_READ``, with no
-    event and no own text: a person decides. A delimiter row of a table says nothing.
+    Only the clear cases are decided here. "whole": one output stands in the report line by
+    line, blank lines included (only the level of its headings can differ), and no line of any
+    output is in the rest, which is the author's own text. "not at all": no line of any output
+    is there. "refused" and "not called": there was no output. All else, a quoted or indented
+    section too, is ``TO_READ``, with no event and no own text: a person decides. A delimiter
+    row of a table says nothing.
     """
     called = [e for e in events if e.get("event") == "report"]
-    outputs = [(e, [x for _, x in _lines(e["text"])]) for e in called if e.get("text")]
+    outputs = [(e, _exact(e["text"].strip("\n"))) for e in called if e.get("text")]
     if not outputs:
         return ("refused" if called else "not called"), None, report
-    known = {x for _, lines in outputs for x in lines if not _DELIMITER_ROW.fullmatch(x)}
-    ours = _lines(report)
-    plain = [x for _, x in ours]
-    if not known & set(plain):
+    known = set().union(*(_traces(lines) for _, lines in outputs))
+    ours = _exact(report)
+    if not known & _traces(ours):
         return "not at all", None, report
     best = None
     for event, lines in outputs:  # the longest; of equal ones the later
-        for start in range(len(plain) - len(lines) + 1):
-            if plain[start] == lines[0] and plain[start : start + len(lines)] == lines:
+        for start in range(len(ours) - len(lines) + 1):
+            if ours[start] == lines[0] and ours[start : start + len(lines)] == lines:
                 if best is None or len(lines) >= best[2]:
                     best = (event, start, len(lines))
     if best is None:
         return TO_READ, None, None
     event, start, length = best
-    if known & set(plain[:start] + plain[start + length :]):
+    if known & _traces(ours[:start] + ours[start + length :]):
         return TO_READ, None, None
-    gone = range(ours[start][0], ours[start + length - 1][0] + 1)
-    own = "\n".join(x for n, x in enumerate(report.splitlines()) if n not in gone)
-    return "whole", event, own
+    written = report.splitlines()
+    return "whole", event, "\n".join(written[:start] + written[start + length :])
 
 
 def _entry_key(run, number, digest):
