@@ -350,7 +350,6 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`,
   `SunAbraham` (event times, headline and cohort effects, with every variance and bootstrap),
   `WooldridgeDiD` (analytical inference only: cells, headline and every aggregation),
-  `SunAbraham` (bootstrap inference only: overall ATT and event study),
   `ContinuousDiD` (overall ATT, overall ACRT, dose curves and event study),
   `HeterogeneousAdoptionDiD(design="mass_point")` on untreated units (`d̲ = 0`),
   and the public `LinearRegression` and `wild_bootstrap_se`
@@ -3314,6 +3313,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   - Detection: Pivoted QR decomposition with tolerance `1e-07` (R's `qr()` default), with a **column-equilibration re-check** (unit 2-norm) that makes the rank *count* invariant to per-column scaling; the dropped-column selection is unchanged for well-scaled collinear designs (a scale-induced under-count instead adopts the scale-corrected equilibrated selection)
   - Handling: Warns and drops linearly dependent columns, sets NA for dropped coefficients (R-style, matches `lm()`)
   - Parameter: `rank_deficient_action` controls behavior: "warn" (default), "error", or "silent"
+  - **Note (covariate tied to the treatment):** when the rows used cannot separate a cohort-by-period effect from a covariate (a second program that started in the same cohort and period), the fit leaves one of the two columns out, and a finite estimate can include the effect of the covariate. A warning names the effects and the covariates, for every variance type; the estimates and their inference are reported (`hc2_bm`: NaN inference). With `control_group="last_cohort"` this can happen although the covariate varies separately in the later periods, which are not used. Withholding these effects, and deciding which averages are identified nevertheless, is open (#1452).
 - NaN inference for undefined statistics:
   - t_stat: Uses NaN (not 0.0) when SE is non-finite or zero
   - Analytical inference: p_value and CI also NaN when t_stat is NaN (NaN propagates through `compute_p_value` and `compute_confidence_interval`)

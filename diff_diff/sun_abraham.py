@@ -57,7 +57,12 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
 from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
-from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
+from diff_diff.linalg import (
+    LinearRegression,
+    _confounded_columns,
+    _left_out_combinations,
+    solve_ols,
+)
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     BaseResults,
@@ -107,6 +112,9 @@ class _SaturatedFitStats(NamedTuple):
     share_fit: Optional[_ShareFit] = None
     #: the rows whose outcomes move each cell, in a fit with covariates
     moves: Optional[Callable[[], Dict[Tuple[Any, int], np.ndarray]]] = None
+    #: cells that the rows cannot separate from a covariate, and those covariates
+    tied_cells: Tuple[Tuple[Any, int], ...] = ()
+    tied_covariates: Tuple[str, ...] = ()
 
 
 def _observed_relative_times(
@@ -1489,7 +1497,9 @@ class SunAbraham(BaseEstimator):
             Name of column indicating when unit was first treated.
             Use 0 (or np.inf) for never-treated units.
         covariates : list, optional
-            List of covariate column names to include in regression.
+            List of covariate column names to include in regression. When the rows used cannot
+            separate a covariate from the treatment of a cohort, a warning names both: those
+            effects can then include the effect of the covariate.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference.
             Supports weighted estimation and Taylor series linearization
@@ -1988,6 +1998,18 @@ class SunAbraham(BaseEstimator):
                 "the overall ATT when a post-treatment row does). The usual "
                 f"causes: no {_control_kind} observation at that calendar period, "
                 "or the cohort's units are observed at disjoint sets of periods.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if _sa_fit_stats.tied_cells and self.rank_deficient_action != "silent":
+            _tied_names = ", ".join(f"'{name}'" for name in _sa_fit_stats.tied_covariates)
+            warnings.warn(
+                "SunAbraham cannot tell the cohort-by-period effect(s) "
+                f"{_format_cells(_sa_fit_stats.tied_cells)} (cohort, relative period) apart from "
+                f"the covariate(s) {_tied_names}, which do not vary separately from the treatment "
+                "in the observations used. These effects, every event-study row that contains one "
+                "and the overall ATT when a post-treatment row does, can include the effect of the "
+                "covariate(s) or be NaN. Do not read them as effects of the treatment alone.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -3300,6 +3322,30 @@ class SunAbraham(BaseEstimator):
                 if confounded[coef_offset + j]:
                     cohort_effects[key] = np.nan
 
+        # In the full sample such an effect is reported, with a warning: its value depends
+        # on which of the columns the fit left out.
+        confounded = np.zeros(X.shape[1], dtype=bool)
+        tied_cells: Tuple[Tuple[Any, int], ...] = ()
+        tied_covariates: Tuple[str, ...] = ()
+        if not nan_if_confounded and np.isnan(coefficients).any():
+            if covariates or vcov_type == "hc2_bm":
+                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
+                combinations = _left_out_combinations(rows, coefficients)
+                confounded = combinations.any(axis=1)
+                first_cov = coef_offset + n_interactions
+                of_cells = combinations[coef_offset:first_cov]
+                of_covariates = combinations[first_cov : first_cov + len(covariates or ())]
+                both = np.flatnonzero(of_cells.any(axis=0) & of_covariates.any(axis=0))
+                tied = set(np.flatnonzero(of_cells[:, both].any(axis=1)))
+                tied_cells = tuple(
+                    key
+                    for key, j in coef_index_map.items()
+                    if j in tied and key not in unidentified
+                )
+                if tied_cells:
+                    named = of_covariates[:, both].any(axis=1)
+                    tied_covariates = tuple(c for c, t in zip(covariates or (), named) if t)
+
         # Stash BM contrast-DOF artifacts when hc2_bm — needed by the
         # aggregated inference layer to compute per-event-time and
         # overall-ATT Satterthwaite DOF on user-facing outputs. Under
@@ -3310,17 +3356,10 @@ class SunAbraham(BaseEstimator):
             # On the columns the fit kept: with one it left out (a covariate that the
             # fixed effects contain, say) X'X is singular and the DOF undefined.
             kept_columns = ~np.isnan(coefficients)
-            X_kept = X
-            bm_confounded = np.zeros(X.shape[1], dtype=bool)
-            if not kept_columns.all():
-                X_kept = X[:, kept_columns]
-                # An effect whose column shares a combination with one left out is not
-                # identified: its value depends on which of the columns the fit kept.
-                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
-                bm_confounded = _confounded_columns(rows, coefficients)
+            X_kept = X if kept_columns.all() else X[:, kept_columns]
             bm_artifacts: Optional[
                 Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]
-            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, bm_confounded)
+            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, confounded)
         else:
             bm_artifacts = None
 
@@ -3339,6 +3378,8 @@ class SunAbraham(BaseEstimator):
                 if np.isfinite(coefficients[coef_offset + n_interactions + j])
             ),
             share_fit=share_fit,
+            tied_cells=tied_cells,
+            tied_covariates=tied_covariates,
         )
 
         return (
@@ -3933,10 +3974,10 @@ class SunAbraham(BaseEstimator):
     ) -> SABootstrapResults:
         """Bootstrap inference from the draws, NaN for the estimates in ``withheld``.
 
-        Also NaN, with a warning, where the standard error is at the rounding level of
-        ``outcomes``, those of the rows with a positive weight.
+        ``outcomes``, those of the rows with a positive weight, give the size of rounding
+        in the draws. ``fit()`` withholds the standard errors at that level.
         """
-        screen = RoundingScreen(outcome_scale([outcomes]))
+        scale = RoundingScreen(outcome_scale([outcomes])).scale
         stats: Dict[Optional[int], Tuple[float, Tuple[float, float], float]] = {}
         distributions: Dict[Optional[int], np.ndarray] = {}
         rel_periods = sorted(original_event_study)
@@ -3952,10 +3993,8 @@ class SunAbraham(BaseEstimator):
                     values,
                     alpha=self.alpha,
                     context="overall ATT" if e is None else f"event study e={e}",
-                    screen=screen,
-                    label=("overall", None) if e is None else ("event", e),
+                    scale=scale,
                 )
-        screen.warn("SunAbraham", ("overall", "event"))
         return SABootstrapResults(
             n_bootstrap=self.n_bootstrap,
             weight_type=weight_type,

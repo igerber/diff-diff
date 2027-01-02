@@ -123,6 +123,11 @@ SETTINGS = {
 }
 DESIGNS = {
     "weights": (dict(weights="w"), {}),
+    "frequency weights": (dict(weights="w", weight_type="fweight"), {}),
+    "frequency weights, rao-wu": (
+        dict(weights="w", weight_type="fweight"),
+        dict(n_bootstrap=25, seed=1),
+    ),
     "strata, psu, fpc": (dict(weights="w", strata="s", psu="c", fpc="fpc"), {}),
     "clusters as psu": (dict(weights="w", strata="s"), dict(cluster="c")),
     "rao-wu": (dict(weights="w", strata="s", psu="c"), dict(n_bootstrap=25, seed=1)),
@@ -423,6 +428,61 @@ class TestInput:
     def test_default_names_the_option_when_no_unit_is_never_treated(self):
         with pytest.raises(ValueError, match="No never-treated units.*control_group='last_cohort'"):
             SunAbraham().fit(make_panel(), **COLUMNS)
+
+
+class TestCovariateTiedToTheTreatment:
+    """A covariate that the rows used cannot separate from a cohort's treatment (#1452)."""
+
+    MATCH = "SunAbraham cannot tell"
+
+    def texts(self, data, covariates=("program",), fit=None, **settings):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            results = SunAbraham(**settings).fit(
+                data, **COLUMNS, covariates=list(covariates), **(fit or {})
+            )
+        return results, [str(w.message) for w in caught if self.MATCH in str(w.message)]
+
+    def test_varies_separately_only_in_the_dropped_periods(self):
+        data = make_panel(cohorts=(3, 6), n_periods=8)
+        program = (data["g"] == 3) & (data["time"] == 3)
+        data["program"] = np.where(program, 1.0, (data["g"] == 6) & (data["time"] >= 6))
+        data["y"] += 5 * data["program"]
+        results, texts = self.texts(data, control_group=LAST)
+        assert len(texts) == 1
+        assert "effect(s) (3, 0) (cohort" in texts[0] and "covariate(s) 'program'," in texts[0]
+        # The treatment adds 1.4 in that cell, the program 5
+        assert results.event_study_effects[0]["effect"] == pytest.approx(6.4, abs=0.5)
+
+    @pytest.mark.parametrize("scale", [0.1, 10.0])
+    @pytest.mark.parametrize("name", ["default", "hc2_bm", "classical", "conley", "bootstrap"])
+    def test_every_variance_type(self, name, scale):
+        """Whichever of the two columns the fit leaves out."""
+        data = make_panel(cohorts=(0, 3, 5), missing=0.1)
+        data["program"] = scale * ((data["g"] == 3) & (data["time"] == 4))
+        results, texts = self.texts(data, ("x", "program"), **SETTINGS[name])
+        assert len(texts) == 1
+        assert "effect(s) (3, 1) (cohort" in texts[0] and "covariate(s) 'program'," in texts[0]
+        assert np.isfinite(results.cohort_effects[3, 0]["effect"])
+        assert not self.texts(data, rank_deficient_action="silent", **SETTINGS[name])[1]
+
+    def test_only_rows_with_weight_separate(self):
+        data = make_panel(cohorts=(0, 3, 5))
+        data["program"] = 1.0 * ((data["g"] == 3) & (data["time"] >= 3))
+        data.loc[data["unit"] == 0, "program"] = 1.0 * (data["time"] >= 5)
+        assert not self.texts(data)[1]
+        data.loc[data["unit"] == 0, "w"] = 0.0
+        text = self.texts(data, fit=dict(survey_design=SurveyDesign(weights="w")))[1]
+        assert len(text) == 1 and "(3, 6)" in text[0] and "(5, " not in text[0]
+
+    @pytest.mark.parametrize("name", ["default", "hc2_bm"])
+    @pytest.mark.parametrize("missing", [0.0, 0.15])
+    def test_silent_for_other_collinear_covariates(self, name, missing):
+        data = make_panel(cohorts=(0, 3, 5), missing=missing)
+        data = data.assign(twice=2 * data["x"], of_unit=data["unit"] % 7.0, of_time=data["time"])
+        covariates = ("x", "twice", "of_unit", "of_time")
+        results, texts = self.texts(data, covariates, **SETTINGS[name])
+        assert not texts and np.isfinite(results.p_value)
 
 
 class TestResults:
