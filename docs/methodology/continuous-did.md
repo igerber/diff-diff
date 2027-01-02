@@ -564,6 +564,10 @@ rank cutoff (a ratio of about `1e-7`) it can change which columns are kept and s
 targets, with the warning. See REGISTRY ContinuousDiD Note #17 and
 `benchmarks/python/cdid_covariate_identification_repro.py`.
 
+When a cell has fewer control units than control-regression parameters (the covariates plus
+an intercept), the fit raises `ValueError` naming the cohort, period and both counts. This is
+independent of `rank_deficient_action`, in both `reg` and `dr`.
+
 ### The dose curve with covariates (library extension)
 
 Under conditional parallel trends and conditional strong parallel trends (CGBS supplementary

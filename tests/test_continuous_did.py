@@ -9775,6 +9775,21 @@ class TestCovariateIdentification:
     """Covariate-adjusted targets the controls cannot identify (REGISTRY
     ContinuousDiD Note #17, issue #1004)."""
 
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("rank_action", ["warn", "silent", "error"])
+    def test_issue_1004_too_few_controls_names_cell(self, method, rank_action):
+        rng = np.random.default_rng(16)
+        names = ("x1", "x2", "x3", "x4")
+        data = _cid_panel(
+            [
+                (2, np.linspace(1.0, 3.0, 30), {x: rng.normal(size=30) for x in names}),
+                (0, np.zeros(3), {x: rng.normal(size=3) for x in names}),
+            ],
+            cov_names=names,
+        )
+        with pytest.raises(ValueError, match=r"\(g=2, t=2\).*3 control units.*5 parameters"):
+            _cid_fit(data, list(names), estimation_method=method, rank_deficient_action=rank_action)
+
     @pytest.mark.parametrize("method", [None, "reg", "dr"])
     def test_full_rank_fits_match_goldens(self, method):
         np.testing.assert_allclose(
