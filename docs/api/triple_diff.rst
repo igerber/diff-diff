@@ -27,6 +27,13 @@ staggered design the comparison cohort is left out, the cell uses its other
 comparison cohorts, and a cell without any is missing from the results; the
 warning names them.
 
+**Poor overlap.** ``ipw`` and ``dr`` need units in every comparison group that
+resemble the treated, eligible units. One warning names the comparisons in which
+at least half of those units have a covariate value outside the range of the
+group. The estimate is still reported, but it extrapolates and may be wrong.
+Small groups are flagged more often. A smaller share, or a gap inside the range,
+gives no warning, so compare the covariates of the groups yourself as well.
+
 **Reference:** Ortiz-Villavicencio, M., & Sant'Anna, P. H. C. (2025). Better Understanding
 Triple Differences Estimators. *Working Paper*. `arXiv:2505.09942 <https://arxiv.org/abs/2505.09942>`_
 

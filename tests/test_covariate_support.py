@@ -1146,3 +1146,158 @@ class TestPoorOverlap:
         df["c"] = df.unit % 5
         messages = self._fit(df, vcov_type="jackknife", cluster="c")[1]
         assert len(messages) == 1
+
+
+NEAR, EVERYWHERE = (-0.25, 0.25), (-1.0, -0.25, 0.25, 1.0)
+
+
+def _overlap_ddd(comparison_x):
+    """``_overlap_panel`` with ineligible units (q = 0) that have the comparison units' x."""
+    eligible = _overlap_panel(comparison_x).assign(q=1)
+    other = _overlap_panel(comparison_x, treated_x=comparison_x).assign(q=0)
+    other["unit"] += len(eligible)
+    other["y"] -= (other.g > 0) & (other.time == 2)  # only eligible units have the effect
+    return pd.concat([eligible, other], ignore_index=True)
+
+
+def _poor_overlap(fit, df):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = fit(df)
+    found = [w for w in caught if "poor overlap in" in str(w.message)]
+    assert all(w.filename == __file__ for w in found)  # points at the call of fit()
+    return res, [str(w.message) for w in found]
+
+
+def _chained(df):
+    return dd.ChainedDiD().fit(df, "y", "unit", "time", "g", covariates=["x"])
+
+
+def _lwdid_overlap(method, staggered=False):
+    def fit(df):
+        d = df.assign(d=((df.g > 0) & (df.time >= 2)) * 1)
+        cohort = {"first_treat": "g"} if staggered else {}
+        est = dd.LWDiD(estimation_method=method)
+        return est.fit(d, "y", "unit", "time", "d", covariates=["x"], **cohort)
+
+    return fit
+
+
+def _ddd_overlap(method, staggered=False, design=None):
+    def fit(df):
+        d = df.assign(treated=(df.g > 0) * 1, post=(df.time >= 2) * 1)
+        if staggered:
+            roles = {"unit": "unit", "time": "time", "first_treat": "g", "partition": "q"}
+        else:
+            roles = {"group": "treated", "partition": "q", "post": "post"}
+        est = dd.TripleDifference(estimation_method=method)
+        return est.fit(d, "y", covariates=["x"], survey_design=design, **roles)
+
+    return fit
+
+
+class TestPoorOverlapInOtherEstimators:
+    """The same rule in ChainedDiD, LWDiD and TripleDifference (#1478)."""
+
+    @pytest.mark.parametrize(
+        "fit, panel, named",
+        [(_chained, _overlap_panel, ["1 ATT(g,t) cell(s): (2, 2) (50%)"])]
+        + [
+            case
+            for method in ("ipw", "dr")
+            for case in (
+                (
+                    _lwdid_overlap(method),
+                    _overlap_panel,
+                    ["2 estimate(s): event time 0 (50%), the overall ATT (50%)"],
+                ),
+                (
+                    _lwdid_overlap(method, staggered=True),
+                    _overlap_panel,
+                    ["1 cohort-time cell(s): (2, 2) (50%)"],
+                ),
+                (
+                    _ddd_overlap(method),
+                    _overlap_ddd,
+                    [
+                        "3 comparison(s)",
+                        "against the untreated, ineligible units (50%)",
+                        "against the untreated, eligible units (50%)",
+                        "against the treated, ineligible units (50%)",
+                    ],
+                ),
+                (
+                    _ddd_overlap(method, staggered=True),
+                    _overlap_ddd,
+                    [
+                        "2 ATT(g,t) comparison(s)",
+                        "against its own ineligible units (50%)",
+                        "against never-enabled units (50%)",
+                    ],
+                ),
+            )
+        ],
+    )
+    def test_named(self, fit, panel, named):
+        res, messages = _poor_overlap(fit, panel(EVERYWHERE))
+        assert res.att == pytest.approx(1.0) and messages == []
+        res, messages = _poor_overlap(fit, panel(NEAR))
+        assert res.att == pytest.approx(2.875)  # the true effect is 1
+        (message,) = messages
+        assert all(text in message for text in named)
+
+    @pytest.mark.parametrize("staggered", [False, True])
+    def test_methods_without_a_propensity_weight_are_silent(self, staggered):
+        for method in ("reg", "psm"):
+            fit = _lwdid_overlap(method, staggered)
+            assert _poor_overlap(fit, _overlap_panel(NEAR))[1] == []
+        assert _poor_overlap(_ddd_overlap("reg", staggered), _overlap_ddd(NEAR))[1] == []
+
+    def test_chained_names_the_cells_that_use_the_pair(self):
+        df = _overlap_panel(EVERYWHERE)
+        third = df[df.time == 2].assign(time=3)
+        df = pd.concat([df, third], ignore_index=True)
+        df["g"] = np.where(df.g > 0, 3, 0)
+        # The comparison units at -1 and 1 are not observed at date 3.
+        df = df[~((df.g == 0) & (df.x.abs() == 1) & (df.time == 3))]
+        (message,) = _poor_overlap(_chained, df)[1]
+        assert "1 ATT(g,t) cell(s): (3, 3) (50%)" in message
+
+    def test_lwdid_judges_each_event_time(self):
+        df = _overlap_panel(EVERYWHERE)
+        df = pd.concat([df, df[df.time == 2].assign(time=3)], ignore_index=True)
+        df = df[~((df.g == 0) & (df.x.abs() == 1) & (df.time == 3))]
+        (message,) = _poor_overlap(_lwdid_overlap("ipw"), df)[1]
+        assert "2 estimate(s): event time 1 (50%), the overall ATT (50%)" in message
+
+    @pytest.mark.parametrize("q, group", [(0, "ineligible"), (1, "eligible")])
+    def test_ddd_names_only_the_comparison_group_without_counterparts(self, q, group):
+        df = _overlap_ddd(EVERYWHERE)
+        df = df[~((df.g == 0) & (df.q == q) & (df.x.abs() == 1))]
+        (message,) = _poor_overlap(_ddd_overlap("ipw"), df)[1]
+        assert f"1 comparison(s): against the untreated, {group} units (50%)" in message
+        (message,) = _poor_overlap(_ddd_overlap("ipw", staggered=True), df)[1]
+        assert "1 ATT(g,t) comparison(s)" in message and "never-enabled units (50%)" in message
+
+    @pytest.mark.parametrize("staggered", [False, True])
+    def test_ddd_comparison_units_of_weight_zero_do_not_count(self, staggered):
+        df = _overlap_ddd(EVERYWHERE).assign(w=1.0)
+        fit = _ddd_overlap("dr", staggered, dd.SurveyDesign(weights="w"))
+        assert _poor_overlap(fit, df)[1] == []
+        df.loc[(df.g == 0) & (df.x.abs() == 1), "w"] = 0.0
+        (message,) = _poor_overlap(fit, df)[1]
+        assert "by their survey weight" in message
+
+    def test_ddd_compares_within_a_period(self):
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame({"unit": np.arange(800)})
+        df["time"] = 1 + df.unit % 2
+        df["g"] = np.where(df.unit % 4 < 2, 2, 0)
+        df["q"] = (df.unit % 8 < 4) * 1
+        df["x"] = rng.integers(0, 2, 800) + 2.0 * (df.time == 2)
+        df["y"] = rng.normal(size=800)
+        # All groups move from {0, 1} to {2, 3}: they overlap in each period.
+        assert _poor_overlap(_ddd_overlap("ipw"), df)[1] == []
+        df.loc[(df.g == 2) & (df.q == 1) & (df.time == 2), "x"] -= 2.0
+        (message,) = _poor_overlap(_ddd_overlap("ipw"), df)[1]
+        assert "3 comparison(s)" in message and "(100%)" in message

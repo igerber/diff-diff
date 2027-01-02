@@ -34,6 +34,9 @@ import pandas as pd
 from diff_diff._covariate_support import (
     ComparisonSupport,
     covariate_names,
+    is_poor_overlap,
+    poor_overlap_message,
+    share_outside_range,
     uncovered_message,
 )
 from diff_diff._dr_scores import (
@@ -115,6 +118,7 @@ class _StaggeredTripleDiffEngineMixin:
     _first_stage_tracker: Any
     _ps_first_stage_tracker: Any
     _uncovered_cells: Any
+    _poor_overlap: Any
 
     # Warning-attribution offset, mirrored from _fit_staggered_core's
     # _frame_offset for the duration of a fit. A PLAIN class attribute, not a
@@ -359,6 +363,9 @@ class _StaggeredTripleDiffEngineMixin:
             # treated units, with the covariates' names. One warning per fit.
             # In order; a dict because the same entry can come up more than once.
             self._uncovered_cells: Dict[Tuple[str, Tuple[str, ...]], None] = {}
+            # Comparisons (g, t, against) in which most treated units lie outside the
+            # range of the comparison units, with their share. One warning per fit.
+            self._poor_overlap: Dict[Tuple[Any, Any, str], float] = {}
 
             # A positive cohort with NO eligible treated units (every unit
             # partition==0) cannot identify ATT(g,t): the DDD contrast needs the
@@ -595,6 +602,30 @@ class _StaggeredTripleDiffEngineMixin:
                         "These comparisons are left out: a cell (g, t) uses its other "
                         "comparison cohorts, and is missing from the results if it has none. "
                         "The overall ATT and all other averages use the remaining cells only."
+                    ),
+                    UserWarning,
+                    stacklevel=2 + _frame_offset,
+                )
+
+            poor_overlap = [
+                (f"({g}, {t}) against {against}", share)
+                for (g, t, against), share in self._poor_overlap.items()
+                if (g, t) in group_time_effects
+            ]
+            if poor_overlap:
+                how_counted = (
+                    "The treated units here are the eligible ones. A comparison cohort is "
+                    "judged by its eligible and by its ineligible units, and the larger share "
+                    "is given."
+                )
+                if precomputed.get("survey_weights") is not None:
+                    how_counted += " The shares count units by their survey weight."
+                warnings.warn(
+                    poor_overlap_message(
+                        type(self).__name__,
+                        poor_overlap,
+                        how_counted,
+                        "ATT(g,t) comparison(s)",
                     ),
                     UserWarning,
                     stacklevel=2 + _frame_offset,
@@ -1138,6 +1169,7 @@ class _StaggeredTripleDiffEngineMixin:
             if not np.all(valid[m]):
                 return None
 
+        outside: Dict[str, float] = {}
         if covariate_matrix is not None:
             X_treated = covariate_matrix[treated_mask]
             w_treated = None if survey_weights is None else survey_weights[treated_mask]
@@ -1148,10 +1180,13 @@ class _StaggeredTripleDiffEngineMixin:
                 (other, (sub_b_mask, sub_c_mask)),
             ):
                 positions = set()
+                outside[against] = 0.0
                 for m in masks:
                     w_m = None if survey_weights is None else survey_weights[m]
                     support = ComparisonSupport(covariate_matrix[m], w_m)
                     positions.update(support.uncovered(X_treated, w_treated))
+                    share = share_outside_range(X_treated, covariate_matrix[m], w_treated, w_m)
+                    outside[against] = max(outside[against], share)
                 names = covariate_names(sorted(positions), covariates)
                 if names is not None:
                     uncovered = True
@@ -1235,6 +1270,10 @@ class _StaggeredTripleDiffEngineMixin:
         att_c, inf_c = did_c
 
         att_ddd = att_a + att_b - att_c
+        if self.estimation_method != "reg" and np.isfinite(att_ddd):
+            for against, share in outside.items():
+                if is_poor_overlap(share):
+                    self._poor_overlap[(g, t, against)] = share
 
         # A pairwise influence function divided by its number of units is the derivative of
         # the estimate in the unit's (log) weight. Unit counts, with survey weights too. R

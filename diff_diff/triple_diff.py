@@ -35,7 +35,14 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._covariate_support import ComparisonSupport, covariate_names, uncovered_message
+from diff_diff._covariate_support import (
+    ComparisonSupport,
+    covariate_names,
+    is_poor_overlap,
+    poor_overlap_message,
+    share_outside_range,
+    uncovered_message,
+)
 from diff_diff._deprecation import (
     NOT_SUPPLIED,
     require_arg,
@@ -70,6 +77,13 @@ from diff_diff.utils import (
 )
 
 _MIN_CELL_SIZE = 10
+
+# The groups that the treated, eligible units (subgroup 4) are compared with.
+_COMPARISON_GROUPS = {
+    1: "untreated, ineligible",
+    2: "untreated, eligible",
+    3: "treated, ineligible",
+}
 
 
 # =============================================================================
@@ -1371,6 +1385,8 @@ class TripleDifference(
             + float(did_results[2]["att"])
             - float(did_results[1]["att"])
         )
+        if has_covariates and est_method != "reg" and np.isfinite(att):
+            self._warn_poor_overlap(covX[:, 1:], subgroup, post, survey_weights)
 
         # Influence function weights (matching R's att_dr_rc). Each pairwise
         # influence function is its number of ROWS times the derivative of the
@@ -1498,11 +1514,7 @@ class TripleDifference(
         4) of both periods, in each period. So do those units themselves under
         ``"dr"``, which fits outcome regressions on them too.
         """
-        groups = {
-            1: "untreated, ineligible",
-            2: "untreated, eligible",
-            3: "treated, ineligible",
-        }
+        groups = dict(_COMPARISON_GROUPS)
         if self.estimation_method == "dr":
             groups[4] = "treated, eligible"
 
@@ -1530,6 +1542,41 @@ class TripleDifference(
             raise ValueError(message)
         warnings.warn(message, UserWarning, stacklevel=5)
         return True
+
+    def _warn_poor_overlap(
+        self,
+        X: np.ndarray,
+        subgroup: np.ndarray,
+        post: np.ndarray,
+        weights: Optional[np.ndarray],
+    ) -> None:
+        """Warn if at least half of the treated, eligible units lack a counterpart in a group."""
+
+        def rows(group: int, period: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+            mask = (subgroup == group) & (post == period)
+            return X[mask], None if weights is None else weights[mask]
+
+        found = []
+        for group, label in _COMPARISON_GROUPS.items():
+            shares = []
+            for period in (0, 1):
+                (X_t, w_t), (X_c, w_c) = rows(4, period), rows(group, period)
+                shares.append(share_outside_range(X_t, X_c, w_t, w_c))
+            if is_poor_overlap(max(shares)):
+                found.append((f"against the {label} units", max(shares)))
+        if not found:
+            return
+        how_counted = (
+            "The treated units here are the eligible ones. Groups are compared within each of "
+            "the two periods, and the larger share is given."
+        )
+        if weights is not None:
+            how_counted += " The shares count units by their survey weight."
+        warnings.warn(
+            poor_overlap_message(type(self).__name__, found, how_counted, "comparison(s)"),
+            UserWarning,
+            stacklevel=5,
+        )
 
     def _fit_predict_mu(
         self,

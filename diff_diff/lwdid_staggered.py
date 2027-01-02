@@ -12,6 +12,7 @@ import pandas as pd
 from diff_diff._covariate_support import (
     UNCOVERED_COVARIATES,
     covariate_names,
+    poor_overlap_message,
     uncovered_message,
 )
 from diff_diff._lone_clusters import LoneSide, lone_arm, warn_lone_sides
@@ -371,6 +372,7 @@ def fit_staggered(
     skipped: List[Tuple[Any, Any, str]] = []
     # Cells whose control units do not cover the covariates of the treated ones.
     uncovered: List[Tuple[str, Tuple[str, ...]]] = []
+    poor_overlap: List[Tuple[str, float]] = []
     maps = label_maps or {"cohort": {}, "time": {}}
     cohort_sizes: Dict[Any, int] = {}
 
@@ -468,10 +470,10 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_sample"))
                     continue
                 raise
+            cell_label = f"({maps['cohort'].get(g, g)}, {maps['time'].get(t, t)})"
             gap_names = covariate_names(info.get("uncovered", ()), controls)
             if gap_names is not None:
                 cell_effects[key] = _empty_cell(g, t, UNCOVERED_COVARIATES, n_treated, n_control)
-                cell_label = f"({maps['cohort'].get(g, g)}, {maps['time'].get(t, t)})"
                 uncovered.append((cell_label, gap_names))
                 continue
             # Matching leaves treated units without a match out of the ATT, so they carry
@@ -482,6 +484,8 @@ def fit_staggered(
                 cell_effects[key] = _empty_cell(g, t, "non_finite_estimate", n_treated, n_control)
                 skipped.append((g, t, "non_finite_estimate"))
                 continue
+            if "poor_overlap" in info:
+                poor_overlap.append((cell_label, info["poor_overlap"]))
 
             se = _guard_standard_error(att, se, scale=float(np.max(np.abs(y))))
             if cell_single_cluster:
@@ -586,6 +590,12 @@ def fit_staggered(
                 "remaining cells only.",
                 "cohort-time cell(s)",
             ),
+            UserWarning,
+            stacklevel=3,
+        )
+    if poor_overlap:
+        warnings.warn(
+            poor_overlap_message(owner, poor_overlap, what="cohort-time cell(s)"),
             UserWarning,
             stacklevel=3,
         )
