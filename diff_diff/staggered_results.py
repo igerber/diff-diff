@@ -682,8 +682,8 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         the fit's own simple aggregation used (``_cs_total_mass``). Fails
         closed - with the reason - on the routings where that mass is not a
         complete-case count: repeated-cross-section routing, declared
-        ``survey_design=`` fits, and bare-``cluster=`` fits whose cohort-mass
-        weighting diverges from the complete-case count (incomplete treated
+        ``survey_design=`` fits, and fits whose cohort-mass weighting
+        diverges from the complete-case count (incomplete treated
         cells). See the REGISTRY CS post-fit ``aggregate('total')`` Note.
         """
         bk = kit.bookkeeping
@@ -739,21 +739,19 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
 
         Replays ``_aggregate_simple``'s cell selection verbatim
         (staggered_aggregation.py: anticipation filter first, finite-effect
-        mask second, weight = cohort mass where ``fixed_cohort_agg_weights``
-        provides one else per-cell complete-case ``n_treated``, pairwise
-        ``np.sum``) over the immutable ``agg_gt_cells`` fit-time snapshot -
-        never the mutable public ``group_time_effects``. The ``agg_weight``
+        mask second, weight = cohort mass from ``fixed_cohort_agg_weights``,
+        pairwise ``np.sum``) over the immutable ``agg_gt_cells`` fit-time
+        snapshot - never the mutable public ``group_time_effects``. The ``agg_weight``
         fallback of the source is deliberately absent: that field exists
         only on RC-routed cells, which the RC gate excludes, and the 4-tuple
         snapshot does not carry it.
 
-        On admitted fits the cohort-mass branch (bare-``cluster=``: the
-        synthesized all-ones design makes each cohort mass the integer
-        cohort size) must COINCIDE with the complete-case count - when kept
-        cells have incomplete treated support the two disagree (the same
-        overcount that keeps RC routings gated) and this raises rather than
-        publishing an ambiguous mass. Empty post set or all-NaN effects
-        return NaN WITHOUT re-emitting the fit-time UserWarnings (the
+        On admitted fits each cohort mass is the integer cohort size (with
+        ``cluster=`` too: its synthesized weights are all ones). It must
+        COINCIDE with the complete-case count - when kept cells have
+        incomplete treated support the two disagree (the same overcount that
+        keeps RC routings gated) and this raises rather than publishing an
+        ambiguous mass. Empty post set or all-NaN effects return NaN WITHOUT re-emitting the fit-time UserWarnings (the
         RELAY-level no-re-warn convention - the NaN row is the signal; the
         RECOMPUTE levels' bootstrap replay re-emits by design).
         """
@@ -790,10 +788,10 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         if masses is not None and np.isfinite(total_weight) and total_weight != float(np.sum(cc)):
             raise NotImplementedError(
                 "aggregate('total') is not available on this fit: the "
-                "cohort-mass weighting (from cluster=) counts full cohorts "
-                "per period, but some kept cells have incomplete treated "
-                "support, so the realized aggregation mass and the "
-                "complete-case treated-observation count disagree."
+                "averages weight each cell by its full cohort, but some kept "
+                "cells have incomplete treated support, so the realized "
+                "aggregation mass and the complete-case treated-observation "
+                "count disagree."
             )
         return total_weight
 

@@ -294,7 +294,7 @@ Restrictions
   :doc:`Methodology Registry </methodology/REGISTRY>`). Bare ``cluster=``
   (constructor) keeps the kernels unweighted and affects folds, variance
   and df only. ``aggregate('total')`` fails closed on declared-survey
-  fits.
+  fits, and when a treated unit is missing from a cell that the overall ATT uses.
 - **Propensity clipping, never dropping** — fitted propensities are
   clipped to ``[pscore_trim, 1 - pscore_trim]`` after an extremeness
   warning (the paper gives no trimming rule).

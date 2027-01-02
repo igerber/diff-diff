@@ -30,7 +30,6 @@ LONE_MARKER = "so the data do not show how that side varies"
 # guard only withholds inference, so point estimates (and the SEs it keeps)
 # must not move.
 PINS = {
-    "attrition_se": 0.3695231212293129,  # main at 6a9c77b88
     "single_control_ipw_cov": 3.105006266604875,
     "single_control_ipw_survey": 3.1050062666048754,
     "two_controls_dr": 3.037998501756867,
@@ -429,7 +428,17 @@ class TestPanelVarianceUnidentified:
         assert np.isfinite([res.se, res.p_value, *res.conf_int]).all()
         assert np.isfinite(grp.se[0]) and list(es.vcov_index) == [-1, 0, 1]
         if cluster is None and not n_bootstrap:
-            assert res.se == pytest.approx(PINS["attrition_se"], rel=1e-10)
+            # By hand: one cohort, so its three cells have equal weight, also the one
+            # that has lost two of its three units.
+            wide = data.pivot(index="unit", columns="period", values="y")
+            arms = [(wide.index < 3, 1), (wide.index >= 3, -1)]
+            psi = pd.Series(0.0, index=wide.index)
+            for t in (3, 4, 5):
+                for arm, sign in arms:
+                    change = (wide[t] - wide[2])[arm].dropna()
+                    part = sign * (change - change.mean()) / len(change) / 3
+                    psi = psi.add(part, fill_value=0.0)
+            assert res.se == pytest.approx(np.sqrt((psi**2).sum()), rel=1e-10)
         if n_bootstrap:
             assert np.isfinite(es.cband_crit_value)
         fit_msg, event_msg = _msgs(caught, LONE_MARKER)

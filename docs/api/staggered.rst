@@ -97,6 +97,12 @@ cluster holds every observed outcome of some period (see *Few clusters*).
 the estimation domain: estimates, cohort masses and counts follow the
 observed units, while their strata and PSUs stay in the variance.
 
+**Weights of the averages.** The overall ATT and the event study weight each
+cohort by its number of units in the sample (with a survey design by their
+weights, with ``panel=False`` by its observations), as in the paper and in R
+``did``. On an unbalanced panel a unit that is missing from a cell still counts
+in the weight of its cohort, with or without ``cluster=``.
+
 **Standard errors at rounding level.** When the model explains the outcome
 exactly (for example simulated data without noise), a standard error can be pure
 floating-point rounding. A positive standard error of at most ``1e-12`` of the
@@ -194,8 +200,9 @@ Results container for Callaway-Sant'Anna estimation.
 
    ``aggregate()`` levels: ``'simple'``, ``'event_study'``, ``'group'``, and
    ``'total'`` - the estimator-owned total incremental outcome
-   (``C x overall`` over the finite-masked complete-case support; panel
-   non-survey fits only, consumed by :mod:`diff_diff.mmm` with no scale).
+   (``C x overall`` over the finite-masked complete-case support; only for
+   panel fits without a survey design in which no treated unit is missing from
+   a cell that the overall ATT uses; consumed by :mod:`diff_diff.mmm` with no scale).
 
 GroupTimeEffect
 ---------------

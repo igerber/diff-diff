@@ -39,9 +39,8 @@ if TYPE_CHECKING:
 
 __all__: List[str] = []
 
-#: The per-cell keys point aggregation reads. Copied key-for-key: a key the
-#: fit did not set (``agg_weight`` on panel cells) must stay absent, because
-#: the aggregators read ``data.get("agg_weight", data["n_treated"])``.
+#: The per-cell keys a replicate keeps, copied key-for-key (panel cells have no
+#: ``agg_weight``). The weights come from the replicate's cohort masses.
 _CELL_KEYS: Tuple[str, ...] = ("effect", "n_treated", "agg_weight", "is_reference")
 
 #: Refit warnings that concern only the refit's own analytical variance,
@@ -147,11 +146,8 @@ def resolve_deletion_units(
     route) that either
 
     - enters some ATT(g,t) cell as treated or as comparison, or
-    - belongs to a cohort whose WHOLE-cohort mass is an aggregation weight:
-      with a cluster column (or any route that weights by fixed cohort
-      masses) that is every cohort with a finite cell, and under a universal
-      base period it is every cohort with a materialized reference cell,
-      whose weight is the cohort mass. Such a unit can enter no cell (for
+    - belongs to a cohort with a finite cell (estimated or reference), whose
+      weight is the WHOLE-cohort mass. Such a unit can enter no cell (for
       example, one observed in a single period) and still shift the weights
       when it is deleted.
 
@@ -195,12 +191,7 @@ def resolve_deletion_units(
     cohorts = np.asarray(precomputed["unit_cohorts"])
     with np.errstate(invalid="ignore"):
         ever_treated = np.asarray(cohorts > 0, dtype=bool)
-    uses_cohort_masses = fixed_cohort_agg_weights(precomputed) is not None
-    mass_cohorts = {
-        gt[0]
-        for gt, cell in group_time_effects.items()
-        if np.isfinite(cell["effect"]) and (uses_cohort_masses or cell.get("is_reference"))
-    }
+    mass_cohorts = {gt[0] for gt, c in group_time_effects.items() if np.isfinite(c["effect"])}
     if mass_cohorts:
         contributing |= np.isin(cohorts, list(mass_cohorts))
     contributing &= present

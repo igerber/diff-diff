@@ -437,12 +437,12 @@ class TestSurveyDesigns:
 
 
 class TestDownstream:
-    def test_total_with_a_cluster_is_refused(self, panel):
+    @pytest.mark.parametrize("kw", [{}, dict(cluster="cl")], ids=str)
+    def test_total_with_a_unit_missing_from_a_cell_is_refused(self, panel, kw):
         first = _units(panel, "treated")[0]
         data = _blank(panel, (panel.unit == first) & (panel.time == 2))
-        assert np.isfinite(_fit(data)[0].aggregate("total").att)
-        with pytest.raises(NotImplementedError):
-            _fit(data, cluster="cl")[0].aggregate("total")
+        with pytest.raises(NotImplementedError, match="incomplete treated support"):
+            _fit(data, **kw)[0].aggregate("total")
 
     def test_attgt_weights(self, panel):
         kw = dict(control_group="never_treated", base_period="universal")

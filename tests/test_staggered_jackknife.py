@@ -261,12 +261,12 @@ class TestConfigurations:
 
 
 class TestWeightingRoute:
-    """A refit must keep ``cluster=``: it selects the aggregation weights."""
+    """The refits weight by the cohort sizes of the delete-one sample."""
 
-    def test_refits_keep_the_cluster_route(self):
-        # Unequal cohort sizes plus missing treated outcomes: with a cluster
-        # column the aggregation weights are full cohort masses, without one
-        # they are each cell's complete-case count, and the two disagree.
+    def test_weights_do_not_depend_on_cluster(self):
+        # Unequal cohort sizes plus missing treated outcomes: the cells have
+        # fewer units than their cohorts, and the weights are cohort sizes
+        # with and without a cluster column.
         data = make_panel({0: 4, 1: 4, 2: 4, 3: 6}, seed=21)
         holes = (data["state"].isin(["s0", "s1"])) & (data["t"] >= 7)
         data = data.loc[~holes].reset_index(drop=True)
@@ -276,9 +276,11 @@ class TestWeightingRoute:
         np.testing.assert_allclose(jk.se, eq20(full.att, [r.att for r in reps]), rtol=1e-12)
 
         full_none, reps_none = by_hand(data, "state", labels)
-        wrong = eq20(full_none.att, [r.att for r in reps_none])
-        assert abs(full_none.att - full.att) > 1e-6, "panel no longer separates the two routes"
-        assert abs(wrong - jk.se) > 1e-6
+        np.testing.assert_allclose(full_none.att, full.att, rtol=1e-12)
+        np.testing.assert_allclose([r.att for r in reps_none], [r.att for r in reps], rtol=1e-12)
+        cells = [c for (g, t), c in full.group_time_effects.items() if t >= g]
+        by_count = np.average([c["effect"] for c in cells], weights=[c["n_treated"] for c in cells])
+        assert abs(by_count - full.att) > 1e-6, "panel no longer separates the two weights"
 
 
 class TestEstimationSample:
@@ -605,8 +607,7 @@ class TestEstimationSample:
         np.testing.assert_allclose(jk.se, eq20(full.att, [r.att for r in reps]), rtol=1e-12)
 
     def test_cluster_that_only_carries_cohort_mass_is_a_deletion_unit(self):
-        # With a cluster column the aggregations weight by whole-cohort
-        # masses. Cluster s10 belongs to cohort 2 and its units are observed
+        # The aggregations weight by whole-cohort masses. Cluster s10 belongs to cohort 2 and its units are observed
         # only in period 1, so they enter no cell (each needs two periods),
         # yet deleting it changes the weights: the overall ATT moves from
         # 17/11 to 5/3. (A unit with no observed outcome at all would leave
@@ -636,10 +637,10 @@ class TestEstimationSample:
         assert not residue.all()
         np.testing.assert_allclose(got["se"][~residue], expected[~residue], rtol=1e-12)
         assert (np.isnan(got["se"][residue]) | (got["se"][residue] == 0)).all()
-        # Without a cluster column cells are weighted by their own counts,
-        # the one-period units enter nothing, and they are not deleted.
+        # Without a cluster column the two one-period units count the same way.
         unit_jk = quiet_fit(CallawaySantAnna(vcov_type="jackknife"), data)
-        assert unit_jk.df_inference == 20 - 1
+        np.testing.assert_allclose(unit_jk.att, 17 / 11, rtol=1e-12)
+        assert unit_jk.df_inference == 22 - 1
 
     def test_reference_cell_mass_makes_a_cohort_unit_a_deletion_unit(self):
         # Universal base on a gapped grid: horizon -2 mixes cohort 3's

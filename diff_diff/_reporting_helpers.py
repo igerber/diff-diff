@@ -332,14 +332,11 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
         }
 
     if name == "DMLDiDResults":
-        # Survey/cluster fits switch the aggregation weight source to cohort
-        # masses (survey masses on declared designs; all-ones cohort masses
-        # on bare cluster=). survey_metadata is the declared-survey marker;
-        # bare cluster= keeps it None and carries its df on df_inference
-        # instead. getattr-defaulted reads only: this function is exercised
-        # on attribute-less stubs by the exhaustiveness guard.
+        # The aggregation weights are cohort masses: survey masses on declared
+        # designs (survey_metadata is the marker), else counts.
+        # getattr-defaulted reads only: this function is exercised on
+        # attribute-less stubs by the exhaustiveness guard.
         _is_survey = getattr(results, "survey_metadata", None) is not None
-        _is_clustered = getattr(results, "df_inference", None) is not None
         if getattr(results, "panel", True) is False:
             if _is_survey:
                 weight_name = "survey-cohort-mass-weighted"
@@ -358,21 +355,13 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                     "convention, WIF-consistent; the per-cell complete-case "
                     "``n_treated`` is display-only; REGISTRY DMLDiD RCS Note)"
                 )
-        elif _is_survey or _is_clustered:
+        else:
             weight_name = "cohort-mass-weighted"
             weight_clause = (
                 "cell weights are cohort masses (survey masses on declared "
-                "designs; full-cohort counts on bare ``cluster=`` fits — "
-                "NOT the no-design per-cell complete-case ``n_treated``; "
-                "REGISTRY DMLDiD survey Note)"
-            )
-        else:
-            weight_name = "valid-treated-count-weighted"
-            weight_clause = (
-                "cell weights are the per-cell "
-                "complete-case ``n_treated`` (full cohort masses enter only "
-                "the aggregation weight influence function; REGISTRY DMLDiD "
-                "complete-case Note)"
+                "designs; otherwise every unit of the cohort, also one left "
+                "out of a cell; the per-cell complete-case ``n_treated`` is "
+                "display-only; REGISTRY DMLDiD complete-case Note)"
             )
         _bad_control = getattr(results, "bad_control", None)
         if _bad_control is not None:

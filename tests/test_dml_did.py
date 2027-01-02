@@ -727,16 +727,16 @@ class TestAggregationBootstrap:
         assert np.isfinite(tot["att"].iloc[0])
 
     def test_total_mass_matches_kit_cell_selection(self, data):
-        # Behavioral total-mass test on a DGP with per-cell missingness:
-        # aggregate('total') treated mass == sum of per-cell valid-mask
-        # n_treated over exactly the cells _cs_total_mass selects —
-        # post-anticipation (t >= g - anticipation) AND finite-effect.
+        # aggregate('total') treated mass == sum of the per-cell n_treated over
+        # exactly the cells _cs_total_mass selects — post-anticipation
+        # (t >= g - anticipation) AND finite-effect. The cohort has no outcome
+        # in 2003, so that cell is NaN and the other cells stay complete.
         df = data.copy()
-        victim = int(df.loc[df["first_treat"] == 2001, "unit"].iloc[0])
-        df.loc[(df["unit"] == victim) & (df["time"] == 2003), "y"] = np.nan
+        df.loc[(df["first_treat"] == 2001) & (df["time"] == 2003), "y"] = np.nan
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             res = DMLDiD(seed=0).fit(df, **FIT_KW, **COV)
+        assert np.isnan(res.group_time_effects[(2001, 2003)]["effect"])
         tot = res.aggregate("total").to_dataframe()
         expected_mass = sum(
             e["n_treated"]
@@ -1260,12 +1260,12 @@ class TestFullConfigMutationDefense:
 
 
 class TestReportingWeightingLabel:
-    def test_target_parameter_names_complete_case_weighting(self, fitted):
+    def test_target_parameter_names_cohort_mass_weighting(self, fitted):
         from diff_diff._reporting_helpers import describe_target_parameter
 
         desc = describe_target_parameter(fitted)
-        assert "valid-treated-count" in desc["name"]
-        assert "complete-case" in desc["definition"]
+        assert "cohort-mass-weighted" in desc["name"]
+        assert "``n_treated`` is display-only" in desc["definition"]
         assert "cohort-size-weighted" not in desc["definition"]
 
     def test_summary_surfaces_entropy_when_seed_none(self, data):
@@ -2019,7 +2019,7 @@ class TestRCSResultsSurface:
         rcs_block = describe_target_parameter(rcs_fitted)
         assert "cohort-mass-weighted" in rcs_block["name"]
         panel_block = describe_target_parameter(fitted)
-        assert "valid-treated-count-weighted" in panel_block["name"]
+        assert "cohort-mass-weighted" in panel_block["name"]
 
     def test_diagnostic_report_bacon_skipped_on_rcs(self, rcs_fitted, rcs_data):
         from diff_diff import DiagnosticReport

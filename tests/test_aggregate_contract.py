@@ -6084,7 +6084,7 @@ class TestTotalCallawaySantAnna:
         assert np.allclose(tot.att[0], tot.n[0] * res.aggregate("simple").att[0], rtol=1e-12)
 
     def test_cluster_divergence_fails_closed(self, panel):
-        """Bare-cluster fit whose kept cells have INCOMPLETE treated support:
+        """Kept cells with INCOMPLETE treated support, with or without cluster=:
         the cohort-mass weighting (full cohort per period) disagrees with the
         complete-case count, so the total is ambiguous and fails closed."""
         holed = panel.copy()
@@ -6096,12 +6096,9 @@ class TestTotalCallawaySantAnna:
             warnings.simplefilter("ignore")
             plain = CallawaySantAnna().fit(holed.dropna(), **FIT_KW)
             clustered = CallawaySantAnna(cluster="unit").fit(holed.dropna(), **FIT_KW)
-        # The plain fit is admitted at the complete-case count...
-        tot_plain = plain.aggregate("total")
-        assert tot_plain.n[0] < _raw_treated_obs(panel)
-        # ...while the cluster fit's masses branch diverges and refuses.
-        with pytest.raises(NotImplementedError, match="incomplete treated support"):
-            clustered.aggregate("total")
+        for res in (plain, clustered):
+            with pytest.raises(NotImplementedError, match="incomplete treated support"):
+                res.aggregate("total")
 
     def test_rcs_fails_closed(self):
         data = _rcs()

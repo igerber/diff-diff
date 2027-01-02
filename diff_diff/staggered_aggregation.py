@@ -141,12 +141,16 @@ def fixed_cohort_agg_weights(
     precomputed: Optional["PrecomputedData"],
 ) -> Optional[Dict[Any, float]]:
     """Fixed per-cohort aggregation masses (R's ``pg = n_g / N`` numerator) for
-    the treated cohorts ``g > 0``, or ``None`` when the caller should fall back
-    to per-cell weights (``agg_weight`` / ``n_treated``).
+    the treated cohorts ``g > 0``. ``None`` only without bookkeeping that holds
+    the cohorts, where the caller falls back to the cell's ``agg_weight`` /
+    ``n_treated``.
 
     Priority: unit-level ``agg_cohort_masses`` (RC-on-panel and true RC, exposed
     by ``_precompute_structures_rc``) → per-observation survey cohort mass
-    (survey designs) → ``None`` (panel non-survey). Preferring
+    (survey designs and ``cluster=``) → the number of entries of each cohort in
+    ``unit_cohorts`` (units on a panel). The last one is the mass that
+    ``cluster=`` gives with its all-ones weights, and the one the weight
+    influence function uses: a unit missing from a cell still counts. Preferring
     ``agg_cohort_masses`` over the raw ``survey_weights`` sum is what makes an
     unbalanced panel routed as RC (``allow_unbalanced_panel=True``, which
     synthesizes ``SurveyDesign(psu=unit)``) weight every aggregation — simple,
@@ -159,11 +163,14 @@ def fixed_cohort_agg_weights(
     agg_masses = precomputed.get("agg_cohort_masses")
     if agg_masses is not None:
         return {g: m for g, m in agg_masses.items() if g > 0}
+    unit_cohorts = precomputed.get("unit_cohorts")
+    if unit_cohorts is None:
+        return None
     sw = precomputed.get("survey_weights")
     if sw is not None:
-        unit_cohorts = precomputed["unit_cohorts"]
         return {g: float(np.sum(sw[unit_cohorts == g])) for g in np.unique(unit_cohorts) if g > 0}
-    return None
+    cohorts, counts = np.unique(unit_cohorts, return_counts=True)
+    return {g: float(n) for g, n in zip(cohorts, counts) if g > 0}
 
 
 class CallawaySantAnnaAggregationMixin:
@@ -198,7 +205,8 @@ class CallawaySantAnnaAggregationMixin:
         """
         Compute simple weighted average of ATT(g,t).
 
-        Weights by group size (number of treated units).
+        Weights by group size (all units of the cohort, also those missing
+        from a cell).
 
         Standard errors are computed using influence function aggregation,
         which properly accounts for covariances across (g,t) pairs due to
@@ -226,9 +234,7 @@ class CallawaySantAnnaAggregationMixin:
             if t < g - self.anticipation:
                 continue
             effects_list.append(data["effect"])
-            # Use fixed cohort-level survey weight sum for aggregation.
-            # For RCS, data["agg_weight"] holds the fixed cohort mass;
-            # for panel, fallback to data["n_treated"].
+            # The cell's own counts are read only without `precomputed`.
             if survey_cohort_weights is not None and g in survey_cohort_weights:
                 weights_list.append(survey_cohort_weights[g])
             else:
@@ -1025,8 +1031,7 @@ class CallawaySantAnnaAggregationMixin:
             e = t - g  # Relative time
             if e not in effects_by_e:
                 effects_by_e[e] = []
-            # For RCS, data["agg_weight"] holds the fixed cohort mass;
-            # for panel, fallback to data["n_treated"].
+            # The cell's own counts are read only without `precomputed`.
             w = (
                 survey_cohort_weights[g]
                 if survey_cohort_weights is not None and g in survey_cohort_weights

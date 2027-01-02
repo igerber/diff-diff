@@ -730,9 +730,9 @@ def add_reference_cells(
     # `pg` numerator: the survey-weighted sum (else the unit / observation
     # count) over the WHOLE cohort, read straight from the cohort column.
     # NOT a single cell's valid-treated count (which under-weights the
-    # reference on unbalanced panels). Reference and RCS cells carry it as
-    # `agg_weight`; other panel cells read `n_treated`; survey aggregation
-    # overrides both with the cohort survey mass. The displayed `n_treated`
+    # reference on unbalanced panels). The aggregations read the same masses
+    # from `fixed_cohort_agg_weights`; `agg_weight` is what is shown on the
+    # cell. The displayed `n_treated`
     # counts what is observed at the base, as in the other cells.
     unit_cohorts = precomputed.get("unit_cohorts")
     survey_w = precomputed.get("survey_weights")
@@ -1167,7 +1167,9 @@ class CallawaySantAnna(
         function by unit for the standard error. **Inert on a balanced panel**
         (results are byte-identical to the default). When ``False`` (default)
         an unbalanced panel is handled by within-cell differencing and a
-        ``UserWarning`` is emitted. ATT matches R bit-for-bit; the SE matches
+        ``UserWarning`` is emitted. Either way the overall ATT and the event
+        study weight each cohort by all its units, also those missing from a
+        cell. With ``True``, ATT matches R bit-for-bit; the SE matches
         up to the documented CR1 ``sqrt(G/(G-1))`` finite-sample factor,
         except where the standard error is withheld (a group with a single
         positive-weight observation or all of them in one cluster, or an outcome
@@ -2980,7 +2982,7 @@ class CallawaySantAnna(
                 "Unbalanced panel detected (some units are unobserved in some "
                 "periods). Each ATT(g,t) is estimated by within-cell panel "
                 "differencing on the units observed at BOTH the base period and "
-                "t — a valid but different estimand than R's repeated-cross-"
+                "t, and the averages weight each cohort by all its units — a valid but different estimand than R's repeated-cross-"
                 "section handling. Pass allow_unbalanced_panel=True to match R "
                 "`did::att_gt(allow_unbalanced_panel=TRUE)` (the DRDID "
                 "reg_did_rc levels estimator on the pooled observations).",

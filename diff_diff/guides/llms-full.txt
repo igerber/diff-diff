@@ -1496,7 +1496,7 @@ DMLDiD(
 ```
 
 Key contracts:
-- Aggregation is POST-FIT ONLY: `results.aggregate('event_study'/'group'/'simple')`, plus `'total'` on panel fits — RCS fits fail `aggregate('total')` closed (the fit-time `event_study_effects` surface is never populated by design; `plot_event_study(results.aggregate('event_study'))`). Bootstrapped fits replay the fit-time bootstrap on the recompute levels.
+- Aggregation is POST-FIT ONLY: `results.aggregate('event_study'/'group'/'simple')`, plus `'total'` on panel fits — RCS fits, and fits in which a treated unit is missing from a cell the overall ATT uses, fail `aggregate('total')` closed (the fit-time `event_study_effects` surface is never populated by design; `plot_event_study(results.aggregate('event_study'))`). Bootstrapped fits replay the fit-time bootstrap on the recompute levels.
 - HonestDiD / PreTrendsPower consume the aggregate('event_study') container (admitted source); the native `compute_honest_did(results)` route raises with the container instruction. Varying-base containers warn; use base_period='universal' for clean Rambachan-Roth interpretation.
 - `SieveLearner(k_max=None, criterion="bic")` is the exported configurable learner (adaptive polynomial degree by IC); any sklearn-style estimator object also plugs in (seed stochastic learners yourself — the library seed pins folds, not learner internals).
 - Per-cell complete cases (one consolidated unbalanced-input warning); degenerate cells (fewer members than folds, singleton treated stratum, fail-closed learner) become NaN cells with machine-readable skip_reason and a consolidated warning; surviving cells still aggregate.
@@ -1909,8 +1909,10 @@ refit, returning a NEW object and leaving the result unchanged.
 incremental outcome - an exact relay C x overall over the finite-masked
 complete-case support (single `target="total"` row; panel non-survey fits
 only: repeated-cross-section-routed and declared-`survey_design` fits raise
-`NotImplementedError` with the reason, as do bare-`cluster=` fits whose
-cohort-mass weighting diverges from the complete-case count).
+`NotImplementedError` with the reason, as do fits in which
+a treated unit is missing from a cell the overall ATT uses). `"simple"` and
+`"event_study"` weight each cohort by its number of units (survey weights with a
+design), also those missing from a cell on an unbalanced panel.
 `balance_e=` applies to `"event_study"` only. Raises on
 `"calendar"` (CS has no calendar aggregator). On a bootstrapped fit the
 recompute levels (`"event_study"`/`"group"`) replay the fit-time multiplier

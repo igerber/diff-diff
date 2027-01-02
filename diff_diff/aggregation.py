@@ -609,8 +609,7 @@ class JackknifeReplicates:
         "is_reference"]}}`` - exactly the keys point aggregation reads.
     cohort_masses : tuple
         Per replicate, the fixed cohort aggregation masses of that refit
-        (``fixed_cohort_agg_weights``), or ``None`` when the refit weights by
-        each cell's own count.
+        (``fixed_cohort_agg_weights``), or ``None`` when the refit failed.
     n_cells : tuple of int
         Number of cells with a finite effect in each replicate.
     changed : tuple of bool

@@ -3087,15 +3087,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # the sole user-visible trace). Accumulated per cell during the
         # estimation loop — no second O(n_units x n_cells) sweep.
         if dropped_units:
-            _has_design = precomputed.get("resolved_survey_unit") is not None
             if self.panel:
-                _weighting_note = (
-                    "(survey/cluster fits: point and aggregation weights both "
-                    "use cohort masses — see REGISTRY.md)"
-                    if _has_design
-                    else "(point weights use per-cell valid counts; aggregation "
-                    "cohort masses use full cohorts — see REGISTRY.md)"
-                )
                 _bc_note = (
                     ", a non-finite bad control at the cell's base period or at t, "
                     "a non-finite bad-control covariate at the base period"
@@ -3109,7 +3101,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     f"cell's base period{_bc_note}, or an outcome difference "
                     "overflowing to "
                     f"non-finite. DMLDiD estimates each cell on its complete cases "
-                    f"{_weighting_note}.",
+                    "(the averages weight by full cohort masses — see REGISTRY.md).",
                     UserWarning,
                     stacklevel=2,
                 )

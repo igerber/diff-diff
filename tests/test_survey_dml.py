@@ -428,16 +428,14 @@ class TestClusterWiring:
         assert res.se != panel_plain.se
         assert np.isfinite(res.se)
 
-    def test_incomplete_panel_bare_cluster_moves_overall_att(self):
-        # CS-parity divergence (staggered_results.py bare-cluster note): the
-        # synthesized all-ones survey_weights switch aggregation masses from
-        # per-cell complete-case n_treated to full cohort mass, so on an
-        # INCOMPLETE panel the overall ATT moves. Expected, documented.
+    def test_incomplete_panel_bare_cluster_keeps_overall_att(self):
+        # Both fits weight by full cohort masses, and clustering by unit
+        # leaves the folds alone.
         df = _make_panel(drop_one=True)
         base = _fit(df)
         res = _fit(df, cluster="unit")
         assert np.isfinite(res.att)
-        assert res.att != base.att
+        assert res.att == pytest.approx(base.att, rel=1e-12)
 
     def test_xy_only_learner_works_under_bare_cluster(self, panel_df):
         res = _fit(panel_df, cluster="psu", outcome_learner=_XYOnlyRegressor())
@@ -503,15 +501,13 @@ class TestClusterReportingProvenance:
         assert "survey-cohort-mass-weighted" in surv["name"]
 
     def test_bare_cluster_panel_headline_keeps_cohort_mass_wording(self, panel_df):
-        # Panel bare cluster= DOES switch to cohort masses (all-ones survey
-        # weights replace per-cell complete-case n_treated) — pin that the
-        # provenance split keeps this branch intact.
+        # Panel fits weight by cohort masses with and without cluster=.
         from diff_diff._reporting_helpers import describe_target_parameter
 
         res = _fit(panel_df, cluster="psu")
         desc = describe_target_parameter(res)
         assert "cohort-mass-weighted" in desc["name"]
-        assert "bare ``cluster=``" in desc["definition"]
+        assert "every unit of the cohort" in desc["definition"]
 
     def test_rcs_dropped_warning_wording_by_provenance(self, rcs_df):
         # A row with no observed outcome leaves the sample at entry, or stays
@@ -1011,7 +1007,7 @@ class TestDfThreading:
         surv = describe_target_parameter(panel_survey)
         assert "cohort-mass-weighted" in surv["name"]
         plain = describe_target_parameter(panel_plain)
-        assert "valid-treated-count-weighted" in plain["name"]
+        assert "cohort-mass-weighted" in plain["name"]
 
     def test_design_effect_diagnostic_live_on_survey_fit(self, panel_survey):
         from diff_diff.diagnostic_report import DiagnosticReport

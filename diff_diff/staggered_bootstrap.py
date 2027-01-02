@@ -324,16 +324,12 @@ class CallawaySantAnnaBootstrapMixin:
         post_treatment_indices = np.where(post_treatment_mask)[0]
 
         # Compute aggregation weights for overall ATT (post-treatment only)
-        # When survey weights are present, use fixed cohort survey masses
-        # (from precomputed survey_weights × unit_cohorts), matching the
-        # analytical _aggregate_simple() path in staggered_aggregation.py.
-        # Do NOT use per-cell survey_weight_sum (which varies by cell on
-        # unbalanced panels).
+        # Do NOT use per-cell counts or survey_weight_sum (which vary by cell
+        # on unbalanced panels).
         # Fixed per-cohort aggregation masses — the SAME single source of truth
         # the analytical _aggregate_simple() / _aggregate_event_study() use, so
         # the bootstrap weights an unbalanced-panel (allow_unbalanced_panel) RC
-        # aggregation by fixed UNIT cohort mass, not observation count. Returns
-        # None for panel non-survey (→ per-cell agg_weight/n_treated fallback).
+        # aggregation by fixed UNIT cohort mass, not observation count.
         from diff_diff.staggered_aggregation import fixed_cohort_agg_weights
 
         _fixed_masses = fixed_cohort_agg_weights(precomputed)
@@ -916,9 +912,6 @@ class CallawaySantAnnaBootstrapMixin:
         n_global_units: Optional[int] = None,
     ) -> Dict[int, Dict[str, Any]]:
         """Prepare aggregation info for event study bootstrap."""
-        # Use fixed cohort survey masses (not per-cell survey_weight_sum) when
-        # survey weights are present, matching the analytical
-        # _aggregate_event_study() path.
         # Shared fixed-cohort masses (same source of truth as the analytical
         # event-study path): unit-level RC mass preferred so the bootstrap
         # event-study weights an unbalanced-panel (allow_unbalanced_panel)
@@ -930,7 +923,7 @@ class CallawaySantAnnaBootstrapMixin:
         def _agg_weight(g: Any, t: Any) -> float:
             if _fixed_masses is not None and g in _fixed_masses:
                 return _fixed_masses[g]
-            # Use agg_weight if available (RCS: fixed cohort mass)
+            # Only without `precomputed`
             return group_time_effects[(g, t)].get(
                 "agg_weight", group_time_effects[(g, t)]["n_treated"]
             )
