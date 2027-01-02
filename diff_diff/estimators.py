@@ -2569,6 +2569,7 @@ class DifferenceInDifferences(BaseEstimator):
                         post_contrast_full[interaction_indices[_p]] = 1.0 / _n_post
                 post_contrast_kept = post_contrast_full[_kept]
                 contrasts = np.column_stack([np.eye(n_kept), post_contrast_kept[:, np.newaxis]])
+                _es_warn_cols = _kept_positions(list(interaction_indices.values()), _kept)
                 # Branch on cluster: one-way HC2-BM vs cluster-aware CR2-BM.
                 # Cluster IDs are per-observation length n and are unchanged
                 # by the column-drop applied to X (`_kept` indexes columns
@@ -2599,6 +2600,7 @@ class DifferenceInDifferences(BaseEstimator):
                         contrasts,
                         residuals=residuals,
                         weights=None,
+                        warn_cols=_es_warn_cols,
                     )
                     vcov = _expand_vcov_with_nan(_vcov_reduced, X.shape[1], _kept)
                 else:
@@ -2618,6 +2620,7 @@ class DifferenceInDifferences(BaseEstimator):
                         effective_cluster_ids,
                         bread_kept,
                         contrasts,
+                        warn_cols=_es_warn_cols,
                     )
                 # Expand per-coefficient DOF back to full width (NaN for dropped).
                 # `_dof_all[-1]` (the anchor column's DOF) is not read.
