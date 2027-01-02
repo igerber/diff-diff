@@ -1241,16 +1241,19 @@ class TestConsumers:
         assert pt["method"] == "bonferroni"
         pre = es_frame(jk)
         pre = pre[(pre.index < 0) & pre["p_value"].notna()]
-        np.testing.assert_allclose(
-            pt["joint_p_value"], min(1.0, len(pre) * pre["p_value"].min()), rtol=1e-12
-        )
+        # Few treated clusters: the larger of the reported p-value and that of t(count - 1).
+        df = np.array([row["n_smallest_group"] for row in pt["per_period"]]) - 1
+        assert (df < 11).all()
+        t_p = 2 * stats.t.sf(np.abs(pre["att"] / pre["se"]), df)
+        joint = min(1.0, len(pre) * np.maximum(pre["p_value"], t_p).min())
+        np.testing.assert_allclose(pt["joint_p_value"], joint, rtol=1e-12)
         assert jk_report["pretrends_power"]["status"] == "skipped"
         assert "cluster-jackknife" in jk_report["pretrends_power"]["reason"]
         # The default variance keeps its power section. Its check is Bonferroni too,
         # but by the small-sample policy, which the section names.
         assert hc1_report["parallel_trends"]["method"] == "bonferroni"
         assert hc1_report["parallel_trends"]["smallest_group_kind"] == "clusters"
-        assert "n_smallest_group" not in pt
+        assert pt["smallest_group_kind"] == "clusters" and pt["few_unit_periods"]
         assert hc1_report["pretrends_power"]["status"] == "ran"
 
     def test_design_diagnosis_accepts_a_jackknife_candidate(self):

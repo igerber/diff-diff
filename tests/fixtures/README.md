@@ -103,6 +103,13 @@ estimator, with the aggregation equivalence established by the original capture
 plus the pre-correction `--check`. A future change to the EfficientDiD
 estimator repeats the same two steps (`--check` before, `--write` after).
 
+The record of that re-baseline is now `EfficientDiD.moments_and_centring`. The
+current `EfficientDiD` record is the second one, for #1367: PT-All standard errors
+use weights estimated without the unit, cluster or PSU, and the analytical
+inference a t reference with its own degrees of freedom per row. `--check`
+reproduced every leaf on the parent commit on both backends, no point estimate
+moved, and `df_used` of the group rows is rewritten as well.
+
 **ContinuousDiD re-baseline (`provenance.rebaselines.ContinuousDiD`).** Four
 ContinuousDiD analytic arms (`survey_tsl_eventstudy`,
 `survey_zero_dose_drop_eventstudy`, `replicate_healthy_eventstudy`,

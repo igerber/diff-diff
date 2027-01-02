@@ -622,6 +622,7 @@ def _handle_dml_did(results: Any):
 
 def _handle_sa(results: Any):
     anticipation = int(getattr(results, "anticipation", 0) or 0)
+    compare = _robustness_compare_step("CallawaySantAnna, ImputationDiD, or TwoStageDiD")
     steps = [
         _parallel_trends_step(staggered=True),
         _step(
@@ -657,9 +658,17 @@ def _handle_sa(results: Any):
             ),
             step_name="heterogeneity",
         ),
-        _robustness_compare_step("CallawaySantAnna, ImputationDiD, or TwoStageDiD"),
+        compare,
         _covariates_step(),
     ]
+    if getattr(results, "control_group", None) == "last_cohort":
+        # One more anticipation period would also cut the sample one period earlier
+        steps = [s for s in steps if s["_step_name"] != "specification_comparison"]
+        compare["code"] += (
+            "\n# This fit has no effects for the last-treated cohort (its control group) and"
+            "\n# uses no periods from that cohort's treatment on (less anticipation)."
+            "\n# Other estimators can include both, so the overall ATT can differ for that reason."
+        )
     warnings = _check_nan_att(results)
     return steps, warnings
 

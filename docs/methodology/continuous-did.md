@@ -472,7 +472,8 @@ as unit noise plus a shock shared by a sampling unit, estimates both variances f
 how much of the design variance the residuals leave out. The errors are pooled over the cohort's treated units,
 or over treated and control units together when the treated ones have too few degrees of freedom. The part also
 covers units the regression fits exactly; when nothing estimates their error variance, the inference of
-ATT(d), ACRT(d) and ACRT^{glob} is NaN. In simulations the 95% interval of ATT(d) at the largest dose covers
+ATT(d), ACRT(d) and ACRT^{glob} is NaN. Under frequency weights without a named PSU every copy of a unit is a
+sampling unit and a residual, as in the same data written out, except that a lone stored control adds none. In simulations the 95% interval of ATT(d) at the largest dose covers
 the true value in 93-96% of samples, against 52-76% before. The part assumes the same error variance at all
 doses, so intervals at the highest doses are still too narrow when the noise is larger there. When
 nothing in the data estimates the shared shock (as many treated PSUs as basis functions, one dose each, and all
@@ -489,6 +490,7 @@ from the changes (a stratified delete-one-PSU jackknife; Karim, Nielsen, MacKinn
 replicate weights the means are computed again in each replicate. No refit is needed, since both work from PSU totals.
 Replicate weights on another scale than the full weights are first divided by their average total relative to the full
 weights, for every target, so `replicate_scale` must not correct for such a factor.
+Under frequency weights without a named PSU one copy of a unit is left out at a time.
 With 16 of 20 treated units in one PSU the analytical 95% interval of the overall ATT covers the true value in 95% of
 samples, against 72% with the linear variance; in ordinary designs the two are close. The bootstrap's percentile
 intervals have the same variance but are too narrow with few PSUs (coverage 71% with two sites, 90% with ten).
@@ -509,7 +511,8 @@ ACRT^{glob}. Without this the mean over the doses follows a dominant PSU's doses
 beside six of 2 and effect `2 d^2`, the interval of ACRT^{glob} covered 76% of samples, now 90%. The standard error can be
 too large there when the effect is linear in the dose or shocks are large. ACRT^{glob} has no standard error when one PSU
 holds all but a rounding share of a contributing cohort, or a replicate leaves it without weight, unless its slope is the
-same at every dose; ATT(d) and ACRT(d) keep theirs. When one PSU holds the whole cohort, the rule of the next section
+same at every dose; ATT(d) and ACRT(d) keep theirs, unless one replicate removes every contributing cohort at once and
+the cohorts' values differ. When one PSU holds the whole cohort, the rule of the next section
 withholds all of them.
 
 ### Cells whose treated-side variance is not identified (library rule)
@@ -525,7 +528,9 @@ the targets that depend on that level's coefficient lose their inference: ATT(d_
 ACRT(d_{j+1}) and, unless its weight on that level cancels, ACRT^{glob}. The overall ATT and the
 event study keep their standard errors, since their treated score is centered over the whole cell.
 The rule covers only full concentration; when one PSU holds most of the weight, the two preceding
-sections apply. Treated units in a certainty or full-census stratum are exempt. A cohort's only treated unit
+sections apply. Treated units in a certainty or full-census stratum are exempt. Under frequency weights
+without a named PSU the rule also covers a cohort with one stored treated unit of frequency above 1, with weights only
+too: identical copies do not show how treated units vary. A cohort's only treated unit of frequency 1
 is covered by the preceding section, and a single unit at a dose by the added variance of the one before it. The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
 where the units that carry the curve at some doses all come from one PSU, is covered by the added variance of
 that section (Note #20).

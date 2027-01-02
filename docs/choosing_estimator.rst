@@ -526,6 +526,9 @@ interactions, then aggregates cohort-specific effects using interaction weights.
                     time='period', first_treat='first_treat')
    results.print_summary()
 
+If every unit is eventually treated, use ``control_group='last_cohort'``: the last-treated
+cohort is then the control group, and only the periods before its treatment are used.
+
 .. note::
 
    Running both Sun-Abraham and Callaway-Sant'Anna provides a useful robustness
@@ -951,7 +954,7 @@ differences helps interpret results and choose appropriate inference.
      - Uses unit-level block bootstrap for variance estimation. Bootstrap is always required (minimum n_bootstrap=2).
    * - ``EfficientDiD``
      - Analytical (EIF-based)
-     - Uses efficient influence function SE = sqrt(mean(EIF^2) / n). Use ``n_bootstrap`` for multiplier bootstrap.
+     - Uses efficient influence function SE = sqrt(mean(EIF^2) / n), under PT-All with weights estimated without the unit and a t reference. Use ``n_bootstrap`` for multiplier bootstrap.
    * - ``ForecastedTreatmentEffects``
      - Placebo launch dates
      - Built from the misses of earlier placebo launches, plus any extra spread between units at the launch; t distribution with one degree of freedom per placebo date. ``variance_method='cross_sectional'`` assumes independent units.
@@ -1200,8 +1203,9 @@ different model to the written-out data, because they tune on stored units: ``Ef
 and ``ContinuousDiD`` with its default knots and dose grid. *Weight Type Effects on Inference* in the
 :doc:`Methodology Registry </methodology/REGISTRY>` lists these and other exceptions. With weights only, the bootstrap standard errors of
 ``SunAbraham`` can differ slightly from those of the written-out data, by about 1% with 40 units. Name a
-``psu`` or ``cluster`` to keep all copies of its rows together. ``ContinuousDiD`` does not do this yet with
-``strata`` or ``fpc``.
+``psu`` or ``cluster`` to keep all copies of its rows together. Without one, a single stored treated unit
+of frequency above 1 gives its cohort no standard error in ``ContinuousDiD``, except in a census stratum: its copies
+do not show how treated units vary.
 
 - **--**: Not supported
 

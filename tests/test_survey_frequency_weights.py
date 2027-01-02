@@ -169,16 +169,19 @@ def efficient(data, design):
     return np.hstack(parts), res.survey_metadata
 
 
-def continuous(data, design, curves=True):
-    res = ContinuousDiD(degree=1, num_knots=0, dvals=np.array([1.2, 2.0])).fit(
-        data, "y", "unit", "t", "g", "d", survey_design=design
-    )
-    parts = [numbers(res), table(res.aggregate("event_study").to_dataframe()).ravel()]
-    if curves:
-        parts.append([res.overall_acrt, res.overall_acrt_se])
-        for curve in (res.dose_response_att, res.dose_response_acrt):
-            parts.append(table(curve.to_dataframe()).ravel())
-    return np.hstack(parts), res.survey_metadata
+def all_continuous(res):
+    """Every estimate and its inference."""
+    parts = [numbers(res), table(quiet(res.aggregate, "event_study").to_dataframe()).ravel()]
+    parts.append([res.overall_acrt, res.overall_acrt_se])
+    for curve in (res.dose_response_att, res.dose_response_acrt):
+        parts.append(table(curve.to_dataframe()).ravel())
+    return np.hstack(parts)
+
+
+def continuous(data, design, **kw):
+    kw = {"degree": 1, "num_knots": 0, "dvals": np.array([1.2, 2.0]), **kw}
+    res = ContinuousDiD(**kw).fit(data, "y", "unit", "t", "g", "d", survey_design=design)
+    return all_continuous(res), res.survey_metadata
 
 
 def assert_same(stored, written_out, rtol=1e-10):
@@ -204,6 +207,7 @@ BY_ROW = {
 BY_UNIT = {
     "sun_abraham": sun_abraham,
     "efficient": efficient,
+    "continuous": continuous,
 }
 
 
@@ -225,9 +229,18 @@ class TestEqualsTheDataWrittenOut:
 
     @pytest.mark.parametrize("one_post_period", [False, True])
     @pytest.mark.parametrize("zero_dose", [False, True])
-    def test_continuous_did_with_weights_only(self, zero_dose, one_post_period):
-        """With several post periods, the curve's leverage term correlates the residuals of
-        stored units (REGISTRY ContinuousDiD Note #18), so its SEs differ slightly (#1479)."""
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {},
+            {"treatment_type": "discrete", "dvals": None},
+            {"control_group": "not_yet_treated"},
+            {"control_group": "lowest_dose"},
+        ],
+        ids=["spline", "discrete", "not_yet_treated", "lowest_dose"],
+    )
+    @pytest.mark.parametrize("design", ["weights", "strata_fpc", "lone_adjust"])
+    def test_continuous_did(self, design, kw, zero_dose, one_post_period):
         f = frequencies()
         fits = []
         for written_out in (False, True):
@@ -235,10 +248,35 @@ class TestEqualsTheDataWrittenOut:
             at = np.repeat(np.arange(N_UNITS), f.astype(int) if written_out else 1)
             if zero_dose:  # a treated unit without a dose leaves the fit, not the design
                 data.loc[np.tile(at, len(PERIODS)) == 1 + one_post_period, "d"] = 0.0
-            if one_post_period:
+            if kw.get("control_group") == "lowest_dose":  # needs a panel without untreated
+                data = data[data["g"] == (4 if one_post_period else 3)]
+            elif one_post_period:
                 data = data[data["g"] != 3]
-            fits.append(quiet(continuous, data, design_of("weights"), curves=one_post_period))
+            fits.append(quiet(continuous, data, design_of(design), **kw))
         assert_same(*fits, rtol=1e-8)
+
+    @pytest.mark.parametrize("design", ["weights", "strata"])
+    def test_one_stored_unit_alone_at_a_dose(self, design):
+        """Its copies are as many residuals, as in the written-out data."""
+        f = np.maximum(frequencies(), 1)
+        f[1] = 8.0
+        fits = []
+        for written_out in (False, True):
+            data = panel(f, written_out)
+            at = np.tile(np.repeat(np.arange(N_UNITS), f.astype(int) if written_out else 1), 4)
+            data.loc[at == 1, "d"] = 7.0
+            data = data[data["g"] != 4]  # cohorts need the same doses
+            fits.append(
+                quiet(continuous, data, design_of(design), treatment_type="discrete", dvals=None)
+            )
+        assert_same(*fits, rtol=1e-8)
+
+    def test_a_population_below_the_copies_is_refused(self):
+        f = frequencies()
+        data = panel(f, False).assign(N=f.sum() - 1)
+        assert N_UNITS < f.sum() - 1
+        with pytest.raises(ValueError, match="FPC"):
+            quiet(continuous, data, design_of("fpc"))
 
     def test_two_period_case_of_equal_frequencies(self):
         """100 treated and 20 never-treated units that stand for two each."""
@@ -509,7 +547,7 @@ class TestHelpers:
 class TestSubpopulation:
     @pytest.mark.parametrize("calls", [1, 2])
     @pytest.mark.parametrize("design", ["weights", "strata", "lone_adjust"])
-    @pytest.mark.parametrize("name", ["did", "sun_abraham", "efficient", "aggregate"])
+    @pytest.mark.parametrize("name", ["did", "sun_abraham", "efficient", "continuous", "aggregate"])
     def test_excluded_copies_stay_in_the_design(self, name, design, calls):
         f = frequencies()
         fits = []
@@ -635,9 +673,10 @@ class TestBootstrapFits:
         boot = quiet(EfficientDiD(n_bootstrap=n_boot, seed=1).fit, data, *cols, **kw)
         assert boot.se == pytest.approx(exact.se, rel=0.40 if n_boot < 100 else 0.15)
 
-    def test_continuous_did_with_weights_only(self, ci_params):
+    @pytest.mark.parametrize("design", ["weights", "strata", "strata_fpc", "census"])
+    def test_continuous_did(self, design, ci_params):
         n_boot = ci_params.bootstrap(999, min_n=199)
-        data, design = panel(frequencies(), False), design_of("weights")
+        data, design = panel(frequencies(), False), design_of(design)
         est = dict(degree=1, num_knots=0, dvals=np.array([1.2, 2.0]))
         exact, boot = (
             quiet(
@@ -676,6 +715,18 @@ class TestBootstrapFits:
                 *cols,
                 survey_design=design_of("strata"),
             )
+            want = quiet(copy.deepcopy(res).aggregate, "event_study").to_dataframe()
+        got = quiet(res.aggregate, "event_study").to_dataframe()
+        pd.testing.assert_frame_equal(got, want)
+        assert res.survey_metadata.df_survey == N_UNITS - 2
+
+    @pytest.mark.parametrize("n_boot", [0, 60])
+    def test_an_older_continuous_did_fit_keeps_its_inference(self, n_boot, monkeypatch):
+        data, design = panel(frequencies(), False), design_of("strata")
+        est = ContinuousDiD(degree=1, num_knots=0, dvals=[1.2, 2.0], n_bootstrap=n_boot, seed=1)
+        with monkeypatch.context() as old:
+            old.setattr(SurveyDesign, "_frequency_copies", lambda self, data: None)
+            res = quiet(est.fit, data, "y", "unit", "t", "g", "d", survey_design=design)
             want = quiet(copy.deepcopy(res).aggregate, "event_study").to_dataframe()
         got = quiet(res.aggregate, "event_study").to_dataframe()
         pd.testing.assert_frame_equal(got, want)
@@ -747,6 +798,64 @@ class TestOneStoredUnitOnASide:
         )
         assert_nan_inference({k: getattr(res, k) for k in FIT[1:]})
 
+    @staticmethod
+    def _continuous(data, design, n_boot, **kw):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(treatment_type="discrete", n_bootstrap=n_boot, seed=1, **kw).fit(
+                data, "y", "unit", "t", "g", "d", survey_design=design
+            )
+            es = res.aggregate("event_study").to_dataframe()
+        es = es[~es["is_reference"]].set_index("event_time")["se"]
+        curves = np.r_[res.overall_acrt_se, res.dose_response_att.se, res.dose_response_acrt.se]
+        return res, es, curves, " ".join(str(w.message) for w in caught)
+
+    COPY = "is a copy of a single unit"
+
+    @pytest.mark.parametrize("n_boot", [0, 60])
+    @pytest.mark.parametrize("design", ["weights", "strata", "fpc"])
+    def test_continuous_did_treated(self, design, n_boot):
+        fits = {
+            f: self._continuous(self._data("treated", f), design_of(design), n_boot) for f in (1, 3)
+        }
+        res, es, curves, said = fits[3]
+        assert np.isfinite(res.att) and np.isfinite(res.dose_response_att.effects).all()
+        assert np.isnan(res.se) and np.isnan(es).all() and np.isnan(curves).all()
+        assert_nan_inference({k: getattr(res, k) for k in FIT[1:]})
+        assert self.COPY in said
+        # Of frequency 1 the controls estimate the unit's error, as before.
+        res, _, curves, said = fits[1]
+        assert np.isfinite(res.se) == (design == "weights")
+        assert np.isfinite(curves).all()
+        assert self.COPY not in said
+
+    def test_continuous_did_keeps_what_the_other_cohort_gives(self):
+        data = panel(np.maximum(frequencies(), 1), False)
+        data = data[(data["g"] != 4) | (data["unit"] == 2)].reset_index(drop=True)
+        data.loc[data["unit"] == 2, "f"] = 3.0
+        data["d"] = np.where(data["g"] > 0, 2.0, 0.0)  # cohorts need the same doses
+        res, es, curves, said = self._continuous(data, design_of("strata"), 0)
+        assert np.isnan(res.se) and np.isnan(curves).all()
+        # Cohort 4 is observed from two periods before to its first period of treatment
+        assert np.isnan(es[0]) and np.isfinite(es[1])
+        assert self.COPY in said
+
+    def test_continuous_did_census_stratum(self):
+        """All units like it are in the sample: its mean has no sampling variance."""
+        data = self._data("treated", 3)
+        data["census"] = np.where(data["alone"] == 7, 3.0, 900.0)
+        design = design_of("", strata="alone", fpc="census")
+        res, es, curves, said = self._continuous(data, design, 0)
+        assert np.isfinite(res.se) and np.isfinite(es).all() and np.isfinite(curves).all()
+        assert self.COPY not in said
+
+    @pytest.mark.parametrize("f", [1, 3])
+    @pytest.mark.parametrize("design", ["weights", "strata"])
+    def test_continuous_did_control(self, design, f):
+        res, es, curves, _ = self._continuous(self._data("control", f), design_of(design), 0)
+        assert np.isfinite(res.att)
+        assert np.isnan(res.se) and np.isnan(es).all()
+
     @pytest.mark.parametrize("f", [1, 3])
     @pytest.mark.parametrize("fit", [did, twfe])
     def test_did_and_twfe(self, fit, f):
@@ -788,30 +897,24 @@ class TestUnchanged:
             np.testing.assert_array_equal(numbers(res), numbers(want))
 
     @pytest.mark.parametrize("n_boot", [0, 49])
-    @pytest.mark.parametrize("design", ["strata", "fpc", "strata_fpc"])
-    def test_continuous_did_with_strata_or_fpc(self, design, n_boot, monkeypatch):
-        """Its jackknife and bootstrap count stored units until #1479."""
+    def test_continuous_did(self, n_boot, monkeypatch):
+        """A named PSU holds all copies, and frequencies of 1 are ordinary units."""
         data = panel(frequencies(), False)
-        est = dict(degree=1, num_knots=0, dvals=np.array([1.2, 2.0]), n_bootstrap=n_boot, seed=1)
-
-        def fit():
-            res = quiet(
-                ContinuousDiD(**est).fit,
-                data,
-                "y",
-                "unit",
-                "t",
-                "g",
-                "d",
-                survey_design=design_of(design),
-            )
-            table_ = quiet(res.aggregate, "event_study").to_dataframe()
-            assert res.survey_metadata.n_psu == N_UNITS
-            return np.hstack([numbers(res), table(table_).ravel()])
-
-        got = fit()
-        monkeypatch.setattr(SurveyDesign, "_frequency_copies", lambda self, data: None)
-        np.testing.assert_array_equal(got, fit())
+        est = ContinuousDiD(degree=1, num_knots=0, dvals=[1.2, 2.0], n_bootstrap=n_boot, seed=1)
+        cols = ("y", "unit", "t", "g", "d")
+        for d, kw in [
+            (data, {"strata": "s", "psu": "unit"}),
+            (data.assign(f=1.0), {"strata": "s"}),
+        ]:
+            fits = []
+            for old in (False, True):
+                with monkeypatch.context() as m:
+                    if old:
+                        m.setattr(SurveyDesign, "_frequency_copies", lambda self, data: None)
+                    res = quiet(est.fit, d, *cols, survey_design=design_of("", **kw))
+                assert res.survey_metadata.n_psu == N_UNITS
+                fits.append(all_continuous(res))
+            np.testing.assert_array_equal(*fits)
 
     def test_sun_abraham_refuses_a_frequency_that_changes_within_a_unit(self):
         data = panel(frequencies(), False).assign(f=lambda d: d["t"].astype(float))

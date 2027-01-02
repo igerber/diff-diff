@@ -35,7 +35,7 @@ from diff_diff._covariate_support import (
     uncovered_after_effects,
 )
 from diff_diff._lone_clusters import ImputedSides
-from diff_diff._treated_support import EventSupport, support_from_rows
+from diff_diff._treated_support import EventSupport, support_from_rows, variance_use
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
 from diff_diff.utils import (
     _identified_fe_levels,
@@ -787,7 +787,8 @@ class _TwoStageAggregationMixin:
                 omega_0_mask.to_numpy(),  # the first stage estimates the unit effects
                 df[cluster_var].to_numpy(),
                 df[unit].to_numpy(),
-            )
+                variance_use(resolved_survey, score_pad_mask),
+            ).with_lone(() if lone is None else lone.withheld)
         return event_study_effects, V, [int(h) for h in est_horizons], support
 
     def _stage2_group(

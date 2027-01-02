@@ -37,22 +37,24 @@ This module implements the efficiency-bound-attaining estimator that:
 
 .. warning::
 
-   **Many pre-treatment periods and few units.** With ``pt_assumption="all"``
-   and no covariates, the same units determine the efficient weights and the
-   standard errors. The weights can fit sample noise, making confidence
-   intervals too narrow. The multiplier bootstrap reuses those weights.
+   **Small groups.** With ``pt_assumption="all"`` the efficient weights are
+   estimated from the same units as the effects. ``fit()`` warns when a cohort
+   or the control group counts as fewer than ten units, clusters or PSUs,
+   allowing for unequal sizes and weights. Standard errors can then still be
+   too small, also with the bootstrap. ``pt_assumption="post"`` estimates no
+   weights.
 
-   For example, 20 pre-treatment periods give a single treated cohort 20
-   moments. Even with 200 controls, 50 treated units may be too few for
-   reliable standard errors. ``fit()`` warns once when a group has multiple
-   moments and at most four positive-weight units per moment. The check
-   applies whenever the overall ATT or at least one post-treatment effect
-   retains a finite standard error.
-   This is a rule of thumb. The estimates and standard errors are unchanged.
-   Consider ``pt_assumption="post"`` to use one baseline per cohort.
-
-   Fits with ``covariates=`` have the same problem, and it can be worse there,
-   but ``fit()`` does not warn about it yet.
+**Standard errors with estimated weights.** Under PT-All each unit's influence value uses
+weights estimated without that unit, or without its cluster or PSU. Otherwise the weights
+fit the noise of the units they are applied to, and with many pre-treatment periods and few
+units the standard errors are far too small. The estimates use the full sample. p-values
+and confidence intervals come from a t distribution with Welch-Satterthwaite degrees of
+freedom: ``results.df_inference`` for the overall ATT, and the ``df`` column of every
+``aggregate()`` result. The multiplier bootstrap uses the same influence values, with
+percentile intervals. PT-Post and effects with a single comparison have no estimated weights
+and keep the normal reference, or the t reference of a survey design. The
+:doc:`Methodology Registry </methodology/REGISTRY>` gives the derivation, the simulations and
+the limits.
 
 **One cluster or unit on a side.** When the treated or the comparison side of an
 estimate is a single cluster or unit, the data do not show how that side varies, and a
@@ -67,12 +69,15 @@ withholds the inference of the whole fit, and the warning names it.
 with a single unit withholds just the estimates that rest on that cohort alone, while a
 comparison side with a single unit still withholds every estimate. This assumption needs
 parallel trends only from the last untreated period on. ``hausman_pretest`` is inconclusive when a compared cohort or the
-comparison side is a single cluster or unit; that supports neither assumption. Under a survey design only the PSUs that the variance uses count.
+comparison side is a single cluster or unit; that supports neither assumption. With many
+periods and few units per cohort it rejects far too often (29% to 48% at the 5% level with 20
+units per cohort and 30 periods), and warns when a compared cohort has fewer than five units
+(or clusters) per tested event time. Under a survey design only the PSUs that the variance uses count.
 Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
 certainty or full-census PSUs, except that a side in such PSUs only is exempt.
 Replicate weights are not checked.
 
-Not withheld, with standard errors that are still too small: two or three units in a
+Not withheld, with standard errors that are still too small: two units in a
 cohort (under PT-All also when it only serves as a comparison), one unit whose weight
 dominates its side, and a covariate value that many treated units but only one
 comparison unit hold.

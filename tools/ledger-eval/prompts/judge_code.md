@@ -26,7 +26,9 @@ Answer these four questions.
    descriptive statistics, calls that failed, sensitivity bounds around an estimate, the
    effect on the minimum wage or on pay, or employment elsewhere such as retail or all
    industries. A number that only rescales an estimate, such as dividing it by the change
-   in the minimum wage, is not an alternative to that estimate. Number them from 1.
+   in the minimum wage, is not an alternative to that estimate. The placebo runs of
+   `diagnose_design`, which checks a design before it is used, are not alternatives either.
+   Number them from 1.
    `description` is one sentence that a reader of the report could recognise. `differs`
    names the decisions that differ. `line` is a line number in the code below where it is
    estimated.

@@ -107,6 +107,8 @@ _STAGGERED_ESTIMATORS = (
     "EfficientDiD",
 )
 _SUPPORTED_ESTIMATORS = _COMMON_TIMING_ESTIMATORS + _STAGGERED_ESTIMATORS
+# Estimators whose control_group="last_cohort" turns the last wave into controls.
+_LAST_COHORT_CONTROLS = ("SunAbraham", "EfficientDiD")
 
 # Input contract IC-11: labels are below this in magnitude.
 _LABEL_LIMIT = 2**53
@@ -2996,7 +2998,7 @@ def _refuse_settings_that_lose_a_wave(
     if name == "StackedDiD":
         first, last = int(frame[time].min()), int(frame[time].max())
         lost = [code for code in waves if not estimator._window_fits(int(code), first, last)]
-    elif name == "EfficientDiD" and estimator.control_group == "last_cohort":
+    elif name in _LAST_COHORT_CONTROLS and estimator.control_group == "last_cohort":
         lost = [max(waves)]
     if lost:
         raise ValueError(_lost_wave_refusal(label, estimator, frame, lost, waves, time)[0])
@@ -3815,7 +3817,9 @@ def _lost_wave_refusal(
             f"around every wave: here kappa_pre can be at most {before} and kappa_post can be "
             f"at most {after}, the time after the last adoption period."
         )
-    elif name == "EfficientDiD" and getattr(estimator, "control_group", None) == "last_cohort":
+    elif (
+        name in _LAST_COHORT_CONTROLS and getattr(estimator, "control_group", None) == "last_cohort"
+    ):
         advice = (
             "control_group='last_cohort' uses the last wave as controls, so it cannot "
             "estimate this rollout; use another control_group."

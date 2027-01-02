@@ -21,7 +21,8 @@ per backend. The other entries stay as stored; if one moved, nothing is written:
 
 (done for issue #1445, every ``*/weights/49``, ``*/aweights/49`` and ``*/fweights/49``:
 the weights-only bootstrap centers its multipliers; and for frequency weights that count
-every copy, ``*/fweights/0`` and ``*/fweights/49``, with the jackknife switched off.)
+every copy, ``*/fweights/0`` and ``*/fweights/49``, with the jackknife switched off; for
+issue #1479 again those of ``spline``, ``nyt``, ``discrete`` and ``exact``, also so.)
 
 ``tests/test_continuous_did.py::TestDesignMissingVariance`` replays the same cases.
 """

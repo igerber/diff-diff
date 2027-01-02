@@ -32,6 +32,7 @@
       ~EfficientDiDResults.cluster_name
       ~EfficientDiDResults.coef_var
       ~EfficientDiDResults.control_group
+      ~EfficientDiDResults.df_inference
       ~EfficientDiDResults.efficient_weights
       ~EfficientDiDResults.estimation_path
       ~EfficientDiDResults.event_study_df

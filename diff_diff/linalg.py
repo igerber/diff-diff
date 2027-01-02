@@ -320,11 +320,12 @@ def _format_dropped_columns(
             return f"{shown}, ... and {len(dropped_cols) - 5} more"
 
 
-def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
-    """Mark the columns whose coefficient depends on which collinear column was left out.
+def _left_out_combinations(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+    """Which columns take part in the combination behind each left-out column.
 
-    Each left-out column (NaN coefficient) is a combination of the kept ones. The
-    kept columns with a share in it are not identified; the others are.
+    Each left-out column (NaN coefficient) is a combination of the kept ones. Returns a
+    boolean array with one row per column of ``X`` and one column per left-out column,
+    True for the left-out column itself and for the kept ones with a share in it.
 
     A share counts when it is above 1e-6 (of columns scaled to length 1) or clearly
     above its own rounding error: the standard error from regressing the left-out
@@ -333,6 +334,10 @@ def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
     unbalanced panels, where removing the fixed effects is less exact.
     """
     left_out = np.isnan(coefficients)
+    combinations = np.zeros((len(left_out), int(left_out.sum())), dtype=bool)
+    combinations[left_out] = np.eye(combinations.shape[1], dtype=bool)
+    if not left_out.any() or left_out.all():
+        return combinations
     norms = np.linalg.norm(X, axis=0)
     Z = X / np.where(norms > 0, norms, 1.0)
     # QR, not an explicit inverse: that would add rounding to the residual
@@ -345,9 +350,17 @@ def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
     residual = np.linalg.norm(Z[:, left_out] - Q @ projection, axis=0)
     noise = np.maximum(residual / np.sqrt(max(len(Z) - len(shares), 1)), np.finfo(float).eps)
     errors = np.linalg.norm(inverse, axis=1)[:, None] * noise
-    confounded = left_out.copy()
-    confounded[~left_out] = (np.abs(shares) > np.minimum(1e-6, 100 * errors)).any(axis=1)
-    return confounded
+    combinations[~left_out] = np.abs(shares) > np.minimum(1e-6, 100 * errors)
+    return combinations
+
+
+def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+    """Mark the columns whose coefficient depends on which collinear column was left out.
+
+    The left-out columns and the kept ones with a share in one of them
+    (:func:`_left_out_combinations`) are not identified; the others are.
+    """
+    return _left_out_combinations(X, coefficients).any(axis=1)
 
 
 def _unidentified_effects(
