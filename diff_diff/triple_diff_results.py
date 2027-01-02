@@ -164,7 +164,9 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
         ``None`` on a fresh fit (simultaneous bands are produced by
         ``aggregate('event_study')``).
     comparison_group_counts, gmm_weights : dict or None
-        Staggered per-cell comparison-cohort counts and GMM weights.
+        Staggered, by ``(g, t)``: the number of comparison cohorts used, and the weight
+        of each cohort. A cohort left out as too small has 0; the GMM weights can also
+        give 0 to a cohort that is used.
     """
 
     att: float

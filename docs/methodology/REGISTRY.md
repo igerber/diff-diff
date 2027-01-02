@@ -5903,7 +5903,9 @@ shared verbatim.
 - Eligibility must be binary (0/1) — raises `ValueError` if not
 - Eligibility must be time-invariant within each unit — raises `ValueError` if varying
 - Requires both eligible (Q=1) and ineligible (Q=0) units
-- Warns if any (S, Q) cell in a three-DiD comparison has < 5 units
+- Warns per cell if an eligibility group of the treated cohort has < 5 units (or of the
+  comparison cohort, when it is the only one), and once per fit about small comparison
+  cohorts (the Note on small comparison cohorts below)
 - Warns if no valid comparison groups exist for a (g, t) pair (skips that pair)
 - Propensity score overlap enforced by clipping at `pscore_trim` (default 0.01)
 - **Events Per Variable (EPV) diagnostics:** Per-DiD EPV =
@@ -5978,6 +5980,55 @@ w_gmm = Omega^{-1} @ 1 / (1' @ Omega^{-1} @ 1)
 
 where `Omega[j,l] = (1/n) * sum_i IF_j[i] * IF_l[i]` is estimated from influence
 functions across comparison groups. Minimizes asymptotic variance subject to `sum(w) = 1`.
+
+- **Deviation from R:** Small comparison cohorts do not enter these weights (#1503). `Omega`
+  comes from residuals. One unit per eligibility group has none, so its cohort looked free of
+  noise and got a weight of 1; with two or three units the variance is often far too small by
+  chance. The weights are held fixed in the SE, so it did not show this. R `triplediff` 0.2.0
+  keeps such cohorts: it gave the estimate and SE that the library gave before, in the one panel
+  compared for a cohort of one unit and the one for a cohort of two.
+  - *Rule.* A comparison cohort needs 5 units in each eligibility group, plus one per
+    covariate. Only units of positive weight count. With a `psu` the PSUs count instead: the
+    residuals of a cohort on one or two PSUs hardly show its PSU-level noise, however many units
+    it has. The cohorts below the minimum are left out of a cell if at least one other remains,
+    and the GMM weights are computed among the rest. If all are below it, all are kept with
+    weights proportional to `n1 * n0 / (n1 + n0)` (units with and without eligibility), the
+    inverse variance at equal noise. The small cohorts are estimated only if no larger one
+    yields an estimate, so a larger cohort whose comparison fails displaces nobody, and a
+    cohort left out cannot stop the fit or cause warnings about its propensity model or its
+    covariates. A cell with one usable comparison (`control_group="never_treated"` always)
+    keeps it with weight 1, and warns per cell if an eligibility group has fewer than 5 units
+    (units, also with a `psu`).
+  - *Reported.* `gmm_weights` has 0 for a cohort left out (the solve can also give 0 to a
+    cohort in use); `comparison_group_counts`, `n_control` and the EPV diagnostics cover the
+    cohorts used. One warning per fit names the cohorts left out or weighted by size.
+  - *Source of the 5.* It is the threshold of the small-cell warning, kept as a library rule
+    and checked in simulations, not derived. Without covariates 3, 4 and 5 can hardly be told
+    apart; 8 and 10 gave no gain.
+  - *Numbers* (parallel trends hold; independent noise; spread of the estimates / mean SE and
+    coverage of the 95% interval; 2000 panels; cohorts are named by first
+    treated period, sizes are units per eligibility group):
+
+    | Design | Overall ATT, GMM weights for all | Overall ATT, this rule | One ATT(g,t), GMM for all | One ATT(g,t), this rule |
+    |---|---|---|---|---|
+    | 5, 7, never: 40; 9: 1 | 0.62 / 0.21, 48% | 0.24 / 0.24, 95% | 2.02 / 0.31, 24% | 0.39 / 0.38, 94% |
+    | 50 states: 1, 13, 4, 2, 1, never 29 | 0.79 / 0.37, 63% | 0.40 / 0.40, 94% | 2.07 / 0.53, 37% | 0.66 / 0.64, 94% |
+    | all cohorts 1 to 4 (size weights) | 0.65 / 0.52, 87% | 0.57 / 0.54, 92% | 2.18 / 0.84, 54% | 1.13 / 0.97, 89% |
+    | 9: 40 units on 2 PSUs, others on 10 | 0.41 / 0.37, 92% | 0.39 / 0.38, 94% | 0.71 / 0.62, 90% | 0.67 / 0.63, 93% |
+    | 3 covariates, 9: 5 | 0.29 / 0.25, 92% | 0.29 / 0.26, 94% | 0.49 / 0.40, 88% | 0.44 / 0.41, 93% |
+    | 7 to 11: 4 each, never: 5 | 0.39 / 0.33, 89% | 0.57 / 0.53, 91% | 0.57 / 0.43, 87% | 0.93 / 0.84, 90% |
+
+  - *Cost.* The last row: one cohort of 5 displaces five cohorts of 4, and the estimate is
+    noisier than before. Size weights for the small cohorts avoid that without covariates or
+    PSUs, but did worse with either (a covariate and a cohort of 2: coverage 90% against 96% in
+    one ATT(g,t)), so one rule is used for every fit.
+  - *Not repaired.* Cells whose own treated cohort is tiny keep a standard error that is far too
+    small, whatever the weights (one treated unit: spread 2.0, mean SE 0.2 to 0.4; #1133). They
+    include event times that only such a cohort reaches. In the 50-state design a Bonferroni
+    pre-trend check still gives a false alarm in 74% of panels, and in 6% without the event
+    times that only cohorts below 5 reach. With a covariate and only cohorts of 3 to 6 units
+    coverage stays at 83 to 86%.
+  - *Designs without PSUs.* Replicate weights do not name the PSUs, so units count there.
 
 *Aggregation:*
 
@@ -6108,7 +6159,8 @@ confidence bands (sup-t) for event study.
 - Single comparison group: GMM reduces to w=[1], no matrix inversion
 - Zero valid comparison groups for a (g,t): skipped with warning
 - Singular GMM covariance: falls back to pseudoinverse with warning
-- Small cells (< 5 units): warns but proceeds
+- Small cells (< 5 units) of the treated cohort: warns but proceeds
+- Small comparison cohorts: left out of the average, or weighted by size (Note above)
 - Non-finite ATT from a comparison group: excluded from GMM combination
 - Never-enabled encoded as inf: normalized to 0 internally
 - No valid (g,t) pairs at all: raises `ValueError`
@@ -6124,7 +6176,7 @@ confidence bands (sup-t) for event study.
 **Requirements checklist:**
 - [x] Panel data with (unit, time, enabling-group S, eligibility Q, outcome Y)
 - [x] Three comparison sub-groups per (g, g_c): (S=g, Q=0), (S=g_c, Q=1), (S=g_c, Q=0)
-- [x] Individual comparison cohorts, never pooled — combined via GMM weights
+- [x] Individual comparison cohorts, never pooled — combined via GMM weights (small ones: see the Note)
 - [x] Comparison groups satisfy g_c > max(t, base_period) + anticipation (notyettreated)
   or g_c = never-enabled only (nevertreated)
 - [x] Doubly robust: consistent if either propensity or outcome model correct (per component)

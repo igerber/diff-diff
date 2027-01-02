@@ -19,6 +19,20 @@ As long as these biases are additive, DDD differences them out. The key assumpti
 is that the *differential* trend between eligible and ineligible units would be
 the same across groups.
 
+**Small comparison cohorts (staggered design).** Each ATT(g,t) averages the
+comparisons with the not-yet-treated cohorts, with weights that minimize the
+estimated variance. That variance is not reliable for a few units, so a comparison
+cohort with fewer than 5 units in an eligibility group, plus one per covariate, is
+left out while a larger one is there. PSUs count instead of units when the survey
+design names them. If every comparison cohort is that small, they are weighted by
+size. One warning per fit names the cohorts left out or weighted by size, and
+``results.gmm_weights`` has the weights. A cohort left out has 0; a cohort in use can get 0 too, if the others are
+far more precise. A cell with a single usable comparison keeps it with weight 1,
+however small it is, with a "Small cell size" warning if an eligibility group has
+fewer than 5 units (units, also when PSUs are named). Cells whose own
+treated cohort has only a few units are not repaired by this: their standard errors
+can be far too small.
+
 **Covariates that a comparison group does not cover.** If some treated, eligible
 unit has covariate values, or a combination of them, that a comparison group does
 not help to predict (for example a region without such units), that comparison has

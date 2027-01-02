@@ -827,6 +827,8 @@ results.print_summary()
 
 **Staggered mode** (Ortiz-Villavicencio & Sant'Anna 2025 staggered DDD with group-time ATT; `StaggeredTripleDifference` was removed in 4.0 - use `TripleDifference`). `first_treat=` selects it; the staggered fit parameters are keyword-only. Panel-only (balanced `(unit, time)` structure); `control_group` takes `'not_yet_treated'`/`'never_treated'`; `cluster=` raises in this mode (use `n_bootstrap > 0` for unit-level clustered inference); mixing the two designs' parameters raises.
 
+Each ATT(g,t) averages over the comparison cohorts with variance-minimizing (GMM) weights. A comparison cohort with fewer than 5 units in an eligibility group (plus one per covariate; PSUs instead of units when the design names them) is left out while a larger one is there; if all are that small, they are weighted by size. One warning per fit names them. A cell with a single usable comparison keeps it with weight 1, and a "Small cell size" warning if it has fewer than 5 units. A tiny *treated* cohort is not repaired by this: its own cells, and event times only it reaches, can have standard errors that are far too small.
+
 ```python
 ddd.fit(
     data: pd.DataFrame,
@@ -2109,6 +2111,7 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `control_group`, `base_period`, `anticipation`, `pscore_trim` | | Staggered engine configuration (`pscore_trim` in both designs) |
 | `reference_event_times` | `tuple \| None` | Staggered, `base_period="universal"`: the distinct event times of the cohorts' base periods (more than one is possible on panels with gaps) |
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
+| `gmm_weights`, `comparison_group_counts` | `dict \| None` | Staggered, by `(g, t)`: weight of each comparison cohort (0 if left out as too small; a cohort in use can also get 0) and number of cohorts used |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
 **Methods:** `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level=None)` (`'overall'` one-row scalars, both designs; `'group_time'` cells, staggered; `'event_study'` the unified `EVENT_STUDY_SCHEMA` frame via `aggregate('event_study')`, staggered only), `epv_summary()`, `aggregate(type, weights=None, *, balance_e=None)` - `'simple'` relays the stored headline in both designs (one-row `AggregationResult`; `weights='event_time'` gives the paper's Eq. 4.14 overall, the unweighted mean of post-treatment ES(e), accepting `balance_e=`); `'event_study'` (`EventStudyResults`, `balance_e=`) and `'group'` (`AggregationResult`) are recomputed from the retained kit in the staggered design - bootstrapped fits REPLAY the fit-time multiplier bootstrap - and raise in the 2x2x2 design. No `'total'`. `StaggeredTripleDiffResults`, its `overall_*` fields and the fit-time `aggregate=` / `balance_e=` keywords were removed in 4.0 - use `TripleDifferenceResults`, `att` and `results.aggregate(type)`.
