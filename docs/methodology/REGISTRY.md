@@ -6028,6 +6028,12 @@ functions across comparison groups. Minimizes asymptotic variance subject to `su
     pre-trend check still gives a false alarm in 74% of panels, and in 6% without the event
     times that only cohorts below 5 reach. With a covariate and only cohorts of 3 to 6 units
     coverage stays at 83 to 86%.
+  - *Covariate overlap.* The rule looks at size only. If the larger cohorts have covariate values
+    unlike those of the treated cohort and only a small one resembles it, the cell extrapolates
+    from the larger ones. With no overlap and a trend that is curved in the covariate, `reg` gave
+    4.3 on average for a true effect of 0 (0.6 with GMM weights for all); with a linear trend it
+    was not biased. The warning says to check this when the fit has covariates. Comparison
+    cohorts without overlap bias the average at any size (#1540).
   - *Designs without PSUs.* Replicate weights do not name the PSUs, so units count there.
 
 *Aggregation:*

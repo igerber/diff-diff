@@ -147,6 +147,11 @@ def _small_comparison_message(
             f" Left out of the average over comparison cohorts in {n_left_out} ATT(g,t) cell(s), "
             f"which use the larger cohorts: {names(left_out)}."
         )
+        if n_covariates:
+            text += (
+                " Check that the larger cohorts have covariate values like those of the "
+                "treated cohort; otherwise these cells extrapolate."
+            )
     if by_size:
         text += (
             f" In {n_by_size} ATT(g,t) cell(s) every comparison cohort is that small: "

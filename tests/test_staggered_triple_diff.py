@@ -748,6 +748,7 @@ class TestSmallComparisonCohorts:
         res, messages = _fit_cohorts(data, ["x1"], **kwargs)
         without, silent = _fit_cohorts(data[data["cohort"] > 0], ["x1"], **kwargs)
         assert len(messages) == 1 and "never-treated (4)." in messages[0] and not silent
+        assert "otherwise these cells extrapolate" in messages[0]
         assert res.gmm_weights[(3, 3)][0] == 0.0
         np.testing.assert_allclose([res.att, res.se], [without.att, without.se], rtol=1e-12)
 
