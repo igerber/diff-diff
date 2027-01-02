@@ -310,8 +310,10 @@ def _replicate_strata(design: "ResolvedSurveyDesign") -> np.ndarray:
     if design.replicate_method != "JKn":
         return np.zeros(len(design.weights), dtype=np.int64)
     assert design.replicate_strata is not None
+    from diff_diff.survey import _contributing_replicates
+
     factor, filled = _replicate_ratios(design)
-    factor[:, ~filled] = 1.0  # leaves out nobody
+    factor[:, ~(filled & _contributing_replicates(design))] = 1.0  # no term in the variance
     lowest = factor.argmin(axis=1)
     left_out = factor[np.arange(len(factor)), lowest] < 1.0 - 1e-3
     column = np.where(left_out, lowest, np.abs(factor - 1.0).argmax(axis=1))

@@ -514,10 +514,13 @@ class TestSamplingBlocks:
         one_cohort = dataclasses.replace(kit, cohorts=np.zeros(44))
         assert one_cohort.df(psi, [(4, 5)], np.inf) == pytest.approx(by_stratum, rel=1e-8)
 
-    @pytest.mark.parametrize("stratum_of_empty", [0, 1])
+    @pytest.mark.parametrize("weight", [0.0, 1.0])
+    @pytest.mark.parametrize("stratum_of_unused", [0, 1])
     @pytest.mark.parametrize("position", [0, 20, 44])
-    def test_jkn_replicate_without_weight_changes_nothing(self, position, stratum_of_empty):
-        """An empty replicate has no term in the variance, wherever its column is."""
+    def test_jkn_replicate_without_a_term_changes_nothing(
+        self, position, stratum_of_unused, weight
+    ):
+        """Scale zero, and no weight or weight on one PSU only, wherever its column is."""
         y, cohorts = _panel(((0, 44), (4, 44)))
         psu = np.arange(88) % 44
         stratum = (psu >= 4).astype(int)
@@ -528,11 +531,11 @@ class TestSamplingBlocks:
         same = stratum[:, None] == of_column
         replicates = np.where(same, (psu[:, None] != np.arange(44)) * n_h / (n_h - 1.0), 1.0)
         fits = []
-        for empty in (False, True):
+        for unused in (False, True):
             columns, strata, scales = replicates, of_column, (n_h - 1) / n_h
-            if empty:
-                columns = np.insert(columns, position, 0.0, axis=1)
-                strata, scales = np.insert(strata, position, stratum_of_empty), np.insert(
+            if unused:
+                columns = np.insert(columns, position, weight * (psu == 0), axis=1)
+                strata, scales = np.insert(strata, position, stratum_of_unused), np.insert(
                     scales, position, 0.0
                 )
             names = [f"r{k}" for k in range(columns.shape[1])]
