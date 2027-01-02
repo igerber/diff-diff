@@ -2600,6 +2600,7 @@ class SunAbraham(BaseEstimator):
                 df_reg[unit].to_numpy(),
                 _psu_status,
                 conley=self.vcov_type == "conley",
+                copies=None if resolved_survey is None else resolved_survey.psu_copies,
             ).with_lone(("event", e) for e in _withheld - _not_one),
         )
 

@@ -4306,10 +4306,12 @@ class DiagnosticReport:
             out["n_pre_periods"] = int(n_pre)
         per_period = _read("per_period")
         if isinstance(per_period, list) and all(isinstance(row, dict) for row in per_period):
-            out["per_period"] = [dict(row) for row in per_period]
+            out["per_period"] = [
+                {k: _to_python_scalar(v) for k, v in row.items()} for row in per_period
+            ]
         if p_value is None and isinstance(_read("reason"), str):
             out["reason"] = _read("reason")
-            out["n_dropped_undefined"] = _read("n_dropped_undefined")
+            out["n_dropped_undefined"] = _to_python_scalar(_read("n_dropped_undefined"))
             if isinstance(_read("withheld_reason"), str):
                 out["withheld_reason"] = _read("withheld_reason")
         for name in ("few_unit_periods", "periods_left_out"):

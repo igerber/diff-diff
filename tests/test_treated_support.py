@@ -691,6 +691,51 @@ class TestFewUnits:
             support = getattr(quiet(fit.aggregate, "event_study"), SUPPORT_ATTR)
             assert support.kind == "clusters" and support.counts[-3] == 8
 
+    def test_wooldridge_nonlinear_counts_units_seen_once(self):
+        """Logit and Poisson have cohort effects, which do not absorb a unit seen once."""
+        rng = np.random.default_rng(3)
+        waves = [(100 * t + k, t, 5) for t in range(1, 8) for k in range(21)]
+        panel = [(i, t, 0) for i in range(30) for t in range(1, 8)]
+        panel += [(900 + i, t, 5) for i in range(2) for t in range(1, 8)]
+        data = pd.DataFrame(waves + panel, columns=["unit", "t", "g"])
+        data["y"] = rng.poisson(3.0, len(data)).astype(float)
+        counts = {}
+        for method in ("ols", "poisson", "logit"):
+            frame = data.assign(y=(data["y"] > 3).astype(float)) if method == "logit" else data
+            fit = quiet(dd.WooldridgeDiD(method=method, anticipation=2).fit, frame, **KW)
+            counts[method] = support_of(fit).counts
+        assert counts["poisson"] == counts["logit"]
+        assert {e: counts["poisson"][e] for e in (-2, -1, 0)} == {-2: 23, -1: 23, 0: 23}
+        assert counts["ols"][-1] == 2  # unit effects absorb the units seen once
+
+    def test_wooldridge_anticipation_placebos_follow_the_rule(self):
+        data = make_panel({4: 2, 6: 2, 0: 40})
+        fit = quiet(dd.WooldridgeDiD(anticipation=1).fit, data, **KW)
+        assert fit.control_group == "not_yet_treated"
+        assert support_of(fit).counts[-1] == 4
+        section = pretrend_section(fit)
+        (row,) = section["per_period"]
+        assert row["n_smallest_group"] == 4
+        assert section["joint_p_value"] == pytest.approx(expected_p(section)[0])
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 19])
+    def test_frequency_weights_count_every_copy(self, n_bootstrap):
+        """As in the variance. A named PSU or cluster holds all copies of its rows."""
+        data = make_panel({5: 2, 7: 3, 0: 20})
+        data["f"] = np.where(data["g"] == 5, 15, 2)
+        written = data.loc[data.index.repeat(data["f"])].copy()
+        written["unit"] = written["unit"] * 100 + written.groupby(["unit", "t"]).cumcount()
+        frequency = dd.SurveyDesign(weights="f", weight_type="fweight")
+        named = dd.SurveyDesign(weights="f", weight_type="fweight", psu="unit")
+
+        def counts(frame, design=None, **options):
+            estimator = dd.SunAbraham(n_bootstrap=n_bootstrap, seed=1, **options)
+            return support_of(quiet(estimator.fit, frame, **KW, survey_design=design)).counts
+
+        stored = counts(data, frequency)
+        assert stored == counts(written) and stored[-2] == 36 and stored[-6] == 6
+        assert counts(data, named)[-2] == counts(data, frequency, cluster="unit")[-2] == 5
+
     def test_a_replayed_section_keeps_the_rule(self):
         fit = _fit("CallawaySantAnna", make_panel({4: 40, 6: 3, 7: 1, 0: 60}))
         section = pretrend_section(fit)
@@ -922,6 +967,10 @@ class TestFewUnits:
         section = dict(pretrend_section(fit))
         assert section["few_unit_periods"] and section["periods_left_out"]
         section["few_unit_periods"] = [np.int64(k) for k in section["few_unit_periods"]]
+        section["per_period"] = [
+            {k: np.int64(v) if isinstance(v, int) else v for k, v in row.items()}
+            for row in section["per_period"]
+        ]
         section["periods_left_out"] = [
             {name: np.int64(value) for name, value in row.items()}
             for row in section["periods_left_out"]

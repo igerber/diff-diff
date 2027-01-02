@@ -95,18 +95,28 @@ class Side(NamedTuple):
     codes: np.ndarray
     fixed: bool = False  #: the design fixes them all, so they have no sampling variance
     left_out: bool = False  #: none counts, because the variance leaves them out
+    copies: Optional[np.ndarray] = None  #: units each code stands for (default: one)
 
 
-def side_of_contrast(codes: np.ndarray, rows: np.ndarray, use: Optional[np.ndarray]) -> Side:
+def side_of_contrast(
+    codes: np.ndarray,
+    rows: np.ndarray,
+    use: Optional[np.ndarray],
+    copies: Optional[np.ndarray] = None,
+) -> Side:
     """The group in these rows (positions). Of the PSUs of a survey design those count that
-    its variance uses (:func:`variance_use`); of a group that the design fixes, all do."""
+    its variance uses (:func:`variance_use`); of a group that the design fixes, all do.
+    ``copies`` is ``psu_copies`` of the design, by row."""
     from diff_diff.survey import FIXED, SAMPLED
 
-    if use is None or len(rows) == 0:
-        return Side(np.unique(codes[rows]))
-    fixed = bool((use[rows] == FIXED).all())
-    counted = np.unique(codes[rows if fixed else rows[use[rows] == SAMPLED]])
-    return Side(counted, fixed, len(counted) == 0)
+    fixed = use is not None and len(rows) > 0 and bool((use[rows] == FIXED).all())
+    if use is not None and not fixed:
+        counting = rows[use[rows] == SAMPLED]
+    else:
+        counting = rows
+    counted, first = np.unique(codes[counting], return_index=True)
+    left_out = use is not None and len(rows) > 0 and len(counted) == 0
+    return Side(counted, fixed, left_out, None if copies is None else copies[counting][first])
 
 
 def too_few_for(support: Any, event_times: Iterable[Any], n_pre: int) -> Optional[int]:
@@ -130,13 +140,21 @@ def smallest_group(cells: Sequence[Sequence[Side]]) -> int:
     each other's comparison have 16, not 58. A group that the survey design
     fixes adds no sampling error, so it sets no count beside one that varies.
     """
-    counted = [[None if side.fixed else side.codes for side in cell] for cell in cells]
-    if all(codes is None for cell in counted for codes in cell):
-        counted = [[side.codes for side in cell] for cell in cells]
-    of_cells = [[len(codes) for codes in cell if codes is not None] for cell in counted]
-    of_groups = [[codes for codes in group if codes is not None] for group in zip(*counted)]
-    unions = [np.unique(np.concatenate(group)).size for group in of_groups if group]
-    return int(min(sum(min(sizes) for sizes in of_cells if sizes), *unions))
+
+    def size(sides: Sequence[Side]) -> int:
+        codes, first = np.unique(np.concatenate([s.codes for s in sides]), return_index=True)
+        if sides[0].copies is None:
+            return len(codes)
+        return int(np.concatenate([s.copies for s in sides if s.copies is not None])[first].sum())
+
+    all_fixed = all(side.fixed for cell in cells for side in cell)
+
+    def counting(sides: Iterable[Side]) -> List[Side]:
+        return [side for side in sides if all_fixed or not side.fixed]
+
+    of_cells = [min(size([side]) for side in cell) for cell in map(counting, cells) if cell]
+    of_groups = [size(group) for group in map(counting, zip(*cells)) if group]
+    return int(min(sum(of_cells), *of_groups))
 
 
 def without_variance(cells: Dict[Any, List[List[Side]]]) -> FrozenSet[Any]:
@@ -158,6 +176,8 @@ def support_from_rows(
     units: np.ndarray,
     use: Optional[np.ndarray] = None,
     conley: bool = False,
+    copies: Optional[np.ndarray] = None,
+    absorbed: Optional[np.ndarray] = None,
 ) -> EventSupport:
     """Support of a regression on relative-time dummies with unit and time effects.
 
@@ -169,23 +189,31 @@ def support_from_rows(
     row in that period and in another one. This counts observed units, not
     regression weights, so it can be too high when many units are observed in a
     few scattered periods (REPORTING.md). ``use`` is :func:`variance_use` of the
-    survey design, for the same rows.
+    survey design, for the same rows, and ``copies`` its ``psu_copies``: under frequency
+    weights without a PSU a unit counts once for each copy. ``absorbed`` names what has an
+    effect of its own if that is not the unit, as the cohorts of a fit with cohort effects:
+    there a unit seen once counts too.
     """
-    _, at = np.unique(units, return_inverse=True)
+    n_units = np.unique(units).size
+    _, at = np.unique(units if absorbed is None else absorbed, return_inverse=True)
     if conley and np.unique(codes).size == 1:  # one label for all rows limits no pair
         codes = units
     treated, untreated, anchors = used & treated, used & untreated, used & anchors
     treated = treated & (np.bincount(at, weights=anchors)[at] - anchors > 0)
-    untreated = untreated & (np.bincount(at, weights=untreated)[at] > 1)
+    # Rows of another period: many units can share an absorbed effect
+    periods = pd.Series(period[untreated]).groupby(at[untreated]).nunique()
+    n_periods = np.zeros(int(at.max(initial=-1)) + 1)
+    n_periods[periods.index.to_numpy(dtype=np.int64)] = periods.to_numpy()
+    untreated = untreated & (n_periods[at] > 1)
     free = {t: rows for t, rows in pd.Series(np.flatnonzero(untreated)).groupby(period[untreated])}
     cells: Dict[Any, List[List[Side]]] = {}
     rows = pd.Series(np.flatnonzero(treated))
     for (e, t, g), own in rows.groupby([event_time[treated], period[treated], cohort[treated]]):
         others = free[t].to_numpy() if t in free else np.empty(0, dtype=np.int64)
         others = others[cohort[others] != g]
-        sides = [side_of_contrast(codes, side, use) for side in (own.to_numpy(), others)]
+        sides = [side_of_contrast(codes, side, use, copies) for side in (own.to_numpy(), others)]
         cells.setdefault(e, []).append(sides)
-    n_codes, n_units = np.unique(codes).size, int(at.max(initial=-1)) + 1
+    n_codes = np.unique(codes).size
     return EventSupport(
         {e: smallest_group(c) for e, c in cells.items()},
         "units" if n_codes >= n_units else "clusters",

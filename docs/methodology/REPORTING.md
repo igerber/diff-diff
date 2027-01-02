@@ -840,7 +840,12 @@ what is reconciled.
   event-study PT check, an event time is treated by its count of
   independent units or clusters, which the policy above defines
   (`ImputationDiD` counts like `TwoStageDiD`, `WooldridgeDiD` like
-  `SunAbraham`):
+  `SunAbraham`). Two rules of `WooldridgeDiD`: with `method="logit"` or
+  `"poisson"`, which have cohort effects and no unit effects, a unit observed
+  once counts too; and under `control_group="not_yet_treated"` the placebos of
+  the anticipation window are compared with every row that has no effect of its
+  own. A `SunAbraham` fit with frequency weights and no named PSU or cluster
+  counts every copy of a unit, as its variance and its bootstrap do:
 
   | Units or clusters | Treatment |
   |---|---|

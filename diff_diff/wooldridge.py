@@ -3384,7 +3384,8 @@ class WooldridgeDiD(BaseEstimator):
                 results.__dict__.pop("_moves", None),
             )
         )
-        if results._gt_keys and self.control_group == "never_treated":  # else no leads
+        never = self.control_group == "never_treated"
+        if results._gt_keys and (never or self.anticipation > 0):  # else no leads
             codes = sample[unit].to_numpy()
             if survey_used is not None and survey_used.psu is not None:
                 codes = np.asarray(survey_used.psu)
@@ -3405,12 +3406,18 @@ class WooldridgeDiD(BaseEstimator):
                     sample[cohort].to_numpy(),
                     used,
                     treated_rows,
-                    ~sample[cohort].isin({g for g, _ in results._gt_keys}).to_numpy(),
+                    (
+                        ~sample[cohort].isin({g for g, _ in results._gt_keys}).to_numpy()
+                        if never
+                        else ~treated_rows
+                    ),
                     np.ones(len(sample), dtype=bool),
                     codes,
                     sample[unit].to_numpy(),
                     variance_use(survey_used),
                     conley=self.vcov_type == "conley",
+                    # The nonlinear fits have cohort effects, not unit effects
+                    absorbed=None if self.method == "ols" else sample[cohort].to_numpy(),
                 ).with_lone(results._lone_sides),
             )
         self._results = results
