@@ -236,7 +236,8 @@ def sampling_blocks(
     design: Optional["ResolvedSurveyDesign"],
 ) -> Tuple[np.ndarray, Optional[Tuple[np.ndarray, np.ndarray]]]:
     """Per unit, a code for what is sampled as a whole: its PSU, its cluster or the unit.
-    With replicate weights also the strata and scales of :func:`_replicate_strata`.
+    With replicate weights also the stratum of each unit as far as they name it
+    (:func:`_replicate_strata`), and whether any replicate moves the unit.
 
     Replicate weights do not name the PSUs, but the units of a PSU (or of a group of PSUs
     that is always dropped together) have the same factor in every replicate. Units that
@@ -250,21 +251,13 @@ def sampling_blocks(
     if design.uses_replicate_variance:
         from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus
 
-        compared = design
         if design.replicate_method == "Fay":
-            # With rho near 1 all factors are near 1: compare the perturbations, as for BRR.
-            # The comparison is relative, so a constant keeps them all at 1 or above.
-            full, replicates = _full_and_replicates(design)
-            full = np.where(design.weights[:, None] > 0, full, 0.0)
-            moves = (replicates - full) / (1.0 - design.fay_rho)
-            lowest = np.min(moves[full[:, 0] > 0] / full[full[:, 0] > 0], initial=-1.0)
-            compared = dataclasses.replace(
-                design, replicate_weights=np.maximum((1.0 - lowest) * full + moves, 0.0)
-            )
-        rows = np.flatnonzero(design.weights > 0)
-        codes = _replicate_group_psus(compared, rows, units, design.weights, n_units)
+            codes = _fay_psus(design)
+        else:
+            rows = np.flatnonzero(design.weights > 0)
+            codes = _replicate_group_psus(design, rows, units, design.weights, n_units)
         blocks = np.unique(np.where(codes >= 0, codes, n_units + units), return_inverse=True)[1]
-        return blocks, _replicate_strata(design, codes >= 0)
+        return blocks, (_replicate_strata(design), codes >= 0)
     if design.psu is None:
         return units, None
     strata = np.zeros(n_units) if design.strata is None else design.strata
@@ -272,44 +265,57 @@ def sampling_blocks(
     return layout.groupby(["stratum", "psu"], sort=False).ngroup().to_numpy(), None
 
 
-def _full_and_replicates(design: "ResolvedSurveyDesign") -> Tuple[np.ndarray, np.ndarray]:
-    """The full weights (ones if the replicates are factors) and the replicates on their scale."""
+def _replicate_ratios(design: "ResolvedSurveyDesign") -> Tuple[np.ndarray, np.ndarray]:
+    """Per unit and replicate the factor on the full weight, as in the replicate variance (0
+    without a full weight), and which replicates have any weight: the others have no term."""
     from diff_diff.survey import _replicate_scale_of_weights
 
     assert design.replicate_weights is not None
-    full = design.weights if design.combined_weights else np.ones(len(design.weights))
-    return full[:, None], design.replicate_weights / _replicate_scale_of_weights(design)
+    full = design.weights[:, None] if design.combined_weights else 1.0
+    replicates = design.replicate_weights / _replicate_scale_of_weights(design)
+    counted = design.weights[:, None] > 0
+    ratios = np.divide(replicates, full, out=np.zeros(replicates.shape), where=counted)
+    return ratios, np.asarray((design.replicate_weights > 0).any(axis=0))
 
 
-def _replicate_strata(
-    design: "ResolvedSurveyDesign", moved: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
-    """The stratum of each unit as far as the replicates name it, and the scale of its terms.
+def _fay_psus(design: "ResolvedSurveyDesign") -> np.ndarray:
+    """Fay: a code per PSU, and -1 for units that no replicate moves.
 
-    JKn: the stratum of the replicate that leaves the unit out (the lowest factor; if none is
-    below 1, the one that changes it the most), and the scale of that replicate relative to
-    ``(n_h - 1) / n_h``. Other methods name no strata. A unit that no replicate moves adds no
-    variance: it is alone, with scale 0.
+    With rho near 1 all factors are near 1, so this compares the perturbations, which are -1
+    or +1 as for BRR up to a shift of the whole replicate.
     """
-    n_units = len(moved)
-    strata, scale = np.zeros(n_units, dtype=np.int64), np.ones(n_units)
-    if design.replicate_method == "JKn":
-        assert design.replicate_strata is not None
-        full, replicates = _full_and_replicates(design)
-        factor = np.where(full > 0, replicates / np.where(full > 0, full, 1.0), 1.0)
-        # A replicate without any weight leaves out nobody: the variance skips it
-        factor[:, ~(factor[design.weights > 0] > 0).any(axis=0)] = 1.0
-        lowest = factor.argmin(axis=1)
-        left_out = factor[np.arange(n_units), lowest] < 1.0 - 1e-3
-        column = np.where(left_out, lowest, np.abs(factor - 1.0).argmax(axis=1))
-        of_column = np.unique(design.replicate_strata, return_inverse=True)[1]
-        strata = of_column[column]
-        if design.replicate_rscales is not None:
-            n_h = np.bincount(of_column)[of_column]
-            relative = np.asarray(design.replicate_rscales) * n_h / np.maximum(n_h - 1, 1)
-            scale = relative[column]
-    alone = strata.max(initial=0) + 1 + np.arange(n_units)
-    return np.where(moved, strata, alone), np.where(moved, scale, 0.0)
+    from diff_diff.chaisemartin_dhaultfoeuille import _replicate_units
+
+    codes = np.full(len(design.weights), -1, dtype=np.int64)
+    rows = np.flatnonzero(design.weights > 0)
+    ratios, filled = _replicate_ratios(design)
+    moves = (ratios[np.ix_(rows, np.flatnonzero(filled))] - 1.0) / (1.0 - design.fay_rho)
+    if not moves.size:
+        return codes
+    # Units are compared within a replicate and relative to their values: start each at 1
+    shifted = np.zeros((len(codes), moves.shape[1]))
+    shifted[rows] = 1.0 + moves - moves.min(axis=0)
+    compared = dataclasses.replace(
+        design, replicate_weights=shifted, n_replicates=moves.shape[1], combined_weights=False
+    )
+    unit = _replicate_units(compared, rows, np.arange(len(rows)), design.weights[rows])[0]
+    codes[rows] = np.where(np.ptp(moves, axis=1) > 2e-3, unit, -1)
+    return codes
+
+
+def _replicate_strata(design: "ResolvedSurveyDesign") -> np.ndarray:
+    """The stratum of each unit. JKn: that of the replicate that leaves the unit out (the
+    lowest factor; if none is below 1, the one that changes it the most). Other methods name
+    no strata."""
+    if design.replicate_method != "JKn":
+        return np.zeros(len(design.weights), dtype=np.int64)
+    assert design.replicate_strata is not None
+    factor, filled = _replicate_ratios(design)
+    factor[:, ~filled] = 1.0  # leaves out nobody
+    lowest = factor.argmin(axis=1)
+    left_out = factor[np.arange(len(factor)), lowest] < 1.0 - 1e-3
+    column = np.where(left_out, lowest, np.abs(factor - 1.0).argmax(axis=1))
+    return np.asarray(np.unique(design.replicate_strata, return_inverse=True)[1][column])
 
 
 @dataclasses.dataclass(frozen=True)
@@ -327,7 +333,7 @@ class EstimatedWeights:
     blocks: np.ndarray
     #: The unit-level survey design, if any
     design: Optional["ResolvedSurveyDesign"] = None
-    #: Replicate weights: stratum and scale of each unit (:func:`_replicate_strata`)
+    #: Replicate weights: stratum of each unit, and whether a replicate moves it
     replicates: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
     @property
@@ -347,47 +353,83 @@ class EstimatedWeights:
         """
         if design_df == 0 or self.cells.isdisjoint(cells):
             return design_df
-        design = self.design
-        strata = None if design is None else design.strata
-        if self.replicates is not None:
-            strata = self.replicates[0]
-        cohort, block, stratum = (
-            np.unique(x, return_inverse=True)[1]
-            for x in (self.cohorts, self.blocks, self.cohorts * 0 if strata is None else strata)
-        )
-        totals, used = np.zeros((2, block.max() + 1, cohort.max() + 1))
-        np.add.at(totals, (block, cohort), psi)
+        cohort = np.unique(self.cohorts, return_inverse=True)[1]
+        block = np.unique(self.blocks, return_inverse=True)[1]
+        used = np.zeros((block.max() + 1, cohort.max() + 1))
         np.add.at(used, (block, cohort), psi != 0)
         first = np.unique(block, return_index=True)[1]
-        stratum = stratum[first]
         # A unit with several copies is that many blocks, each with an equal part of its total
         copies = np.ones(len(first)) if self.copies is None else self.copies[first]
-        totals /= np.maximum(copies, 1.0)[:, None]
-        size = np.bincount(stratum, copies)[stratum]
-        scale = size / np.maximum(size - 1.0, 1.0)
-        if design is not None and design.fpc is not None:
-            scale *= np.where(size > 1, 1.0 - size / design.fpc[first], 1.0)
         if self.replicates is not None:
-            scale *= self.replicates[1][first]
-        if design is not None and (design.lonely_psu != "adjust" or self.replicates is not None):
-            scale[size == 1] = 0.0
-        sums = pd.DataFrame(totals * copies[:, None]).groupby(stratum).transform("sum").to_numpy()
-        grand = copies @ totals / copies.sum()
-        totals -= np.where((size > 1)[:, None], sums / np.maximum(size, 1.0)[:, None], grand)
-        parts = (copies * scale * totals.sum(axis=1))[:, None] * totals
-        used[scale <= 0] = 0
+            stratum, moved = (x[first] for x in self.replicates)
+            used[~moved] = 0
+            of_cohort, of_stratum = self._replicate_shares(psi, cohort)
+        else:
+            stratum, scale, parts = self._taylor_shares(psi, cohort, block, first, copies)
+            used[scale <= 0] = 0
+            of_cohort, of_stratum = parts.sum(axis=0), np.bincount(stratum, parts.sum(axis=1))
 
         def satterthwaite(variances: np.ndarray, counts: np.ndarray) -> float:
             shares = np.maximum(variances, 0.0) / np.maximum(variances, 0.0).sum()
             return 1.0 / float(np.sum(shares**2 / np.maximum(counts - 1, 1)))
 
-        if not (np.isfinite(parts).all() and parts.sum() > 0):
+        if not (np.isfinite(of_cohort).all() and of_cohort.sum() > 0):
             return design_df  # no standard error either
-        by_cohort = satterthwaite(parts.sum(axis=0), copies @ (used > 0))
-        by_stratum = satterthwaite(
-            np.bincount(stratum, parts.sum(axis=1)), np.bincount(stratum, copies * used.any(axis=1))
-        )
+        counts = np.bincount(stratum, copies * used.any(axis=1), minlength=len(of_stratum))
+        by_cohort = satterthwaite(of_cohort, copies @ (used > 0))
+        by_stratum = satterthwaite(of_stratum, counts)
         return min(by_cohort, by_stratum, np.inf if design_df is None else design_df)
+
+    def _taylor_shares(
+        self,
+        psi: np.ndarray,
+        cohort: np.ndarray,
+        block: np.ndarray,
+        first: np.ndarray,
+        copies: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per block its stratum, the scale of its square, and its part of the variance by cohort."""
+        design = self.design
+        totals = np.zeros((len(first), cohort.max() + 1))
+        np.add.at(totals, (block, cohort), psi)
+        strata = np.zeros(len(psi)) if design is None or design.strata is None else design.strata
+        stratum = np.unique(strata, return_inverse=True)[1][first]
+        totals /= np.maximum(copies, 1.0)[:, None]
+        size = np.bincount(stratum, copies)[stratum]
+        scale = size / np.maximum(size - 1.0, 1.0)
+        if design is not None and design.fpc is not None:
+            scale *= np.where(size > 1, 1.0 - size / design.fpc[first], 1.0)
+        if design is not None and design.lonely_psu != "adjust":
+            scale[size == 1] = 0.0
+        sums = pd.DataFrame(totals * copies[:, None]).groupby(stratum).transform("sum").to_numpy()
+        grand = copies @ totals / copies.sum()
+        totals -= np.where((size > 1)[:, None], sums / np.maximum(size, 1.0)[:, None], grand)
+        return stratum, scale, (copies * scale * totals.sum(axis=1))[:, None] * totals
+
+    def _replicate_shares(
+        self, psi: np.ndarray, cohort: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The variance by cohort and by stratum, up to a common factor, from the terms of
+        ``compute_replicate_if_variance``: ``scale_r * (deviation of replicate r)**2``."""
+        from diff_diff.survey import _replicate_center, _replicate_term_factors
+
+        design = self.design
+        assert design is not None
+        by_cohort = np.zeros((len(psi), cohort.max() + 1))
+        by_cohort[np.arange(len(psi)), cohort] = psi / (np.abs(psi).max() or 1.0)
+        ratios, filled = _replicate_ratios(design)
+        estimates = ratios.T[filled] @ by_cohort
+        center = _replicate_center(estimates, design, filled, by_cohort.sum(axis=0))
+        deviations = estimates - center
+        scale = np.ones(len(deviations))
+        for factor in _replicate_term_factors(design, filled, design.n_replicates):
+            scale = scale * (factor / (np.max(factor, initial=0.0) or 1.0))
+        terms = (scale * deviations.sum(axis=1))[:, None] * deviations
+        strata = np.zeros(len(terms), dtype=np.int64)
+        if design.replicate_method == "JKn":
+            assert design.replicate_strata is not None
+            strata = np.unique(design.replicate_strata, return_inverse=True)[1][filled]
+        return terms.sum(axis=0), np.bincount(strata, terms.sum(axis=1))
 
 
 class _EfficientAggregationMixin:

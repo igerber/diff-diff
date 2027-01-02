@@ -514,8 +514,9 @@ class TestSamplingBlocks:
         one_cohort = dataclasses.replace(kit, cohorts=np.zeros(44))
         assert one_cohort.df(psi, [(4, 5)], np.inf) == pytest.approx(by_stratum, rel=1e-8)
 
+    @pytest.mark.parametrize("stratum_of_empty", [0, 1])
     @pytest.mark.parametrize("position", [0, 20, 44])
-    def test_jkn_replicate_without_weight_names_no_stratum(self, position):
+    def test_jkn_replicate_without_weight_changes_nothing(self, position, stratum_of_empty):
         """An empty replicate has no term in the variance, wherever its column is."""
         y, cohorts = _panel(((0, 44), (4, 44)))
         psu = np.arange(88) % 44
@@ -531,7 +532,9 @@ class TestSamplingBlocks:
             columns, strata, scales = replicates, of_column, (n_h - 1) / n_h
             if empty:
                 columns = np.insert(columns, position, 0.0, axis=1)
-                strata, scales = np.insert(strata, position, 1), np.insert(scales, position, 0.0)
+                strata, scales = np.insert(strata, position, stratum_of_empty), np.insert(
+                    scales, position, 0.0
+                )
             names = [f"r{k}" for k in range(columns.shape[1])]
             design = SurveyDesign(
                 weights="w",
@@ -545,21 +548,23 @@ class TestSamplingBlocks:
         without, added = fits
         assert without.df_inference < 4
         assert added.se == pytest.approx(without.se, rel=1e-8)
-        # n_h counts the empty column, which moves the df a little
-        assert added.df_inference == pytest.approx(without.df_inference, rel=0.02)
+        assert added.df_inference == pytest.approx(without.df_inference, rel=1e-8)
+        assert added.p_value == pytest.approx(without.p_value, rel=1e-8)
 
-    def test_fay_replicate_on_another_scale_keeps_the_psus(self):
-        """One calibrated replicate: its rescaled perturbations are far below -1."""
+    @pytest.mark.parametrize("rho", [0.5, 0.9, 0.9999])
+    @pytest.mark.parametrize("factor", [0.75, 0.0])
+    def test_fay_replicate_on_another_scale_keeps_the_psus(self, factor, rho):
+        """One calibrated or empty replicate: its rescaled perturbations are far below -1."""
         from scipy.linalg import hadamard
 
         y, cohorts = _panel(((0, 72), (4, 72)))
         psu = np.arange(144) // 3
         on = (hadamard(32)[:, 1:25][:, psu // 2].T > 0) == (psu[:, None] % 2 == 0)
-        replicates = np.where(on, 1.1, 0.9)
-        replicates[:, 5] *= 0.75
+        replicates = np.where(on, 2.0 - rho, rho)
+        replicates[:, 5] *= factor
         names = [f"r{k}" for k in range(32)]
         design = SurveyDesign(
-            weights="w", replicate_weights=names, replicate_method="Fay", fay_rho=0.9
+            weights="w", replicate_weights=names, replicate_method="Fay", fay_rho=rho
         )
         df = _frame(y, cohorts, w=np.ones(144), p=psu, **dict(zip(names, replicates.T)))
         res, clustered = _fit(df, survey_design=design), _fit(df, cluster="p")
@@ -604,6 +609,7 @@ class TestSamplingBlocks:
         psi = res.influence_functions[4, 5]
         changed = np.where(np.arange(60) >= 44, 5.0 * psi, psi)
         df_of = res.group_time_effects[4, 5]["df_used"]
+        assert not weights.replicates[1][44:].any() and weights.replicates[1][:44].all()
         assert weights.df(changed, [(4, 5)], np.inf) == pytest.approx(df_of, rel=1e-10)
 
     @pytest.mark.parametrize("fpc, scale", [(False, 1.0), (True, 1.0), (False, 0.9)])

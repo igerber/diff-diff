@@ -1792,9 +1792,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 if design is not None:  # only the PSUs that the variance uses, as for lone units
                     replicates = estimated_weights.replicates
                     in_variance = (
-                        variance_status(design) == SAMPLED
-                        if replicates is None
-                        else replicates[1] > 0
+                        variance_status(design) == SAMPLED if replicates is None else replicates[1]
                     )
                     counted = np.where(in_variance, design.weights, 0.0)
                 _warn_few_units(
