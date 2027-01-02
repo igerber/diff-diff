@@ -1067,7 +1067,7 @@ def _last_cohort_panel(
             stacklevel=3,
         )
 
-    panel = data[keep].copy()
+    panel = _input_boundary.take_rows(data, keep, unit).copy()
     name = _unused_name("_cohort", panel)
     # A later cohort holds rows with zero weight only
     panel[name] = panel[first_treat].mask(panel[first_treat] >= g_max, 0)
@@ -3077,8 +3077,11 @@ class SunAbraham(BaseEstimator):
 
             interaction_arrs = [df[c].values.astype(np.float64) for c in interaction_cols]
             cov_arrs = [df[c].values.astype(np.float64) for c in (covariates or [])]
+            units = df[unit]
+            if isinstance(units.dtype, pd.CategoricalDtype):
+                units = units.cat.remove_unused_categories()  # each would be a column of zeros
             unit_dummies = pd.get_dummies(
-                df[unit], prefix=f"_fe_{unit}", drop_first=True
+                units, prefix=f"_fe_{unit}", drop_first=True
             ).values.astype(np.float64)
             time_dummies = pd.get_dummies(
                 df[time], prefix=f"_fe_{time}", drop_first=True

@@ -19,3 +19,6 @@
   coincides with the treatment of a cohort, for example a second program that started at the same place
   and time, its effect can be reported as an effect of the treatment. The only warning gave the number of a
   dropped column. A new one names the covariate and the affected effects. The estimates do not change (#1452).
+- **`SunAbraham` with a categorical unit column**: categories without a row no longer count as dropped
+  columns with `vcov_type` `"classical"`, `"hc2"` or `"hc2_bm"`. They caused a rank warning, or an error
+  with `rank_deficient_action="error"`.

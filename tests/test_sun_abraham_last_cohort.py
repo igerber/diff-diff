@@ -331,6 +331,23 @@ class TestRefusedAndReported:
                     SunAbraham(control_group=LAST), data, survey_design=SurveyDesign(**design)
                 )
 
+    @pytest.mark.parametrize("vcov_type", ["hc1", "classical", "hc2", "hc2_bm"])
+    @pytest.mark.parametrize("group", [LAST, "never_treated"])
+    def test_categorical_units_without_a_used_row(self, group, vcov_type):
+        """Their labels are no columns of the regression."""
+        data = make_panel((3, 5, 7, 8) if group == LAST else (0, 3, 5))
+        late = data["unit"].isin([0, 1])
+        labelled = data.assign(unit=data["unit"].astype("category"))
+        keep = ~late | (data["time"] >= 8) if group == LAST else ~late
+        settings = dict(control_group=group, vcov_type=vcov_type, rank_deficient_action="error")
+        a, b = (quiet_fit(SunAbraham(**settings), frame[keep]) for frame in (data, labelled))
+        assert (a.att, a.n_treated_units, a.n_control_units) == (
+            b.att,
+            b.n_treated_units,
+            b.n_control_units,
+        )
+        assert a.se == pytest.approx(b.se, rel=1e-12)
+
     @pytest.mark.parametrize("cluster", [False, "unit_half", "labels"])
     def test_sampling_units_that_lose_all_rows(self, cluster):
         data = make_panel()
