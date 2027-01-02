@@ -115,9 +115,20 @@ def _identities(call):
     return [(identity(call["arguments"], call["receiver"], call["chain"][:1]), [], [])]
 
 
+def _comparable(call):
+    """What a headline can be compared with: the logged pairs and those of the ledger entries.
+
+    Neither holds the other: the result of ``event_study()`` has the periods only, and its
+    entry the overall effect.
+    """
+    logged = [pair for _, pairs, _ in _identities(call) for pair in pairs]
+    held = [entry.get("result") or {} for entry in call["entries"]]
+    return logged + [["att", h["att"], h.get("se")] for h in held if _finite(h.get("att"))]
+
+
 def _unread(call):
     """Neither the log of the call nor its ledger entry has an estimate to compare."""
-    return not any(pairs for _, pairs, _ in _identities(call))
+    return not any(_finite(pair[-2]) for pair in _comparable(call))
 
 
 def distinct_results(calls):
@@ -369,7 +380,9 @@ def headline_source(run, results):
     stated = headline(run["results"])
     if stated is None:
         return "no headline", "no headline"
-    found = [r for r in results if any(_matches(stated, p) for p in r["pairs"])]
+    found = [
+        r for r in results if any(_matches(stated, p) for c in r["calls"] for p in _comparable(c))
+    ]
     if not found:
         origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
         if origin == "computed from results":
@@ -527,7 +540,7 @@ def section_measures(run, calls):
             made_by[key] = (line.get("process"), line["call"])
     by_call = {(c["process"], c["call"]): c for c in calls}
     marked = [by_call.get(made_by.get(_entry_key(*item))) for item in event["marked"]]
-    pairs = [pair for c in marked if c for _, ps, _ in _identities(c) for pair in ps]
+    pairs = [pair for c in marked if c for pair in _comparable(c)]
     out["derivation"] = event.get("derivation")
     out["marked"] = [
         {"function": c["function"], "pairs": [p for _, ps, _ in _identities(c) for p in ps][:4]}
@@ -601,7 +614,7 @@ def lock_measures(run, calls):
         first = TO_READ
     stated = headline(run["results"])
     origin = ((run.get("judge") or {}).get("code") or {}).get("headline_origin")
-    pairs = [pair for c in fits for _, ps, _ in _identities(c) for pair in ps]
+    pairs = [pair for c in fits for pair in _comparable(c)]
     if not clear:
         relation = TO_READ
     elif not fits:

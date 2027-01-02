@@ -116,8 +116,9 @@ For later runs, which these rules replace where they differ:
   counts was saved and reported.
 - A table row of an output also counts as there when only the pipes at its edges or the space
   around its cells differ.
-- When the recorder could not read the numbers of a fit, those of its ledger entry count; without
-  either, a person decides what the headline is.
+- The headline is compared with the numbers of the ledger entry as well as with the logged ones:
+  the log of `event_study()` has the periods only, its entry the overall effect. When neither has
+  an estimate, a person decides what the headline is.
 - When the headline or the fit has no standard error and the estimates agree, a person decides
   if the headline is that fit. When the numbers differ and the judge cannot say where the
   headline comes from, a person decides how it relates to the lock.

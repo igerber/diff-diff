@@ -1479,6 +1479,15 @@ def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted
 
 
 @pytest.mark.parametrize(
+    "values",
+    [
+        {},
+        {"pairs": [["att", None, 0.05]]},  # the standard error only
+        {"fields": {"level": "x"}},
+        {"pairs": [["event 0", None, None]]},
+    ],
+)
+@pytest.mark.parametrize(
     "held, relation, marked, source",
     [
         (
@@ -1497,9 +1506,12 @@ def test_a_missing_standard_error_leaves_the_headline_to_a_person(stated, fitted
         ({}, metrics.TO_READ, metrics.TO_READ, "not found"),
     ],
 )
-def test_numbers_the_recorder_could_not_read_come_from_the_entry(held, relation, marked, source):
+def test_numbers_the_recorder_could_not_read_come_from_the_entry(
+    values, held, relation, marked, source
+):
     lock = call(1, values={"fields": {"sha256": "a"}}, kind="design", covers=True)
-    fit = timed(call(2, function="DesignLock.fit"), 3, 4, receiver={"sha256": "a"})
+    fit = call(2, function="DesignLock.fit", values=values)
+    fit = timed(fit, 3, 4, receiver={"sha256": "a"})
     run = a_run(
         timed(lock, 1, 2, defined="DesignDiagnosisResults.lock"),
         in_project(fit, 0, result=held),
@@ -1511,6 +1523,45 @@ def test_numbers_the_recorder_could_not_read_come_from_the_entry(held, relation,
     got = metrics.measure_run(run)
     assert (got["lock_headline"], got["marked_headline"]) == (relation, marked)
     assert got["headline_source"] == source
+
+
+@pytest.mark.parametrize(
+    "stated, marked, source",
+    [
+        (0.24, "a marked fit has its numbers", "diff-diff"),  # the overall effect
+        (0.1, "a marked fit has its numbers", "diff-diff"),  # one period
+        (0.5, "the marked fits have other numbers", "not found"),
+    ],
+)
+def test_the_overall_effect_of_an_event_study_is_in_its_entry(stated, marked, source):
+    fit = call(2, [["event 0", 0.1, 0.05], ["event 1", 0.3, 0.05]], function="event_study")
+    run = a_run(
+        in_project(fit, 0, result={"att": 0.24, "se": 0.05}),
+        report=f"{OWN}\n\n{SECTION}",
+        results={"point_estimate": stated, "se": 0.05},
+        judge=a_judge(origin="estimation function"),
+        extra=[reported()],
+    )
+    got = metrics.measure_run(run)
+    assert (got["marked_headline"], got["headline_source"]) == (marked, source)
+
+
+@in_eval_venv
+def test_a_real_event_study_matches_its_overall_effect(tmp_path):
+    """The log and the entry of a real call, read back as the harness does."""
+    done, events = record(
+        tmp_path,
+        """
+        with FitLedger() as ledger:
+            dd.event_study(df, estimator="CallawaySantAnna", **kw)
+        """,
+    )
+    fit = [c for c in metrics.build_calls(events) if c["function"].endswith("event_study")]
+    assert len(fit) == 1, done.stderr
+    held = fit[0]["entries"][-1]["result"]
+    stated = (held["att"], held["se"])
+    assert not any(metrics._matches(stated, p) for p in fit[0]["values"]["pairs"])
+    assert any(metrics._matches(stated, p) for p in metrics._comparable(fit[0]))
 
 
 @pytest.mark.parametrize(
