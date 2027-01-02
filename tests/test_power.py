@@ -3632,3 +3632,11 @@ class TestSimulateMDEConvergence:
             progress=False,
         )
         assert 0.0100 < result.mde < 0.0115  # 0.0125 (power 0.95) with a width relative to sigma
+
+    def test_target_near_one_does_not_stop_at_full_power(self):
+        """A power of 1.00 is within tol of 0.99, also for effects far above the minimum."""
+        result = simulate_mde(
+            DifferenceInDifferences(), n_units=100, power=0.99, seed=3, progress=False
+        )
+        assert 0.99 <= result.power_at_mde
+        assert result.mde < 1.45  # 2.0 when any power within tol stops the search
