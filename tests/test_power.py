@@ -3653,3 +3653,12 @@ class TestSimulateMDEConvergence:
         tested = [step["effect_size"] for step in result.search_path]
         below = max(effect for effect in tested if effect < result.mde)
         assert result.mde - below < 0.02 * result.mde
+
+    def test_warns_when_the_steps_run_out(self):
+        kwargs = dict(n_units=100, effect_range=(0.0, 1000.0), n_simulations=20, seed=3)
+        with pytest.warns(UserWarning, match="stopped after max_steps=3 steps") as caught:
+            result = simulate_mde(
+                DifferenceInDifferences(), max_steps=3, progress=False, **kwargs
+            )
+        assert result.mde == 125.0
+        assert sum("max_steps" in str(w.message) for w in caught) == 1
