@@ -83,7 +83,7 @@ Plug-in (eq. 6) and the feasible conservative estimator (eq. 7):
         ε̃_it = Y_it − A'_it λ̂*_i − X'_it δ̂* − D_it τ̃_it             ... (7)
 ```
 - For **untreated** obs, `ε̃_it = ε̂_it` (the Step-1 residual). For **treated** obs, the trivial residual `ε̂_it ≡ 0` (perfect fit) is replaced by the auxiliary-model residual using `τ̃_it`.
-- **Asymptotically conservative:** `‖v‖_H^{−2}(σ̂²_w − σ²_w − σ²_τ) →_p 0`, where `σ²_τ = Σ_i(Σ_{t:D_it=1} v_it(τ_it − τ̄_it))² ≥ 0`. **Exact** (`σ²_τ=0`) iff the auxiliary model is correct (`τ̄_it = τ_it`).
+- **Asymptotically conservative:** `‖v‖_H^{−2}(σ̂²_w − σ²_w − σ²_τ) →_p 0`, where `σ²_τ = Σ_i(Σ_{t:D_it=1} v_it(τ_it − τ̄_it))² ≥ 0`. **Exact** (`σ²_τ=0`) if the auxiliary model is correct (`τ̄_it = τ_it`; Theorem 3, p. 3272). This is not necessary: its weighted errors are summed within a unit before they are squared, so they can cancel (the data do not show whether they do, see the next point).
 - Exact estimation of `σ²_w` is impossible under unrestricted heterogeneity (cannot separate `τ_it` from `ε_it`; cf. Kline et al. 2020, Lemma 1) — hence the conservative auxiliary-model device, following de Chaisemartin & D'Haultfœuille (2020).
 - Extends directly to **variance–covariance matrices** for vector-valued estimands (e.g. ATTs at multiple horizons).
 
@@ -110,7 +110,7 @@ Test  γ = 0  via heteroskedasticity- and cluster-robust Wald test.
 
 *Edge cases:*
 - **No never-treated units (Proposition 5, p. 3266):** with `H̄ = max_i E_i − min_i E_i`, any non-negative-weighted sum of effects over `K_it ≥ H̄` is **not identified** by Assumptions 1–2. Robust estimators are computed only for identified estimands → refuse-to-estimate (the library sets such horizons to NaN with a warning). Note (fn 20): *differences* across long horizons (e.g. `τ_A4 − τ_B4`) can still be identified.
-- **Fully dynamic spec under-identification (Proposition 1, p. 3262):** without never-treated units, only a *linear* trend in `{τ_h}` is unidentified (`{τ_h + κ(h+1)}` fits equally well); non-linear paths are identified. Packages that silently drop a lead/period indicator can manufacture a spurious trend.
+- **Fully dynamic spec under-identification (Proposition 1, p. 3262):** without never-treated units, only a *linear* trend in `{τ_h}` is unidentified in typical cases (`{τ_h + κ(h+1)}` fits equally well, p. 3263). Treatment at periodic intervals creates additional collinearity (footnote 15, p. 3264). For example, an alternating pattern in event time is also unidentified when all cohorts adopt in even years. Packages that silently drop a lead/period indicator can manufacture a spurious trend.
 - **Negative weighting (Props. 2–4):** static estimand `τ^static = Σ w^static_it τ_it`, weights sum to 1 but can be negative ("forbidden comparisons"); no negative weighting iff `N*₁ ≥ N*₀` (Prop. 4).
 - **Always-treated units:** no untreated reference periods ⇒ implicitly excluded by the spanning condition (not separately treated in the main text).
 - **Incidental parameters:** `λ_i` not consistently estimable in short panels, but `τ̂_w` is still consistent (averages over units) and the cluster-robust variance does not require consistent `λ̂_i` (Stock & Watson 2008).
