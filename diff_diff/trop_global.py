@@ -1150,7 +1150,8 @@ class TROPGlobalMixin:
         Rao-Wu rescaled bootstrap for global method with full survey design.
 
         Instead of physically resampling units, each iteration generates
-        rescaled observation weights (Rao, Wu & Yue 1992, Eq. 3.4).
+        rescaled observation weights (Rao, Wu & Yue 1992, Eq. 3.4; with an FPC
+        also the factor of Rao & Wu 1984, Eq. 4.1).
         Cross-classifies survey strata with treatment group to preserve
         the stratified resampling structure.
 

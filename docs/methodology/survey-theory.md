@@ -362,9 +362,9 @@ resampling / permutation-style allocators tailored to each method's role:
 
 - **TROP** uses Rao-Wu rescaled bootstrap at the PSU level. Per-observation
   treatment effects (tau_it) are deterministic given the data and do not
-  depend on survey weights, so the Rao-Wu path precomputes tau values once
-  and only varies the ATT aggregation weights across draws (see REGISTRY.md
-  for the documented optimization).
+  depend on survey weights. Each draw solves the model again on the original
+  panel at the selected tuning parameters, with the same tau values, and the
+  rescaled weights enter only their average, the ATT (see REGISTRY.md).
 - **SyntheticDiD** supports all three variance methods under full
   strata/PSU/FPC designs. ``bootstrap`` uses hybrid pairs-bootstrap + Rao-Wu
   rescaling composed with a weighted Frank-Wolfe kernel (each draw re-runs
@@ -809,7 +809,8 @@ Two bootstrap strategies interact with survey designs:
 - **Rao-Wu rescaled bootstrap** (SunAbraham, TROP): Draws PSUs
   with replacement within strata and rescales observation weights (Rao, Wu &
   Yue 1992, Eq. 3.4; with the FPC factor of Rao & Wu 1984, Eq. 4.1). Each draw
-  re-runs the full estimator on the resampled data.
+  fits the original panel again: SunAbraham with the rescaled weights in the
+  regression, TROP with them in the average of the treatment effects only.
 - **Hybrid pairs-bootstrap + Rao-Wu rescaling** (SyntheticDiD, PR #355):
   SDID's full-design bootstrap is NOT a standalone Rao-Wu bootstrap. Each
   draw first performs the unit-level pairs-bootstrap resampling that
