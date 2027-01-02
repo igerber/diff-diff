@@ -3,7 +3,7 @@
   design.** Its draws ignored strata, `fpc` and `lonely_psu`. They now come from the generator that the
   other estimators use, so the bootstrap standard error of every effect is the analytical survey
   standard error up to simulation error, with the same degrees of freedom. Estimates, fits without
-  a survey design and fits with `n_bootstrap=0` do not change. All bootstrap standard errors, p-values, intervals and
+  a survey design (but see the last point) and fits with `n_bootstrap=0` do not change. All bootstrap standard errors, p-values, intervals and
   bands of survey fits do, also because the random draws differ:
   - With `fpc` they shrink by `sqrt(1 - n / N)` in each stratum. In simulated samples of half the
     PSUs the standard error was 1.36 times the sampling standard deviation, now 0.99 times.
@@ -18,3 +18,6 @@
     zero to `delta` and to the cumulated effects of `trends_linear`.
   - The warnings that the bootstrap ignores `fpc`, and that it may cover less than linearization when
     PSUs are larger than groups, are gone.
+  - Without a survey design one case changes: with so few draws that all of them are equal, an effect
+    that uses the leave-one-group-out variance has no bootstrap standard error, with a warning. It was
+    zero up to rounding.
