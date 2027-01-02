@@ -59,8 +59,10 @@ from diff_diff.staggered_jackknife import (
     few_treated_event_study_message,
     few_treated_group_message,
     loo_effects_frame,
+    predates_cohort_weights,
+    total_jackknife_se,
 )
-from diff_diff.utils import RoundingScreen
+from diff_diff.utils import RoundingScreen, safe_inference
 
 
 def drop_withheld_horizons(
@@ -408,11 +410,12 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 "not have one."
             )
         # Per-level bootstrap policy (v4-design section 6, converged with row
-        # M-027): 'simple' and 'total' are bit-exact RELAYS of the stored
-        # overall inference - faithful under any inference regime, bootstrap
-        # included (every SE branch is homogeneous of degree 1 in the x C
-        # scaling) - so they dispatch BEFORE the bootstrap machinery. The
-        # RECOMPUTE levels below REPLAY the fit-time multiplier bootstrap on
+        # M-027): 'simple' is a bit-exact RELAY of the stored overall
+        # inference, faithful under any inference regime, and so is 'total'
+        # where every kept cell uses its whole cohort (each SE branch is
+        # homogeneous of degree 1 in the x C scaling). Both dispatch BEFORE the
+        # bootstrap machinery. The RECOMPUTE levels below, and 'total' where
+        # cells miss treated units, REPLAY the fit-time multiplier bootstrap on
         # bootstrapped fits (kit-retained RNG state; fail-closed only for
         # legacy pickles without the state and cross-backend artifacts).
         if level == "simple":
@@ -422,7 +425,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         # Cluster-jackknife fits carry their delete-one replicates on the
         # kit; the recompute levels below form their inference from them.
         # ``getattr``: a kit pickled before the field existed has none.
-        jackknife = getattr(kit, "jackknife", None)
+        jackknife = self._jackknife_payload(kit, level)
 
         # Shallow copy: shares every array (no data is duplicated) but gives the
         # aggregators a scratch dict to memoize `_agg_cache` into, so the kit
@@ -474,44 +477,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         # draws would retain matrices the kit design deliberately avoids).
         boot_replay: Optional[CSBootstrapResults] = None
         if self.bootstrap_results is not None:
-            spec = getattr(kit, "bootstrap", None)
-            if spec is None or getattr(spec, "bitgen_state", None) is None:
-                raise NotImplementedError(
-                    f"aggregate({level!r}) on this bootstrapped fit needs the "
-                    "fit-time bootstrap replay state, which this result "
-                    "predates - refit to enable the percentile-bootstrap "
-                    "replay. aggregate('simple') and, where supported, "
-                    "aggregate('total') relay the stored bootstrap inference "
-                    "and remain available."
-                )
-            current_backend = effective_weight_backend()
-            if spec.backend not in ("portable", current_backend):
-                # A different weight backend regenerates a DIFFERENT
-                # multiplier-weight matrix from the same bit-generator state
-                # (Rust row-seeds absolutely from one base seed; NumPy
-                # consumes the PCG64 stream), so replaying here would
-                # silently desynchronize from this artifact's stored
-                # 'simple'/'total' relay inference. "portable"-stamped
-                # artifacts (backend-independent generation branches) replay
-                # anywhere.
-                raise NotImplementedError(
-                    f"aggregate({level!r}) cannot replay this bootstrapped "
-                    f"fit here: its multiplier bootstrap was generated under "
-                    f"the {spec.backend!r} weight backend, but the current "
-                    f"backend is {current_backend!r}, and the two produce "
-                    "different draws from the same RNG state. Re-fit under "
-                    "the current backend, or restore the original one (the "
-                    "DIFF_DIFF_BACKEND environment variable / the Rust "
-                    "extension install)."
-                )
-            check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
-            host = _KitBootstrapAggregator(
-                kit.alpha,
-                kit.anticipation,
-                spec.n_bootstrap,
-                spec.weight_type,
-                bootstrap_label=kit.bookkeeping.get("bootstrap_label", "CallawaySantAnna"),
-            )
+            host, spec = self._bootstrap_replay_host(kit, level)
             boot_replay = host._run_multiplier_bootstrap(
                 group_time_effects=self.group_time_effects,
                 influence_func_info=kit.influence,
@@ -635,6 +601,62 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         setattr(surface, SUPPORT_ATTR, support)
         return surface
 
+    @staticmethod
+    def _jackknife_payload(kit: Any, level: str) -> Any:
+        """The kit's delete-one replicates, or ``None`` on a fit without a jackknife.
+
+        ``getattr``: a kit pickled before the field existed has none.
+        """
+        jackknife = getattr(kit, "jackknife", None)
+        if jackknife is not None and predates_cohort_weights(jackknife):
+            raise NotImplementedError(
+                f"aggregate({level!r}) cannot use this cluster-jackknife fit: it was saved "
+                "by an older diff-diff whose delete-one samples do not hold the cohort "
+                "sizes that the averages weight by. Refit to use it."
+            )
+        return jackknife
+
+    @staticmethod
+    def _bootstrap_replay_host(kit: Any, level: str) -> Tuple[_KitBootstrapAggregator, Any]:
+        """What reruns the fit-time multiplier bootstrap, or an error saying why it cannot."""
+        spec = getattr(kit, "bootstrap", None)
+        if spec is None or getattr(spec, "bitgen_state", None) is None:
+            raise NotImplementedError(
+                f"aggregate({level!r}) on this bootstrapped fit needs the "
+                "fit-time bootstrap replay state, which this result "
+                "predates - refit to enable the percentile-bootstrap "
+                "replay. aggregate('simple') relays the stored bootstrap "
+                "inference and remains available."
+            )
+        current_backend = effective_weight_backend()
+        if spec.backend not in ("portable", current_backend):
+            # A different weight backend regenerates a DIFFERENT
+            # multiplier-weight matrix from the same bit-generator state
+            # (Rust row-seeds absolutely from one base seed; NumPy
+            # consumes the PCG64 stream), so replaying here would
+            # silently desynchronize from this artifact's stored
+            # inference. "portable"-stamped artifacts
+            # (backend-independent generation branches) replay anywhere.
+            raise NotImplementedError(
+                f"aggregate({level!r}) cannot replay this bootstrapped "
+                f"fit here: its multiplier bootstrap was generated under "
+                f"the {spec.backend!r} weight backend, but the current "
+                f"backend is {current_backend!r}, and the two produce "
+                "different draws from the same RNG state. Re-fit under "
+                "the current backend, or restore the original one (the "
+                "DIFF_DIFF_BACKEND environment variable / the Rust "
+                "extension install)."
+            )
+        check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
+        host = _KitBootstrapAggregator(
+            kit.alpha,
+            kit.anticipation,
+            spec.n_bootstrap,
+            spec.weight_type,
+            bootstrap_label=kit.bookkeeping.get("bootstrap_label", "CallawaySantAnna"),
+        )
+        return host, spec
+
     def _aggregate_simple_result(self, kit: Any) -> AggregationResult:
         """The overall ATT as a one-row table.
 
@@ -682,14 +704,15 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
     def _aggregate_total_result(self, kit: Any) -> AggregationResult:
         """The estimator-owned total incremental outcome as a one-row table.
 
-        Exact relay ``C x overall`` CONDITIONAL on the realized aggregation
-        mass, where ``C`` is the complete-case treated-observation support
-        the fit's own simple aggregation used (``_cs_total_mass``). Fails
-        closed - with the reason - on the routings where that mass is not a
-        complete-case count: repeated-cross-section routing, declared
-        ``survey_design=`` fits, and bare-``cluster=`` fits whose cohort-mass
-        weighting diverges from the complete-case count (incomplete treated
-        cells). See the REGISTRY CS post-fit ``aggregate('total')`` Note.
+        ``C x a``, CONDITIONAL on ``C``: the number of treated rows the kept
+        cells use, times the average of those cells weighted by ``n_treated``.
+        Where every kept cell uses its whole cohort, ``a`` is the overall ATT
+        and the row is an exact relay. Otherwise (units missing in some
+        periods) the overall ATT weights cells by cohort size instead, and
+        ``a`` gets inference of its own (``_total_from_cells``). Fails closed,
+        with the reason, on repeated-cross-section routing and on declared
+        ``survey_design=`` fits. See the REGISTRY CS post-fit
+        ``aggregate('total')`` Note.
         """
         bk = kit.bookkeeping
         # Gate 1 - RC routing. Checked FIRST: a fit that is both
@@ -726,81 +749,99 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 "weight scale differs by design family). For an unweighted clustered fit, cluster= "
                 "(without survey_design) supports totals."
             )
-        ci = self.conf_int or (np.nan, np.nan)
+        cells = [
+            (g, t, effect, n_treated)
+            for g, t, effect, n_treated in cells
+            if t >= g - kit.anticipation and np.isfinite(effect)
+        ]
+        mass = float(np.sum([n for *_, n in cells])) if cells else np.nan
+        jackknife = self._jackknife_payload(kit, "total")
+        masses = fixed_cohort_agg_weights(bk) or {}
+        # Never a relay on a jackknife fit: leaving a cluster out can make a skipped
+        # cell estimable with only part of its cohort.
+        if not cells or (jackknife is None and all(masses.get(g, n) == n for g, _, _, n in cells)):
+            row = (self.att, self.se, self.t_stat, self.p_value, self.conf_int or (np.nan, np.nan))
+        else:
+            row = self._total_from_cells(kit, cells, jackknife)
+        att, se, t_stat, p_value, ci = row
         return build_total_relay_row(
-            mass=self._cs_total_mass(kit),
-            att=self.att,
-            se=self.se,
-            t_stat=self.t_stat,
-            p_value=self.p_value,
+            mass=mass,
+            att=att,
+            se=se,
+            t_stat=t_stat,
+            p_value=p_value,
             conf_int=ci,
             df=(np.nan if self.bootstrap_results is not None else resolve_inference_df(self)),
             alpha=self.alpha,
             estimator=type(self).__name__.replace("Results", ""),
         )
 
-    def _cs_total_mass(self, kit: Any) -> float:
-        """The realized simple-aggregation mass ``C``, from kit snapshots.
+    def _total_from_cells(
+        self, kit: Any, cells: List[Tuple[Any, Any, float, float]], jackknife: Any
+    ) -> Tuple[float, float, float, float, Tuple[float, float]]:
+        """Estimate and inference of the cell average weighted by ``n_treated``.
 
-        Replays ``_aggregate_simple``'s cell selection verbatim
-        (staggered_aggregation.py: anticipation filter first, finite-effect
-        mask second, weight = cohort mass where ``fixed_cohort_agg_weights``
-        provides one else per-cell complete-case ``n_treated``, pairwise
-        ``np.sum``) over the immutable ``agg_gt_cells`` fit-time snapshot -
-        never the mutable public ``group_time_effects``. The ``agg_weight``
-        fallback of the source is deliberately absent: that field exists
-        only on RC-routed cells, which the RC gate excludes, and the 4-tuple
-        snapshot does not carry it.
-
-        On admitted fits the cohort-mass branch (bare-``cluster=``: the
-        synthesized all-ones design makes each cohort mass the integer
-        cohort size) must COINCIDE with the complete-case count - when kept
-        cells have incomplete treated support the two disagree (the same
-        overcount that keeps RC routings gated) and this raises rather than
-        publishing an ambiguous mass. Empty post set or all-NaN effects
-        return NaN WITHOUT re-emitting the fit-time UserWarnings (the
-        RELAY-level no-re-warn convention - the NaN row is the signal; the
-        RECOMPUTE levels' bootstrap replay re-emits by design).
+        ``cells`` are the kept ``(g, t, effect, n_treated)`` of the fit-time
+        snapshot, so an edit of the public results moves nothing. Inference is
+        of the fit's own kind: jackknife, replayed bootstrap or analytical.
         """
-        bk = kit.bookkeeping
-        # TRAP: never bk["agg_total_weight"] - that is the RC all-units WIF
-        # mass, not the kept-cell simple mass.
-        masses = fixed_cohort_agg_weights(bk)
-        effects_list: List[float] = []
-        weights_list: List[float] = []
-        complete_case: List[float] = []
-        for g, t, effect, n_treated in bk["agg_gt_cells"]:
-            if t < g - kit.anticipation:
-                continue
-            effects_list.append(effect)
-            if masses is not None and g in masses:
-                weights_list.append(masses[g])
-            else:
-                weights_list.append(n_treated)
-            complete_case.append(n_treated)
-        if not effects_list:
-            return float(np.nan)
-        effects = np.array(effects_list, dtype=float)
-        weights = np.array(weights_list, dtype=float)
-        cc = np.array(complete_case, dtype=float)
-        finite_mask = np.isfinite(effects)
-        if not np.all(finite_mask):
-            weights = weights[finite_mask]
-            cc = cc[finite_mask]
-        if len(weights) == 0:
-            return float(np.nan)
-        total_weight = float(np.sum(weights))
-        # Coincidence guard - only meaningful when a finite mass exists and
-        # the cohort-mass branch was taken.
-        if masses is not None and np.isfinite(total_weight) and total_weight != float(np.sum(cc)):
-            raise NotImplementedError(
-                "aggregate('total') is not available on this fit: the "
-                "cohort-mass weighting (from cluster=) counts full cohorts "
-                "per period, but some kept cells have incomplete treated "
-                "support, so the realized aggregation mass and the "
-                "complete-case treated-observation count disagree."
+        n = np.array([cell[3] for cell in cells], dtype=float)
+        effects = np.array([cell[2] for cell in cells], dtype=float)
+        mass = float(np.sum(n))
+        att = float(np.sum(n * effects) / mass)
+        scale = kit.bookkeeping.get("outcome_scale")
+        label = ("overall", None)
+
+        if jackknife is not None:
+            screen = RoundingScreen(scale)
+            se = total_jackknife_se(jackknife, att, kit.anticipation)
+            se = float(screen.se([se], [label])[0])
+            t_stat, p_value, ci = safe_inference(
+                att, se, alpha=kit.alpha, df=jackknife.n_replicates - 1
             )
-        return total_weight
+        else:
+            # Influence of the average on its cells, and of each unit's own
+            # contribution to the weights: a cell weighs one per treated unit it uses.
+            psi = np.zeros(int(kit.bookkeeping["canonical_size"]))
+            for g, t, effect, n_cell in cells:
+                info = kit.influence[(g, t)]
+                psi[info["treated_idx"]] += (n_cell * info["treated_inf"] + effect - att) / mass
+                psi[info["control_idx"]] += n_cell * info["control_inf"] / mass
+            # The fit has already warned about these.
+            lone = lone_treated("overall", {None: [(g, t) for g, t, *_ in cells]}, kit.influence)
+            screen = RoundingScreen(scale, lone=lone)
+            precomputed = dict(kit.bookkeeping)
+            if self.bootstrap_results is not None:
+                host, spec = self._bootstrap_replay_host(kit, "total")
+                replay = host._run_multiplier_bootstrap(
+                    group_time_effects={},
+                    influence_func_info={},
+                    aggregate=None,
+                    balance_e=None,
+                    treatment_groups=self.groups,
+                    time_periods=self.time_periods,
+                    precomputed=precomputed,
+                    cband=kit.cband,
+                    _replay_bitgen_state=spec.bitgen_state,
+                    rounding_screen=screen,
+                    overall_override=(att, psi),
+                )
+                se, p_value = replay.overall_att_se, replay.overall_att_p_value
+                ci = replay.overall_att_ci
+                t_stat = safe_inference(att, se, alpha=kit.alpha)[0]
+            else:
+                # A cell whose variance is withheld has NaN influence.
+                se = float(np.nan)
+                if np.all(np.isfinite(psi)):
+                    agg = _KitAggregator(kit.alpha, kit.anticipation)
+                    se = float(agg._se_from_psi(psi, precomputed)[0])
+                se = float(screen.se([se], [label])[0])
+                t_stat, p_value, ci = safe_inference(
+                    att, se, alpha=kit.alpha, df=resolve_inference_df(self)
+                )
+        screen.withheld = [("total", None) for found in screen.withheld if found == label]
+        screen.warn(type(self).__name__.replace("Results", ""), ("total",))
+        return att, se, t_stat, p_value, ci
 
     def _group_effects_to_aggregation(
         self, effects: Dict[Any, Dict[str, Any]], kit: Any

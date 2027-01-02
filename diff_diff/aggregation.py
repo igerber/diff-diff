@@ -609,8 +609,8 @@ class JackknifeReplicates:
         "is_reference"]}}`` - exactly the keys point aggregation reads.
     cohort_masses : tuple
         Per replicate, the fixed cohort aggregation masses of that refit
-        (``fixed_cohort_agg_weights``), or ``None`` when the refit weights by
-        each cell's own count.
+        (``fixed_cohort_agg_weights``); ``None`` when the refit failed, and in
+        fits saved before every route weighted by them.
     n_cells : tuple of int
         Number of cells with a finite effect in each replicate.
     changed : tuple of bool
@@ -730,8 +730,8 @@ def check_replay_multiplier_scheme(spec: Any, resolved_survey: Any, level: str) 
         "or clustered fit: it was saved by an older diff-diff whose multiplier "
         "bootstrap did not center the multipliers (within strata), so a replay "
         "here would pair new draws with the stored fit-time inference. Refit "
-        "to enable the post-fit replay. aggregate('simple') and, where "
-        "supported, aggregate('total') relay the stored inference."
+        "to enable the post-fit replay. aggregate('simple') relays the stored "
+        "inference, and so does aggregate('total') where it is a relay."
     )
 
 

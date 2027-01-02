@@ -1020,14 +1020,14 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         ``agg_cohort_masses`` is deliberately NOT set: under unique row IDs
         the aggregation cache's bincount fallback yields exactly the fixed
         per-cohort row masses (never-treated included, denominator = n_obs),
-        so the WIF pg basis is already the fixed-cohort-mass one and the
-        per-cell ``agg_weight`` (from ``rcs_cohort_masses``, int-keyed by the
-        canonical labels) aligns the point-estimate weights with it.
+        so the WIF pg basis is already the fixed-cohort-mass one, and
+        ``fixed_cohort_agg_weights`` counts the same rows for the
+        point-estimate weights.
         Supplying the key would be a numeric no-op that routes lookups
         through float()-keyed dict access, where distinct int64 cohorts
         above 2**53 (admissible through 2**62 by the label pipeline)
-        collide. That rationale HOLDS under survey too: the survey branches
-        of ``fixed_cohort_agg_weights`` (native-key dict) and
+        collide. That rationale HOLDS under survey too:
+        ``fixed_cohort_agg_weights`` (native-key dict) and
         ``_get_agg_cache`` (bincount) are collision-free, so survey cohort
         masses flow without ``agg_cohort_masses``. ``obs_per_unit`` stays
         omitted (true RCS is one row per unit — a non-None obs_per_unit
@@ -1035,8 +1035,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         sampling units, so ``resolved_survey_unit`` is the per-obs design
         itself (CS RCS precedent) and ``survey_weights`` are the per-obs
         weights; ``rcs_cohort_masses`` stays unweighted (the per-cell
-        ``agg_weight`` becomes an inert fallback — survey masses win in
-        the aggregation cache).
+        ``agg_weight`` is an inert fallback).
         """
         n_obs = len(df)
         unit_cohorts = df[first_treat].to_numpy()
@@ -2563,10 +2562,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             "p_value": p_value,
             "conf_int": conf_int,
             # DISPLAY counts: pooled two-period valid rows. Aggregation
-            # weights come from agg_weight below (fixed cohort row mass, the
-            # CS-RCS convention; an inert fallback under survey — the
-            # aggregation cache's survey cohort masses win) — never from
-            # these counts.
+            # weights are the fixed cohort masses (fixed_cohort_agg_weights;
+            # agg_weight below is its inert fallback) — never these counts.
             "n_treated": n_treated,
             "n_control": n_control,
             "skip_reason": None,
@@ -3087,15 +3084,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # the sole user-visible trace). Accumulated per cell during the
         # estimation loop — no second O(n_units x n_cells) sweep.
         if dropped_units:
-            _has_design = precomputed.get("resolved_survey_unit") is not None
             if self.panel:
-                _weighting_note = (
-                    "(survey/cluster fits: point and aggregation weights both "
-                    "use cohort masses — see REGISTRY.md)"
-                    if _has_design
-                    else "(point weights use per-cell valid counts; aggregation "
-                    "cohort masses use full cohorts — see REGISTRY.md)"
-                )
+                _weighting_note = "(averages weight each cell by its full cohort — see REGISTRY.md)"
                 _bc_note = (
                     ", a non-finite bad control at the cell's base period or at t, "
                     "a non-finite bad-control covariate at the base period"

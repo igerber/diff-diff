@@ -301,7 +301,8 @@ and a bootstrapped pickle written by 3.9-3.13 stores no surface (or, if it was f
 `balance_e=`, a restricted one), so re-fit under 4.0 for the relayed surface. If the surface
 could not be materialized at fit, the fit warns once, the headline bootstrap is unchanged,
 and the relay raises with that reason.
-`aggregate("simple")` - and, on its five adopters, `aggregate("total")` (3.10; DMLDiD joined in 3.11 - panel non-survey fits only: RCS fits, declared-`survey_design=` fits, and bare-`cluster=` fits with incomplete treated support fail `total` closed) - relays on every adopter,
+`aggregate("simple")` - and, on its five adopters, `aggregate("total")` (3.10; DMLDiD joined in 3.11 - panel non-survey fits only: RCS fits and declared-`survey_design=` fits fail `total` closed) - relays on every adopter
+(except `total` on `CallawaySantAnna`/`DMLDiD` panels with units missing from some cells, and on `CallawaySantAnna` jackknife fits, which is computed from the cells),
 and `StackedDiD`, `ChaisemartinDHaultfoeuille` and `HeterogeneousAdoptionDiD` are unaffected -
 their `aggregate()` is a pure view over stored fields. One residual delta on
 replicate-weight `ImputationDiD`/`TwoStageDiD` designs: the plain fit's replicate stack is

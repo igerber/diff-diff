@@ -177,6 +177,7 @@ class _StaggeredTripleDiffEngineMixin:
             *,
             _replay_bitgen_state: Optional[Dict[str, Any]] = None,
             rounding_screen: Optional[RoundingScreen] = None,
+            overall_override: Optional[Tuple[float, np.ndarray]] = None,
         ) -> Any: ...
 
     def _fit_staggered_core(

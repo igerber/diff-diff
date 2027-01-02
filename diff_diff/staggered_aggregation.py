@@ -141,18 +141,17 @@ def fixed_cohort_agg_weights(
     precomputed: Optional["PrecomputedData"],
 ) -> Optional[Dict[Any, float]]:
     """Fixed per-cohort aggregation masses (R's ``pg = n_g / N`` numerator) for
-    the treated cohorts ``g > 0``, or ``None`` when the caller should fall back
-    to per-cell weights (``agg_weight`` / ``n_treated``).
+    the treated cohorts ``g > 0``.
 
-    Priority: unit-level ``agg_cohort_masses`` (RC-on-panel and true RC, exposed
-    by ``_precompute_structures_rc``) → per-observation survey cohort mass
-    (survey designs) → ``None`` (panel non-survey). Preferring
-    ``agg_cohort_masses`` over the raw ``survey_weights`` sum is what makes an
-    unbalanced panel routed as RC (``allow_unbalanced_panel=True``, which
-    synthesizes ``SurveyDesign(psu=unit)``) weight every aggregation — simple,
-    event-study, group, AND the multiplier bootstrap — by fixed UNIT cohort
-    mass rather than observation count. Single source of truth so the analytical
-    and bootstrap paths cannot diverge.
+    The one source of these weights for the overall ATT, the event study, the
+    multiplier bootstrap and the jackknife. In order: ``agg_cohort_masses``
+    (repeated cross-sections, and an unbalanced panel routed as one, whose
+    masses count units and not rows), the survey mass of each cohort, and the
+    number of units in each cohort. The weight is that of the WHOLE cohort: on
+    an unbalanced panel a cell may use fewer of its units (``n_treated``).
+
+    ``None`` when the cohorts are not known; callers then weight each cell by
+    its own ``agg_weight`` / ``n_treated``.
     """
     if precomputed is None:
         return None
@@ -163,7 +162,11 @@ def fixed_cohort_agg_weights(
     if sw is not None:
         unit_cohorts = precomputed["unit_cohorts"]
         return {g: float(np.sum(sw[unit_cohorts == g])) for g in np.unique(unit_cohorts) if g > 0}
-    return None
+    unit_cohorts = precomputed.get("unit_cohorts")
+    if unit_cohorts is None:
+        return None
+    values, counts = np.unique(unit_cohorts, return_counts=True)
+    return {g: float(n) for g, n in zip(values, counts) if g > 0}
 
 
 class CallawaySantAnnaAggregationMixin:
@@ -198,7 +201,7 @@ class CallawaySantAnnaAggregationMixin:
         """
         Compute simple weighted average of ATT(g,t).
 
-        Weights by group size (number of treated units).
+        Weights by cohort size (``fixed_cohort_agg_weights``).
 
         Standard errors are computed using influence function aggregation,
         which properly accounts for covariances across (g,t) pairs due to
@@ -215,9 +218,7 @@ class CallawaySantAnnaAggregationMixin:
         gt_pairs = []
         groups_list: List[Any] = []
 
-        # Fixed per-cohort aggregation weights (R's did::aggte pg = n_g / N),
-        # preferring the unit-level RC mass so allow_unbalanced_panel weights the
-        # overall ATT by fixed UNIT cohort mass, not observation count.
+        # Fixed per-cohort aggregation weights (R's did::aggte pg = n_g / N).
         survey_cohort_weights = fixed_cohort_agg_weights(precomputed)
 
         for (g, t), data in group_time_effects.items():
@@ -226,9 +227,6 @@ class CallawaySantAnnaAggregationMixin:
             if t < g - self.anticipation:
                 continue
             effects_list.append(data["effect"])
-            # Use fixed cohort-level survey weight sum for aggregation.
-            # For RCS, data["agg_weight"] holds the fixed cohort mass;
-            # for panel, fallback to data["n_treated"].
             if survey_cohort_weights is not None and g in survey_cohort_weights:
                 weights_list.append(survey_cohort_weights[g])
             else:
@@ -1016,17 +1014,14 @@ class CallawaySantAnnaAggregationMixin:
         # Organize effects by relative time, keeping track of (g,t) pairs
         effects_by_e: Dict[int, List[Tuple[Tuple[Any, Any], float, float]]] = {}
 
-        # Fixed per-cohort aggregation weights (shared with _aggregate_simple and
-        # the bootstrap): unit-level RC mass preferred so allow_unbalanced_panel
-        # weights each multi-cell horizon by fixed UNIT cohort mass, not obs count.
+        # Fixed per-cohort aggregation weights, shared with _aggregate_simple and
+        # the bootstrap.
         survey_cohort_weights = fixed_cohort_agg_weights(precomputed)
 
         for (g, t), data in group_time_effects.items():
             e = t - g  # Relative time
             if e not in effects_by_e:
                 effects_by_e[e] = []
-            # For RCS, data["agg_weight"] holds the fixed cohort mass;
-            # for panel, fallback to data["n_treated"].
             w = (
                 survey_cohort_weights[g]
                 if survey_cohort_weights is not None and g in survey_cohort_weights

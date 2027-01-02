@@ -213,8 +213,8 @@ staggered DiD. Here's how to translate common operations:
    agg_dynamic = results.aggregate('event_study')
    agg_group = results.aggregate('group')
    # 'total' has no aggte() counterpart - a library-first extension:
-   # the estimator-owned total incremental outcome (C x overall) on panel
-   # non-survey fits, consumed by diff_diff.mmm with no scale.
+   # the estimator-owned total incremental outcome (sum of n_treated x
+   # effect) on panel non-survey fits, consumed by diff_diff.mmm with no scale.
    agg_total = results.aggregate('total')
 
 R ``HonestDiD`` Package → diff-diff

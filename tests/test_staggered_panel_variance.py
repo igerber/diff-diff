@@ -30,7 +30,7 @@ LONE_MARKER = "so the data do not show how that side varies"
 # guard only withholds inference, so point estimates (and the SEs it keeps)
 # must not move.
 PINS = {
-    "attrition_se": 0.3695231212293129,  # main at 6a9c77b88
+    "attrition_se": 0.3159588137661679,  # by hand from raw means, cells weighted equally
     "single_control_ipw_cov": 3.105006266604875,
     "single_control_ipw_survey": 3.1050062666048754,
     "two_controls_dr": 3.037998501756867,

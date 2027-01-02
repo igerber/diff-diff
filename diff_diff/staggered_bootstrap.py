@@ -211,6 +211,7 @@ class CallawaySantAnnaBootstrapMixin:
         *,
         _replay_bitgen_state: Optional[Dict[str, Any]] = None,
         rounding_screen: Optional[RoundingScreen] = None,
+        overall_override: Optional[Tuple[float, np.ndarray]] = None,
     ) -> CSBootstrapResults:
         """
         Run multiplier bootstrap for inference on all parameters.
@@ -231,6 +232,10 @@ class CallawaySantAnnaBootstrapMixin:
         rounding level of the outcome. A withheld horizon also leaves the
         sup-t band and the event-study covariance. The caller issues the
         warning.
+
+        ``overall_override`` (keyword-only, package-internal): the estimate and
+        the per-unit influence of another average of the cells. It takes the
+        place of the overall ATT; ``group_time_effects`` may then be empty.
 
         This implements the multiplier bootstrap procedure from Callaway & Sant'Anna (2021).
         The key idea is to perturb the influence function contributions with random
@@ -320,20 +325,13 @@ class CallawaySantAnnaBootstrapMixin:
 
         # Identify post-treatment (g,t) pairs for overall ATT
         # Pre-treatment effects are for parallel trends assessment, not aggregated
-        post_treatment_mask = np.array([t >= g - self.anticipation for (g, t) in gt_pairs])
+        post_treatment_mask = np.array(
+            [t >= g - self.anticipation for (g, t) in gt_pairs], dtype=bool
+        )
         post_treatment_indices = np.where(post_treatment_mask)[0]
 
-        # Compute aggregation weights for overall ATT (post-treatment only)
-        # When survey weights are present, use fixed cohort survey masses
-        # (from precomputed survey_weights × unit_cohorts), matching the
-        # analytical _aggregate_simple() path in staggered_aggregation.py.
-        # Do NOT use per-cell survey_weight_sum (which varies by cell on
-        # unbalanced panels).
-        # Fixed per-cohort aggregation masses — the SAME single source of truth
-        # the analytical _aggregate_simple() / _aggregate_event_study() use, so
-        # the bootstrap weights an unbalanced-panel (allow_unbalanced_panel) RC
-        # aggregation by fixed UNIT cohort mass, not observation count. Returns
-        # None for panel non-survey (→ per-cell agg_weight/n_treated fallback).
+        # Weights of the overall ATT: fixed cohort masses, from the function the
+        # analytical _aggregate_simple() / _aggregate_event_study() use.
         from diff_diff.staggered_aggregation import fixed_cohort_agg_weights
 
         _fixed_masses = fixed_cohort_agg_weights(precomputed)
@@ -359,7 +357,10 @@ class CallawaySantAnnaBootstrapMixin:
         # Flag to skip overall ATT aggregation when no post-treatment effects
         # But continue bootstrap for per-effect SEs (pre-treatment effects need bootstrap SEs too)
         skip_overall_aggregation = False
-        if len(post_treatment_indices) == 0:
+        overall_weights_post = np.array([])
+        if overall_override is not None:
+            pass  # the caller's average; no weights to form
+        elif len(post_treatment_indices) == 0:
             warnings.warn(
                 "No post-treatment effects for bootstrap aggregation. "
                 "Overall ATT statistics will be NaN, but per-effect SEs will be computed.",
@@ -367,13 +368,14 @@ class CallawaySantAnnaBootstrapMixin:
                 stacklevel=2,
             )
             skip_overall_aggregation = True
-            overall_weights_post = np.array([])
         else:
             overall_weights_post = post_n_treated / np.sum(post_n_treated)
 
         # Original point estimates
         original_atts = np.array([group_time_effects[gt]["effect"] for gt in gt_pairs])
-        if skip_overall_aggregation:
+        if overall_override is not None:
+            original_overall = overall_override[0]
+        elif skip_overall_aggregation:
             original_overall = np.nan
         else:
             original_overall = np.sum(overall_weights_post * original_atts[post_treatment_indices])
@@ -552,7 +554,9 @@ class CallawaySantAnnaBootstrapMixin:
         # Pre-compute the overall combined IF once (reused across every block).
         # None exactly when the overall aggregation is skipped.
         overall_combined_if: Optional[np.ndarray] = None
-        if not skip_overall_aggregation:
+        if overall_override is not None:
+            overall_combined_if = overall_override[1]
+        elif not skip_overall_aggregation:
             # Use combined IF (standard IF + WIF) for proper bootstrap
             post_gt_pairs = [gt_pairs[i] for i in post_treatment_indices]
             post_groups = np.array([gt_pairs[i][0] for i in post_treatment_indices])
@@ -916,13 +920,7 @@ class CallawaySantAnnaBootstrapMixin:
         n_global_units: Optional[int] = None,
     ) -> Dict[int, Dict[str, Any]]:
         """Prepare aggregation info for event study bootstrap."""
-        # Use fixed cohort survey masses (not per-cell survey_weight_sum) when
-        # survey weights are present, matching the analytical
-        # _aggregate_event_study() path.
-        # Shared fixed-cohort masses (same source of truth as the analytical
-        # event-study path): unit-level RC mass preferred so the bootstrap
-        # event-study weights an unbalanced-panel (allow_unbalanced_panel)
-        # aggregation by fixed UNIT cohort mass, not observation count.
+        # Fixed cohort masses, from the function _aggregate_event_study() uses.
         from diff_diff.staggered_aggregation import fixed_cohort_agg_weights
 
         _fixed_masses = fixed_cohort_agg_weights(precomputed)
@@ -930,7 +928,6 @@ class CallawaySantAnnaBootstrapMixin:
         def _agg_weight(g: Any, t: Any) -> float:
             if _fixed_masses is not None and g in _fixed_masses:
                 return _fixed_masses[g]
-            # Use agg_weight if available (RCS: fixed cohort mass)
             return group_time_effects[(g, t)].get(
                 "agg_weight", group_time_effects[(g, t)]["n_treated"]
             )

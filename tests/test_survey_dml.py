@@ -416,10 +416,12 @@ class TestClusterWiring:
         np.testing.assert_allclose(r_cluster.att, r_design.att, rtol=1e-12)
         np.testing.assert_allclose(r_cluster.se, r_design.se, rtol=1e-12)
 
-    def test_identity_psu_bare_cluster_bit_identical_on_complete_panel(self, panel_df, panel_plain):
+    def test_identity_psu_bare_cluster_keeps_the_estimate_on_complete_panel(
+        self, panel_df, panel_plain
+    ):
         # Identity PSU (cluster == unit) on a fully complete panel: folds
         # stay stratified (predicate's coarser-than-unit conjunct), kernels
-        # stay unweighted, aggregation masses coincide -> bit-identical.
+        # stay unweighted, aggregation masses coincide -> the same estimate.
         res = _fit(panel_df, cluster="unit")
         assert res.att == panel_plain.att
         # The SE deliberately moves: identity-PSU CR1 carries the
@@ -428,16 +430,13 @@ class TestClusterWiring:
         assert res.se != panel_plain.se
         assert np.isfinite(res.se)
 
-    def test_incomplete_panel_bare_cluster_moves_overall_att(self):
-        # CS-parity divergence (staggered_results.py bare-cluster note): the
-        # synthesized all-ones survey_weights switch aggregation masses from
-        # per-cell complete-case n_treated to full cohort mass, so on an
-        # INCOMPLETE panel the overall ATT moves. Expected, documented.
+    def test_incomplete_panel_bare_cluster_keeps_overall_att(self):
+        # The averages weight by whole cohorts with and without ``cluster=``.
         df = _make_panel(drop_one=True)
         base = _fit(df)
         res = _fit(df, cluster="unit")
         assert np.isfinite(res.att)
-        assert res.att != base.att
+        assert res.att == pytest.approx(base.att, rel=1e-12)
 
     def test_xy_only_learner_works_under_bare_cluster(self, panel_df):
         res = _fit(panel_df, cluster="psu", outcome_learner=_XYOnlyRegressor())
@@ -1011,7 +1010,7 @@ class TestDfThreading:
         surv = describe_target_parameter(panel_survey)
         assert "cohort-mass-weighted" in surv["name"]
         plain = describe_target_parameter(panel_plain)
-        assert "valid-treated-count-weighted" in plain["name"]
+        assert "cohort-size-weighted" in plain["name"]
 
     def test_design_effect_diagnostic_live_on_survey_fit(self, panel_survey):
         from diff_diff.diagnostic_report import DiagnosticReport

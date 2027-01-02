@@ -437,12 +437,19 @@ class TestSurveyDesigns:
 
 
 class TestDownstream:
-    def test_total_with_a_cluster_is_refused(self, panel):
+    def test_total_with_and_without_a_cluster(self, panel):
         first = _units(panel, "treated")[0]
         data = _blank(panel, (panel.unit == first) & (panel.time == 2))
-        assert np.isfinite(_fit(data)[0].aggregate("total").att)
-        with pytest.raises(NotImplementedError):
-            _fit(data, cluster="cl")[0].aggregate("total")
+        plain = _fit(data)[0]
+        by_hand = sum(
+            cell["n_treated"] * cell["effect"]
+            for (g, t), cell in plain.group_time_effects.items()
+            if t >= g
+        )
+        for res in (plain, _fit(data, cluster="cl")[0]):
+            total = res.aggregate("total")
+            assert total.att[0] == pytest.approx(by_hand, rel=1e-12)
+            assert np.isfinite(total.se[0])
 
     def test_attgt_weights(self, panel):
         kw = dict(control_group="never_treated", base_period="universal")

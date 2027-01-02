@@ -40,8 +40,7 @@ if TYPE_CHECKING:
 __all__: List[str] = []
 
 #: The per-cell keys point aggregation reads. Copied key-for-key: a key the
-#: fit did not set (``agg_weight`` on panel cells) must stay absent, because
-#: the aggregators read ``data.get("agg_weight", data["n_treated"])``.
+#: fit did not set (``agg_weight`` on panel cells) stays absent.
 _CELL_KEYS: Tuple[str, ...] = ("effect", "n_treated", "agg_weight", "is_reference")
 
 #: Refit warnings that concern only the refit's own analytical variance,
@@ -147,13 +146,10 @@ def resolve_deletion_units(
     route) that either
 
     - enters some ATT(g,t) cell as treated or as comparison, or
-    - belongs to a cohort whose WHOLE-cohort mass is an aggregation weight:
-      with a cluster column (or any route that weights by fixed cohort
-      masses) that is every cohort with a finite cell, and under a universal
-      base period it is every cohort with a materialized reference cell,
-      whose weight is the cohort mass. Such a unit can enter no cell (for
-      example, one observed in a single period) and still shift the weights
-      when it is deleted.
+    - belongs to a cohort with a finite cell (a reference cell counts): the
+      averages weight a cell by the size of its WHOLE cohort. Such a unit can
+      enter no cell (for example, one observed in a single period) and still
+      shift the weights when it is deleted.
 
     Every other cluster label of the caller's frame - an always-treated
     cluster, a cluster made only of rows with a missing unit ID - is returned
@@ -195,12 +191,7 @@ def resolve_deletion_units(
     cohorts = np.asarray(precomputed["unit_cohorts"])
     with np.errstate(invalid="ignore"):
         ever_treated = np.asarray(cohorts > 0, dtype=bool)
-    uses_cohort_masses = fixed_cohort_agg_weights(precomputed) is not None
-    mass_cohorts = {
-        gt[0]
-        for gt, cell in group_time_effects.items()
-        if np.isfinite(cell["effect"]) and (uses_cohort_masses or cell.get("is_reference"))
-    }
+    mass_cohorts = {gt[0] for gt, cell in group_time_effects.items() if np.isfinite(cell["effect"])}
     if mass_cohorts:
         contributing |= np.isin(cohorts, list(mass_cohorts))
     contributing &= present
@@ -958,6 +949,29 @@ def apply_to_group(
     # aggregator records only a survey df here).
     for row in effects.values():
         row["df_used"] = float(df)
+
+
+def predates_cohort_weights(payload: JackknifeReplicates) -> bool:
+    """Whether the replicates were saved without the cohort sizes the averages weight by."""
+    return any(
+        masses is None and reason is None
+        for masses, reason in zip(payload.cohort_masses, payload.undefined)
+    )
+
+
+def total_jackknife_se(payload: JackknifeReplicates, full: float, anticipation: int) -> float:
+    """Jackknife SE of the cell average weighted by ``n_treated``, which a total rests on."""
+    values = []
+    for cells in payload.cells:
+        kept = [
+            cell
+            for (g, t), cell in cells.items()
+            if t >= g - anticipation and np.isfinite(cell["effect"])
+        ]
+        n = np.array([cell["n_treated"] for cell in kept], dtype=float)
+        effects = np.array([cell["effect"] for cell in kept], dtype=float)
+        values.append(float(np.sum(n * effects) / np.sum(n)) if kept else np.nan)
+    return float(np.nan) if _any_undefined(payload) else jackknife_se(full, values)
 
 
 def loo_effects_frame(payload: JackknifeReplicates, full_att: float) -> pd.DataFrame:
