@@ -951,7 +951,7 @@ differences helps interpret results and choose appropriate inference.
      - Uses unit-level block bootstrap for variance estimation. Bootstrap is always required (minimum n_bootstrap=2).
    * - ``EfficientDiD``
      - Analytical (EIF-based)
-     - Uses efficient influence function SE = sqrt(mean(EIF^2) / n). Use ``n_bootstrap`` for multiplier bootstrap.
+     - Uses efficient influence function SE = sqrt(mean(EIF^2) / n), under PT-All with weights estimated without the unit and a t reference. Use ``n_bootstrap`` for multiplier bootstrap.
    * - ``ForecastedTreatmentEffects``
      - Placebo launch dates
      - Built from the misses of earlier placebo launches, plus any extra spread between units at the launch; t distribution with one degree of freedom per placebo date. ``variance_method='cross_sectional'`` assumes independent units.
