@@ -81,7 +81,7 @@ Example
 
 .. code-block:: python
 
-   from diff_diff import TwoWayFixedEffects, HonestDiD
+   from diff_diff import HonestDiD, TwoWayFixedEffects, plot_honest_event_study
 
    # First fit an event study (TwoWayFixedEffects event-study mode;
    # HonestDiD also accepts the surface directly)
@@ -96,6 +96,17 @@ Example
 
    print(f"Original estimate: {bounds.original_estimate:.3f}")
    print(f"Robust CI: [{bounds.ci_lb:.3f}, {bounds.ci_ub:.3f}]")
+
+   # Compute and plot a pointwise interval for each retained post-period
+   bounds = honest.fit(results, event_study=True)
+   print(bounds.event_study_bounds)
+   plot_honest_event_study(bounds)
+
+The headline interval still describes the scalar target chosen by ``l_vec``
+(the equal-weight average by default). The per-period intervals are pointwise,
+not simultaneous. Joint coverage across periods can fall below ``1 - alpha``,
+and choosing the most favourable period after seeing the intervals has no
+coverage guarantee.
 
 The restrictions compare consecutive periods, so the periods used must be evenly spaced.
 ``fit()`` raises ``ValueError`` when one is skipped (2002, then 2004). Consecutive months,

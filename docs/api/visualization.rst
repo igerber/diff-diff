@@ -99,9 +99,11 @@ Example
 plot_honest_event_study
 -----------------------
 
-Event study plot with the standard confidence interval of each period. Beside the
-periods it shows the robust confidence interval of the ``HonestDiD`` fit once, at its
-target: the average post-treatment effect unless ``l_vec`` says otherwise.
+Event study plot with the standard confidence interval of each period. By default it
+shows the robust confidence interval of the ``HonestDiD`` fit once, beside the periods,
+at its target: the average post-treatment effect unless ``l_vec`` says otherwise. After
+``HonestDiD.fit(..., event_study=True)`` it draws the finite robust interval of each
+post-period at that period instead. These are pointwise intervals.
 
 .. autofunction:: diff_diff.plot_honest_event_study
 
@@ -115,6 +117,10 @@ Example
    honest = HonestDiD(method='relative_magnitude', M=1.0)
    bounds = honest.fit(event_study_results)
 
+   ax = plot_honest_event_study(bounds)
+
+   # One robust interval per post-period
+   bounds = honest.fit(event_study_results, event_study=True)
    ax = plot_honest_event_study(bounds)
 
 plot_synth_weights

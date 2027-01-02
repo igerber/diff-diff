@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from legacy_surface import legacy_standin
 
 from diff_diff import (
     CallawaySantAnna,
@@ -206,13 +207,43 @@ class TestTarget:
         (entry,) = [t for t in got["legend"] if t.startswith("Honest CI")]
         assert entry.endswith(f"(M=1.00): {text}, not drawn")
 
+    @pytest.mark.parametrize("container", [True, False], ids=["container", "cs-dict"])
+    def test_fitted_period_bounds_are_drawn_at_the_post_periods(self, backend, container):
+        data = generate_staggered_data(n_units=120, n_periods=8, cohort_periods=[4, 6], seed=1)
+        cs = CallawaySantAnna(base_period="universal").fit(
+            data, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        surface = cs.aggregate("event_study") if container else legacy_standin(cs)
+        honest = HonestDiD().fit(surface, event_study=True)
+        got = _drawn(honest, backend)
+        assert honest.target_label not in got["ticks"].values()
+        assert {got["ticks"][x]: ci for x, ci in got["honest"].items()} == {
+            str(period): pytest.approx((row["ci_lb"], row["ci_ub"]))
+            for period, row in honest.event_study_bounds.items()
+        }
+        assert len(got["honest"]) == len(honest.post_periods_used) > 1
+
+    @pytest.mark.parametrize("kind", ["Period", "text", "YYYYMM"])
+    def test_fitted_period_bounds_are_at_equal_distances(self, backend, kind):
+        months = pd.period_range("2023-10", periods=6, freq="M")
+        labels = {"Period": list(months), "text": [str(m) for m in months]}
+        labels["YYYYMM"] = [int(m.strftime("%Y%m")) for m in months]
+        honest = HonestDiD().fit(_twfe(labels[kind]), event_study=True)
+        got = _drawn(honest, backend)
+        assert got["ticks"] == dict(enumerate(map(str, labels[kind])))
+        assert {got["ticks"][x] for x in got["honest"]} == {
+            str(p) for p in honest.event_study_bounds
+        }
+        if backend == "plotly":  # what display and export need
+            assert plot_honest_event_study(honest, backend="plotly", show=False).to_json()
+
     def test_supplied_period_bounds_are_drawn_only_there(self, backend):
         honest = _honest(_surface("ordered"))
         bounds = {"Apr": {"ci_lb": 0.5, "ci_ub": 1.5}, "Jun": {"ci_lb": 1.0, "ci_ub": np.inf}}
         got = _drawn(dataclasses.replace(honest, event_study_bounds=bounds), backend)
         assert list(got["ticks"].values()) == MONTHS
         assert got["honest"] == {3: pytest.approx((0.5, 1.5))}
-        assert "Honest CI (M=1.00)" in got["legend"]
+        assert "Honest CI, pointwise (M=1.00)" in got["legend"]
         assert "Honest CI not finite at 1 period(s), not drawn" in got["legend"]
         got = _drawn(dataclasses.replace(honest, event_study_bounds={"x": bounds["Apr"]}), backend)
         assert got["honest"] == {}
@@ -312,4 +343,4 @@ def test_legend_of_bounds_per_period_does_not_round_m_to_zero(backend):
         import matplotlib.pyplot as plt
 
         plt.close(drawn.figure)
-    assert "Honest CI (M=0.004)" in names
+    assert "Honest CI, pointwise (M=0.004)" in names

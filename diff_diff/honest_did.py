@@ -23,6 +23,7 @@ import datetime
 import re
 import warnings
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple, Union
 
 import numpy as np
@@ -243,6 +244,10 @@ class HonestDiDResults(Diagnostic):
         Method used for CI construction ("FLCI" or "C-LF").
     original_results : Any
         The original estimation results object.
+    event_study_bounds : dict or None
+        Bounds by retained post-period label from ``fit(event_study=True)``.
+        Each row contains ``lb``, ``ub``, ``ci_lb`` and ``ci_ub``. The intervals
+        are pointwise. Defaults to None.
     """
 
     lb: float
@@ -403,6 +408,13 @@ class HonestDiDResults(Diagnostic):
                 lines.append(f"Effect remains NEGATIVE even with violations up to M={self.M}.")
         else:
             lines.append(f"Cannot rule out zero effect when allowing violations up to M={self.M}.")
+
+        if self.event_study_bounds is not None:
+            heading = f"Post-period {conf_level}% robust CIs"
+            caveat = "Intervals are pointwise, not simultaneous."
+            lines.extend(["", "-" * 70, heading.center(70), "-" * 70, caveat, f"{'Period':<30} CI"])
+            for period, row in self.event_study_bounds.items():
+                lines.append(f"{str(period):<30} [{row['ci_lb']:.4f}, {row['ci_ub']:.4f}]")
 
         lines.extend(["", "=" * 70])
 
@@ -3406,6 +3418,8 @@ class HonestDiD(BaseEstimator):
         self,
         results: Any,
         M: Optional[float] = None,
+        *,
+        event_study: bool = False,
     ) -> HonestDiDResults:
         """
         Compute bounds and robust confidence intervals.
@@ -3433,6 +3447,9 @@ class HonestDiD(BaseEstimator):
             so no number diverges.
         M : float, optional
             Override the M parameter for this fit.
+        event_study : bool, default=False
+            Also compute bounds and a pointwise interval for each retained
+            post-treatment period. The scalar target is unchanged.
 
         Returns
         -------
@@ -3505,59 +3522,54 @@ class HonestDiD(BaseEstimator):
         original_estimate = np.dot(l_vec, beta_post)
         original_se = np.sqrt(l_vec @ sigma_post @ l_vec)
 
-        # Compute bounds based on method
-        if self.method == "smoothness":
-            if M == 0:
-                used = list(pre_periods) + [e for e, w in zip(post_periods, l_vec) if w != 0]
-                support = getattr(results, SUPPORT_ATTR, None)
-                few = too_few_for(support, used, num_pre)
-                if few is not None and support is not None:
-                    warnings.warn(
-                        f"{_SMALL_SMOOTHNESS} {few} treated or comparison {support.kind} "
-                        f"stand behind one of the event-study coefficients, for {num_pre} "
-                        f"pre-period(s) (at least {UNITS_PER_PRE_PERIOD} per pre-period are "
-                        f"advised). The weights that remove a linear trend are then estimated "
-                        f"too imprecisely, and the interval excludes zero too often when there "
-                        f"is no effect: 10% to 47% of the time with 5 to 10 treated units in "
-                        f"the library's simulations, at a nominal 5%. Use fewer pre-periods, "
-                        f"or method='relative_magnitude'.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-            lb, ub, ci_lb, ci_ub = self._compute_smoothness_bounds(
-                beta_pre,
-                beta_post,
-                sigma,
-                sigma_post,
-                l_vec,
-                num_pre,
-                num_post,
-                M,
-                df=df_survey,
-            )
-            ci_method = "FLCI"
+        if self.method == "smoothness" and M == 0:
+            used = list(pre_periods) + [
+                e for e, w in zip(post_periods, l_vec) if event_study or w != 0
+            ]
+            support = getattr(results, SUPPORT_ATTR, None)
+            few = too_few_for(support, used, num_pre)
+            if few is not None and support is not None:
+                where = ""
+                if event_study:
+                    low = [e for e in used if too_few_for(support, [e], num_pre) is not None]
+                    where = f" The coefficients are at {low}."
+                warnings.warn(
+                    f"{_SMALL_SMOOTHNESS} {few} treated or comparison {support.kind} "
+                    f"stand behind one of the event-study coefficients, for {num_pre} "
+                    f"pre-period(s) (at least {UNITS_PER_PRE_PERIOD} per pre-period are "
+                    f"advised). The weights that remove a linear trend are then estimated "
+                    f"too imprecisely, and the interval excludes zero too often when there "
+                    f"is no effect: 10% to 47% of the time with 5 to 10 treated units in "
+                    f"the library's simulations, at a nominal 5%. Use fewer pre-periods, "
+                    f"or method='relative_magnitude'.{where}",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
-        elif self.method == "relative_magnitude":
-            lb, ub, ci_lb, ci_ub = self._compute_rm_bounds(
-                beta_pre,
-                beta_post,
-                sigma,
-                sigma_post,
-                l_vec,
-                num_pre,
-                num_post,
-                M,
-                pre_periods,
-                results,
-                df=df_survey,
-            )
-            ci_method = "C-LF"
+        compute_bounds = partial(
+            self._compute_bounds,
+            beta_pre=beta_pre,
+            beta_post=beta_post,
+            sigma=sigma,
+            sigma_post=sigma_post,
+            num_pre=num_pre,
+            num_post=num_post,
+            M=M,
+            pre_periods=pre_periods,
+            results=results,
+            df=df_survey,
+        )
+        lb, ub, ci_lb, ci_ub = compute_bounds(l_vec)
 
-        else:  # combined
-            lb, ub, ci_lb, ci_ub = self._compute_combined_bounds(
-                beta_pre, beta_post, sigma, l_vec, M, df=df_survey
-            )
-            ci_method = "C-LF"
+        event_study_bounds = None
+        if event_study:
+            event_study_bounds = {}
+            for k, period in enumerate(post_periods):
+                selector = np.zeros(num_post)
+                selector[k] = 1.0
+                event_study_bounds[period] = dict(
+                    zip(("lb", "ub", "ci_lb", "ci_ub"), map(float, compute_bounds(selector)))
+                )
 
         # Extract survey_metadata for storage on results
         survey_metadata = getattr(results, "survey_metadata", None)
@@ -3572,15 +3584,62 @@ class HonestDiD(BaseEstimator):
             original_estimate=original_estimate,
             original_se=original_se,
             alpha=self.alpha,
-            ci_method=ci_method,
+            ci_method="FLCI" if self.method == "smoothness" else "C-LF",
             target_label=target_label,
             pre_periods_used=list(pre_periods),
             post_periods_used=list(post_periods),
             post_periods_left_out=left_out,
             original_results=results,
+            event_study_bounds=event_study_bounds,
             survey_metadata=survey_metadata,
             df_survey=df_survey,
         )
+
+    def _compute_bounds(
+        self,
+        l_vec: np.ndarray,
+        *,
+        beta_pre: np.ndarray,
+        beta_post: np.ndarray,
+        sigma: np.ndarray,
+        sigma_post: np.ndarray,
+        num_pre: int,
+        num_post: int,
+        M: float,
+        pre_periods: List,
+        results: Any,
+        df: Optional[float],
+    ) -> Tuple[float, float, float, float]:
+        """Compute the configured bounds for one target on the extracted event study."""
+        if self.method == "smoothness":
+            return self._compute_smoothness_bounds(
+                beta_pre,
+                beta_post,
+                sigma,
+                sigma_post,
+                l_vec,
+                num_pre,
+                num_post,
+                M,
+                df=df,
+            )
+
+        if self.method == "relative_magnitude":
+            return self._compute_rm_bounds(
+                beta_pre,
+                beta_post,
+                sigma,
+                sigma_post,
+                l_vec,
+                num_pre,
+                num_post,
+                M,
+                pre_periods,
+                results,
+                df=df,
+            )
+
+        return self._compute_combined_bounds(beta_pre, beta_post, sigma, l_vec, M, df=df)
 
     def _compute_smoothness_bounds(
         self,
@@ -4290,6 +4349,7 @@ def compute_honest_did(
     M: float = 1.0,
     alpha: float = 0.05,
     l_vec: Optional[np.ndarray] = None,
+    event_study: bool = False,
 ) -> HonestDiDResults:
     """
     Convenience function for computing Honest DiD bounds.
@@ -4314,6 +4374,9 @@ def compute_honest_did(
         post-treatment periods. ``None`` (default) uses equal weights
         (uniform average). To target the on-impact effect only (R's
         default), pass ``np.array([1, 0, ..., 0])``.
+    event_study : bool, default=False
+        Also compute bounds and a pointwise interval for each retained
+        post-treatment period.
 
     Returns
     -------
@@ -4335,10 +4398,10 @@ def compute_honest_did(
         buffer=True,
         class_name="HonestDiD",
         params=params,
-        arguments={"results": results},
+        arguments={"results": results, "event_study": event_study},
     ):
         honest = HonestDiD(method=method, M=M, alpha=alpha, l_vec=l_vec)
-        return honest.fit(results)
+        return honest.fit(results, event_study=event_study)
 
 
 def sensitivity_plot(

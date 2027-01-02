@@ -17,7 +17,8 @@ claims:
    contains 5.0 with an empty (NaN) estimated identified set; breakdown about
    0.58.
 5. **Target parameter.** ``l_vec`` on the first treated period gives a tighter
-   relative-magnitudes set (one step, not an average of 1..5).
+   relative-magnitudes set (one step, not an average of 1..5); ``event_study=True``
+   lists the interval of every treated period, and they widen.
 6. **Staggered route.** ``compute_honest_did`` on a universal-base
    CallawaySantAnna event study contains the true 2.0.
 
@@ -232,6 +233,22 @@ class TestTargetAndStaggered:
         assert_quotes_in_rendered(
             NB,
             ["Conventional estimate, first treated period: 5.211"],
+            surface="output",
+        )
+
+    def test_intervals_of_every_period_widen(self, event_study):
+        honest = HonestDiD(method="relative_magnitude", M=1.0).fit(event_study, event_study=True)
+        rows = honest.event_study_bounds
+        assert list(rows) == [5, 6, 7, 8, 9]
+        # "the same one that an l_vec selecting that period gives"
+        last = HonestDiD(method="relative_magnitude", M=1.0, l_vec=np.eye(5)[4]).fit(event_study)
+        assert (rows[9]["ci_lb"], rows[9]["ci_ub"]) == pytest.approx((last.ci_lb, last.ci_ub))
+        assert (np.diff([row["ci_ub"] - row["ci_lb"] for row in rows.values()]) > 0).all()
+        assert rows[5]["ci_lb"] == pytest.approx(4.626, abs=2e-3)
+        assert rows[9]["ci_ub"] == pytest.approx(8.328, abs=2e-3)
+        assert_quotes_in_rendered(
+            NB,
+            ["5  4.896  5.526  4.626  5.738", "9  4.358  7.509  3.491  8.328"],
             surface="output",
         )
 

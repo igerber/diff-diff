@@ -626,7 +626,10 @@ class TestPlotlyBandsStopAtMissingIntervals:
 
         fig = plot_honest_event_study(honest_results, backend="plotly", show=False)
         name = next(t.name for t in fig.data if t.fill and t.name.startswith("Honest"))
-        periods = sorted(x for band in _runs_and_bars(fig, name)[0] for x in band)
+        labels = dict(zip(fig.layout.xaxis.tickvals, map(int, fig.layout.xaxis.ticktext)))
+        periods = [
+            labels[x] for x in sorted(x for band in _runs_and_bars(fig, name)[0] for x in band)
+        ]
         assert len(periods) >= 4
         gapped = copy.copy(honest_results)
         gapped.event_study_bounds = {
@@ -634,8 +637,10 @@ class TestPlotlyBandsStopAtMissingIntervals:
         }
         fig = plot_honest_event_study(gapped, periods=periods, backend="plotly", show=False)
         bands, bars = _runs_and_bars(fig, name)
-        assert [periods[0]] in bands and bars[0] == (periods[0], -1.0, 1.0)
-        assert not any(min(b) <= periods[1] <= max(b) for b in bands)
+        positions = dict(zip(map(int, fig.layout.xaxis.ticktext), fig.layout.xaxis.tickvals))
+        first, missing = positions[periods[0]], positions[periods[1]]
+        assert [first] in bands and bars[0] == (first, -1.0, 1.0)
+        assert not any(min(b) <= missing <= max(b) for b in bands)
 
     def test_sensitivity_bounds(self, sensitivity_results):
         import copy

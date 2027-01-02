@@ -8,6 +8,7 @@ of parallel trends.
 
 import threading
 import warnings
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -16,6 +17,7 @@ from event_study_surface_builders import calendar_surface
 from legacy_surface import legacy_standin
 
 from diff_diff import TwoWayFixedEffects
+from diff_diff._treated_support import SUPPORT_ATTR, EventSupport
 from diff_diff.honest_did import (
     _WARN_LEAVES_OUT,
     DeltaRM,
@@ -238,6 +240,140 @@ class TestParameterExtraction:
         assert "EventStudyResults" in str(exc_info.value)
 
 
+class TestEventStudyBounds:
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    @pytest.mark.parametrize("M", [0.0, 0.5])
+    def test_rows_match_separate_fits(self, mock_event_study_results, method, M):
+        es = mock_event_study_results
+        honest = HonestDiD(method=method, alpha=0.10)
+        default = honest.fit(es, M=M)
+        got = honest.fit(es, M=M, event_study=True)
+        assert default.event_study_bounds is None
+        assert got.ci_method == ("FLCI" if method == "smoothness" else "C-LF")
+        pd.testing.assert_frame_equal(got.to_dataframe(), default.to_dataframe(), check_exact=True)
+        assert list(got.event_study_bounds) == got.post_periods_used == [4, 5, 6, 7]
+        for period, selector in zip(got.post_periods_used, np.eye(4)):
+            expected = HonestDiD(method=method, M=M, alpha=0.10, l_vec=selector).fit(es)
+            row = got.event_study_bounds[period]
+            assert set(row) == {"lb", "ub", "ci_lb", "ci_ub"}
+            assert all(type(value) is float for value in row.values())
+            np.testing.assert_allclose(
+                [row[k] for k in ("lb", "ub", "ci_lb", "ci_ub")],
+                [expected.lb, expected.ub, expected.ci_lb, expected.ci_ub],
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            if method == "smoothness" and M == 0:
+                assert np.isnan([row["lb"], row["ub"]]).all()
+                assert np.isfinite([row["ci_lb"], row["ci_ub"]]).all()
+
+    def test_relative_magnitude_identified_sets(self):
+        # The largest pre change is the final step, from 0.3 to the reference (0).
+        es = calendar_surface(
+            {0: (0.1, 0.1), 1: (0.3, 0.1), 3: (1.0, 0.2), 4: (1.4, 0.2)},
+            reference=2,
+            post_periods=[3, 4],
+            vcov=np.diag([0.01, 0.01, 0.04, 0.04]),
+        )
+        M = 0.7
+        got = HonestDiD(M=M).fit(es, event_study=True)
+        for k, (period, estimate) in enumerate([(3, 1.0), (4, 1.4)]):
+            radius = (k + 1) * M * max(abs(np.diff([0.1, 0.3, 0.0])))
+            row = got.event_study_bounds[period]
+            np.testing.assert_allclose(
+                [row["lb"], row["ub"]], [estimate - radius, estimate + radius], atol=1e-12
+            )
+
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    def test_custom_target_and_survey_df(self, mock_event_study_results, method):
+        es = mock_event_study_results
+        covariance = es.vcov + 0.01 * (1 - np.eye(len(es.vcov)))
+        es = replace(es, vcov=covariance, df_survey=4.0)
+        honest = HonestDiD(method=method, M=1.0, l_vec=[0.5, 0, -0.5, 1])
+        got = honest.fit(es, event_study=True)
+        default = honest.fit(es)
+        assert got.df_survey == 4.0
+        assert got.target_label == default.target_label == "Custom l_vec ([0.5, 0.0, -0.5, 1.0])"
+        assert got.to_dict() == default.to_dict()
+        normal = honest.fit(replace(es, df_survey=None), event_study=True)
+        for period, selector in zip(got.post_periods_used, np.eye(4)):
+            expected = HonestDiD(method=method, M=1.0, l_vec=selector).fit(es)
+            row = got.event_study_bounds[period]
+            np.testing.assert_allclose(
+                [row[k] for k in ("lb", "ub", "ci_lb", "ci_ub")],
+                [expected.lb, expected.ub, expected.ci_lb, expected.ci_ub],
+                rtol=1e-12,
+                atol=1e-12,
+            )
+            assert row["ci_ub"] - row["ci_lb"] > (
+                normal.event_study_bounds[period]["ci_ub"]
+                - normal.event_study_bounds[period]["ci_lb"]
+            )
+
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    @pytest.mark.parametrize("M", [0.0, 0.5])
+    def test_undefined_survey_df_withholds_every_interval(
+        self, mock_event_study_results, method, M
+    ):
+        es = replace(mock_event_study_results, df_survey=0.0)
+        got = HonestDiD(method=method, M=M).fit(es, event_study=True)
+        assert list(got.event_study_bounds) == got.post_periods_used
+        for row in got.event_study_bounds.values():
+            assert np.isnan([row["ci_lb"], row["ci_ub"]]).all()
+
+    def test_bootstrap_covariance_is_used_for_every_period(self):
+        from diff_diff import CallawaySantAnna, generate_staggered_data
+
+        data = generate_staggered_data(n_units=100, n_periods=5, seed=42)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = (
+                CallawaySantAnna(n_bootstrap=49, seed=42, base_period="universal")
+                .fit(data, "outcome", "unit", "period", "first_treat")
+                .aggregate("event_study")
+            )
+            got = HonestDiD(M=0.5).fit(es, event_study=True)
+            diagonal = HonestDiD(M=0.5).fit(
+                replace(es, vcov=np.diag(np.diag(es.vcov))), event_study=True
+            )
+            n_post = len(got.post_periods_used)
+            separate = [HonestDiD(M=0.5, l_vec=row).fit(es) for row in np.eye(n_post)]
+        assert n_post > 1
+        for period, expected in zip(got.post_periods_used, separate):
+            row = got.event_study_bounds[period]
+            np.testing.assert_allclose(
+                [row["ci_lb"], row["ci_ub"]], [expected.ci_lb, expected.ci_ub], rtol=1e-12
+            )
+            assert row["ci_ub"] != diagonal.event_study_bounds[period]["ci_ub"]
+
+    def test_smoothness_warning_covers_periods_outside_target(self, mock_event_study_results):
+        es = mock_event_study_results
+        counts = dict.fromkeys([0, 1, 2, 4], 50)
+        counts.update({5: 10, 6: 7, 7: 6})
+        setattr(es, SUPPORT_ATTR, EventSupport(counts, "units"))
+        honest = HonestDiD(method="smoothness", M=0.0, l_vec=[1, 0, 0, 0])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            honest.fit(es)
+        assert not caught
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            honest.fit(es, event_study=True)
+        (warning,) = caught
+        assert str(warning.message).startswith("HonestDiD smoothness interval at M=0: only 6 ")
+        assert str(warning.message).endswith("The coefficients are at [5, 6, 7].")
+        assert warning.filename == __file__
+
+    def test_summary_and_convenience_function(self, mock_event_study_results):
+        got = compute_honest_did(mock_event_study_results, event_study=True)
+        summary = got.summary()
+        assert "Intervals are pointwise, not simultaneous." in summary
+        for period, row in got.event_study_bounds.items():
+            assert f"{period:<30} [{row['ci_lb']:.4f}, {row['ci_ub']:.4f}]" in summary
+        supplied = replace(got, event_study_bounds={"one period": {"ci_lb": -1.0, "ci_ub": 2.0}})
+        assert f"{'one period':<30} [-1.0000, 2.0000]" in supplied.summary()
+
+
 # =============================================================================
 # Tests for HonestDiD Main Class
 # =============================================================================
@@ -370,6 +506,11 @@ class TestHonestDiD:
         for call in (honest.fit, honest.sensitivity_analysis, honest.breakdown_value):
             with pytest.raises(ValueError, match="needs at least two pre-periods"):
                 call(es)
+        with pytest.raises(ValueError) as default:
+            honest.fit(es)
+        with pytest.raises(ValueError) as event_study:
+            honest.fit(es, event_study=True)
+        assert str(event_study.value) == str(default.value)
 
     def test_quiet_fits_do_not_silence_other_threads(self):
         """An internal search in one thread leaves another thread's fit warning."""

@@ -620,6 +620,16 @@ class TestAliasHelpers:
         assert set(entries[1]["arguments"]) == {"results", "M", "pre_periods"}
         assert set(entries[2]["arguments"]) == {"results", "pre_periods"}
 
+    def test_honest_did_event_study_is_recorded_as_a_fit_argument(self, cs_event_study):
+        with _quiet(), FitLedger() as ledger:
+            bounds = dd.compute_honest_did(cs_event_study, event_study=True)
+        (entry,) = ledger.entries
+        assert entry["source"] == "compute_honest_did"
+        assert entry["arguments"]["event_study"] is True
+        assert "event_study" not in entry["params"]
+        assert ledger.entry_for(bounds)["seq"] == entry["seq"]
+        assert list(bounds.event_study_bounds) == bounds.post_periods_used
+
     def test_alias_result_links_to_its_entry(self, cs_event_study):
         with _quiet(), FitLedger() as ledger:
             bounds = dd.compute_honest_did(cs_event_study)
