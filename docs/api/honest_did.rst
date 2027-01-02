@@ -13,7 +13,7 @@ parallel trends assumption. Instead of assuming parallel trends holds exactly,
 it bounds the violation and provides confidence intervals that account for
 potential deviations.
 
-Two main restriction types are supported:
+Three restriction types are supported:
 
 1. **Relative Magnitudes (ΔRM)**: Post-treatment violations are bounded by
    M̄ times the maximum pre-treatment violation.
@@ -21,13 +21,21 @@ Two main restriction types are supported:
 2. **Smoothness (ΔSD)**: Bounds on the second differences of the trend violations,
    restricting how much the violation can change between periods.
 
+3. **Smoothness relative to the pre-period (ΔSDRM)**, ``method="combined"``: Post-treatment
+   second differences of the violations are bounded by M̄ times the largest pre-treatment one.
+   A linear difference in trends is allowed for, and M̄ does not depend on the outcome's units.
+   This needs coefficients that are all measured from one reference period
+   (``base_period="universal"`` for :class:`~diff_diff.CallawaySantAnna`).
+   At least two pre-treatment periods besides the reference are needed.
+
 **The robust interval.** It allows for the sampling error in the pre-treatment coefficients as well
 as in the post-treatment ones. For smoothness it is the optimal fixed-length interval of the paper
-(``ci_method`` ``"FLCI"``). For relative magnitudes it is the conditional least-favorable hybrid
+(``ci_method`` ``"FLCI"``). For the two relative restrictions it is the conditional least-favorable hybrid
 interval (``"C-LF"``), the default of the R package: it is usually wider than the identified set plus the
 usual margin when the pre-treatment coefficients are noisy, and need not be symmetric around the
-estimate. ``method="combined"`` has a simpler interval without a coverage guarantee and says so in
-a warning.
+estimate. Its coverage rests on the joint covariance of all event-study coefficients. Results that
+carry only standard errors, such as those of :class:`~diff_diff.ChaisemartinDHaultfoeuille`, are
+treated as uncorrelated, and the interval can then cover less often than its level says.
 
 **Before the study has run.** :meth:`~diff_diff.HonestDiD.power_by_M` plans the
 sensitivity analysis for a design that has no outcome yet. Give it a
@@ -157,7 +165,7 @@ Relative magnitudes restriction class.
 DeltaSDRM
 ~~~~~~~~~
 
-Combined smoothness and relative magnitudes restriction.
+Smoothness restriction relative to the pre-period, the one of ``method="combined"``.
 
 .. autoclass:: diff_diff.DeltaSDRM
    :no-index:

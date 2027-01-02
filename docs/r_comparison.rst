@@ -271,6 +271,10 @@ The HonestDiD package implements Rambachan & Roth (2023) sensitivity analysis:
    honest = HonestDiD(method='smoothness', M=0.05)
    results = honest.fit(event_study_results)
 
+R's ``createSensitivityResults_relativeMagnitudes`` with ``bound = "deviation from linear trend"``
+bounds post-treatment second differences by ``Mbar`` times the largest pre-treatment one. In
+Python this is ``HonestDiD(method='combined', M=1.0)``, with ``M`` as ``Mbar``.
+
 R ``synthdid`` Package → diff-diff
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -441,6 +445,11 @@ Feature Comparison Table
      - ✅
      - ❌
    * - Honest DiD (ΔSD)
+     - ✅
+     - ❌
+     - ✅
+     - ❌
+   * - Honest DiD (ΔSDRM)
      - ✅
      - ❌
      - ✅

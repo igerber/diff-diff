@@ -196,8 +196,10 @@ its own when other cohorts add treated units, if both of its sides then rest on 
 clusters and units: one treated unit and period whose effect only a single comparison unit can
 identify is enough to withhold the averages that contain it. The same holds for the
 leads before treatment, and ``pretrend_test()`` returns NaN for ``f_stat`` and ``p_value``
-when it includes such a lead. A survey PSU that the
-design fixes is exempt, and fits with replicate weights are not checked. Two or three clusters
+when it includes such a lead. Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt.
+Fits with replicate weights are not checked. Two or three clusters
 on a side are not withheld, and their standard errors are still too small. For one treated
 unit see :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
 variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.

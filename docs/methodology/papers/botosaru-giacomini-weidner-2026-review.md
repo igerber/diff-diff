@@ -3,7 +3,7 @@
 **Authors:** Irene Botosaru, Raffaella Giacomini, Martin Weidner
 **Citation:** Botosaru, I., Giacomini, R., & Weidner, M. (2027). Forecasted treatment effects with short panels. *Journal of Econometrics*, 259, 106358. https://doi.org/10.1016/j.jeconom.2026.106358
 **URL:** https://arxiv.org/abs/2309.05639v5
-**Source reviewed:** arXiv:2309.05639v5 [econ.EM], 20 December 2026, 94 pages (title page p. 1, main text pp. 2-43, statement on AI use and references pp. 44-48, Appendices A-B pp. 49-54, Online Appendix C pp. 55-92, appendix references pp. 92-94). The journal's full text could not be retrieved on the review date, so **the two versions have not been compared**; bibliographic data come from Crossref. The PDF is not committed to the repository. Page numbers are the printed ones, which equal the PDF pages. Mathematical symbols are transliterated to ASCII.
+**Source reviewed:** arXiv:2309.05639v5 [econ.EM], 20 December 2026, 94 pages (title page p. 1, main text pp. 2-43, statement on AI use and references pp. 44-48, Appendices A-B pp. 49-54, Online Appendix C pp. 55-92, appendix references pp. 92-94). The journal version (*Journal of Econometrics*, 259, 106358, 23 pages, open access) was compared afterwards: see Gap 10. Bibliographic data come from Crossref. The PDF is not committed to the repository. Page numbers are the printed ones, which equal the PDF pages. Mathematical symbols are transliterated to ASCII.
 **Review date:** 2027-01-01
 
 > **Personal verification stamp.** The reviewer read all 94 pages in the text layer, and checked the page images of pp. 12-22 and 53-58 (Equations 8-19 and 35-38, Theorems 1-2, Assumptions 4 and P, Proposition 1, Lemmas 2-3, Appendix B). The following were recomputed numerically: the identity below Equation 16 for `q = 0, ..., 3`, the equivalence of Equations 4, 18 and 19, the `(R + 1)/2` that the linear trend adds to the bias in Table 5, and the differences and standard errors of the DFAT rows in Tables 7 and 8 (they agree up to the rounding of the printed inputs). Passages marked **[Reviewer check - not in paper]** are the reviewer's own derivations.
@@ -12,7 +12,7 @@
 
 ## Methodology Registry Entry
 
-**Status: proposed text for a future REGISTRY section.** No such section exists in `docs/methodology/REGISTRY.md` today, and nothing below is a methodology contract until one is written. The name of any library surface is undecided.
+**Status: source review.** FAT with one shared launch date is implemented as `ForecastedTreatmentEffects`; its methodology contract is the section of that name in `docs/methodology/REGISTRY.md`, not the text below. DFAT, staggered dates and the pre-treatment tests are not implemented.
 
 ## Forecasted Average Treatment effect, FAT (working title)
 
@@ -149,7 +149,7 @@ A **placebo FAT** has origin `s` and horizon `k` with `s + k <= tau`. For `R = q
 On a balanced panel with the same `q`, calendar window and target for all units (so a common launch date, `R` and anticipation) the point estimate equals the same fit on the cross-sectional averages (Equation 18, p. 22), and the coefficient on the dummy for `tau + h` in a pooled regression over `tau - R + 1, ..., tau + h` with polynomial terms and one dummy for every period after `tau` (Equation 19, p. 22; whether the trends are unit-specific does not matter, footnote 10). On unbalanced panels these shortcuts "may yield inconsistent estimates for ATT" (p. 21).
 
 **Reference implementation(s):**
-- R: package `fatEstimator`, https://github.com/LauraZell/FAT_package, named on p. 1. Not run or compared for this review.
+- R: package `fatEstimator`, https://github.com/LauraZell/FAT_package, named on p. 1. Not run for this review; compared later for the implementation (see REGISTRY).
 - Stata: none named in the paper.
 
 **Requirements checklist:**
@@ -304,4 +304,4 @@ Standard cross-validation targets accuracy, not unbiasedness. A version that tar
 7. **Formulas that need another source.** The two-sample test with unequal covariance matrices is cited (Krishnamoorthy and Yu 2004), not written out. The curvature test is described in words (with Welch's version for two groups); the degrees of freedom of its t-test are not stated.
 8. **Gaps inside the window.** Definition 1 uses the last `R_i` consecutive periods before treatment. In Appendix C.4, FAT uses a state at a horizon when its forecast and outcome are available (p. 87). The paper allows unbalanced panels but does not say whether a unit with a missing period in the window should use fewer periods, reach further back, or be dropped. Table 11 restricts the fixed-window tests to units observed in every year of the window, and uses each state's observed years for the whole-history curvature test.
 9. **Extrapolation bias with a wrong trend.** Footnote 9 (p. 16) notes that approximating the trend by a polynomial before treatment does not bound the forecast bias after it. No general bound on its size is offered.
-10. **Journal version not compared.** See "Source reviewed". The comparison should be made before the formulas are implemented.
+10. **Journal version: no difference in the formulas used.** Equations 4 and 10-11, Assumptions 1-4, Theorems 1-2, Lemma 2 and Appendix B (divisor `n`) are the same in both versions. Only numbering differs: Equations 32-33 are A.2-A.3 in the journal. The journal prints Appendices A-B and puts Online Appendix C in its supplementary material, which was not compared.

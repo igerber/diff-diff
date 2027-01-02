@@ -2948,22 +2948,19 @@ class TestDesignMissingVariance:
         from diff_diff.bootstrap_chunking import effective_weight_backend
         from tests import _capture_continuous_did_design_baseline as base
 
-        if n_boot and panel_name in ("exact", "lone"):
-            # Replay the normal exact-fit draws used to capture the baseline.
-            monkeypatch.setattr(
-                "diff_diff.continuous_did._resample_exact_errors",
-                lambda draws, pool, mean_noise: draws,
-            )
         stored = json.loads(base.PATH.read_text())[effective_weight_backend()]
         cases = [c for c in base.cases() if c[0] == panel_name and c[2] == n_boot]
         assert len(cases) == (9 if n_boot else 11)
         for case in cases:
-            got, want = base.results(base.fit(*case), case[1]), stored["/".join(map(str, case))]
+            with base.normal_exact_draws():
+                fitted = base.fit(*case)
+            got, want = base.results(fitted, case[1]), stored["/".join(map(str, case))]
             assert got.keys() == want.keys()
             if case[1] not in base.FULL and len(got) > 1:
                 with monkeypatch.context() as m:
                     m.setattr(module, "_jackknife_means", lambda *args: None)
-                    linear = base.results(base.fit(*case), case[1])
+                    with base.normal_exact_draws():
+                        linear = base.results(base.fit(*case), case[1])
                 got.update({key: linear[key] for key in ("acrt", "acrt_d")})
             for key in want:
                 np.testing.assert_allclose(
@@ -3257,7 +3254,7 @@ class TestDesignMissingVariance:
     @pytest.mark.parametrize("mse", [False, True])
     def test_the_root_gives_the_design_variance(self, name, mse):
         from diff_diff import SurveyDesign
-        from diff_diff.continuous_did import _DesignRoot
+        from diff_diff.continuous_did import _DesignRoot, _resolve_design
         from diff_diff.survey import compute_replicate_if_variance, compute_survey_if_variance
 
         unit, _, _ = self._frame((2,))
@@ -3266,7 +3263,7 @@ class TestDesignMissingVariance:
         else:
             columns, args = self._replicates(unit, name)
             unit, args = unit.assign(**columns), {**args, "mse": mse}
-        resolved = SurveyDesign(**args).resolve(unit)
+        resolved = _resolve_design(SurveyDesign(**args), unit)[0]
         rng = np.random.default_rng(1)
         idx = rng.permutation(len(unit))[:25]  # scores of some units, in any order
         X = rng.normal(size=(25, 3)) * [1.0, 1e-3, 1e3]
@@ -4886,7 +4883,8 @@ class TestJackknifeVariance:
 
     @pytest.mark.parametrize("mse", [True, False])
     def test_a_replicate_of_units_without_full_weight(self, mse):
-        """A column that is positive only on them is no replicate."""
+        """A column that is positive only on them is no replicate: the same fit as with
+        combined weights, where the column is all zero."""
         from diff_diff import SurveyDesign
 
         unit, y, periods = self._frame((2,), (1, 2, 3), doses=np.tile([1.0, 2.0], 15))
@@ -4897,17 +4895,13 @@ class TestJackknifeVariance:
         args = {**args, "combined_weights": False, "mse": mse}
         kw = dict(treatment_type="discrete")
         # Not all JK1 columns: the linear contrasts of a full set average 0, so that an
-        # empty column counted among them would not move their centre.
-        args["replicate_weights"] = args["replicate_weights"][:-3]
-        R = len(args["replicate_weights"])
-        more = {
-            **args,
-            "replicate_weights": [*args["replicate_weights"], "empty"],
-            "replicate_scale": (R - 1) / R,
-            "replicate_rscales": np.ones(R + 1),
-        }
-        want = self._fit(unit, y, periods, SurveyDesign(**args), **kw)
-        got = self._fit(unit, y, periods, SurveyDesign(**more), **kw)
+        # estimate of 0 from the empty column would not move their centre.
+        args["replicate_weights"] = names = [*args["replicate_weights"][:-3], "empty"]
+        product = unit.assign(**{name: unit[name] * unit["w"] for name in names})
+        assert (product["empty"] == 0).all()
+        combined = SurveyDesign(**{**args, "combined_weights": True})
+        want = self._fit(product, y, periods, combined, **kw)
+        got = self._fit(unit, y, periods, SurveyDesign(**args), **kw)
         np.testing.assert_allclose(self._got(got), self._got(want), rtol=1e-10)
         assert got.overall_acrt_se == pytest.approx(want.overall_acrt_se, rel=1e-10)
         assert got.overall_acrt_conf_int == pytest.approx(want.overall_acrt_conf_int, rel=1e-10)

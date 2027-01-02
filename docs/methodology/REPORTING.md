@@ -2,7 +2,7 @@
 
 This document records the methodology choices embedded in
 `BusinessReport` and `DiagnosticReport` — the convenience layer that
-produces plain-English stakeholder narratives from a diff-diff estimator result (every scalar estimator result except the two rejected by type: `EventStudyResults` surfaces and `DurationDiDResults` — see the constructor rejection branches).
+produces plain-English stakeholder narratives from a diff-diff estimator result (every scalar estimator result except the three rejected by type: `EventStudyResults` surfaces, `DurationDiDResults` and `ForecastedTreatmentEffectsResults` — see the constructor rejection branches).
 
 Methodology for estimators lives in `REGISTRY.md`. This file is the
 single source for reporting-layer decisions; `REGISTRY.md` cross-links
@@ -15,7 +15,7 @@ here rather than duplicating content.
   `DiagnosticReportResults`.
 
 Both modules dispatch by `type(results).__name__` lookup to avoid
-circular imports across the result classes named in `_APPLICABILITY` / the per-class handlers. `DurationDiDResults` (Deaner & Ku 2026) is rejected by type: its identification is an untreated-hazard restriction on an absorbing outcome, so the mean-outcome parallel-trends battery and narrative do not apply — use `results.summary()`, `results.pretest` and `results.aggregate("event_study")`; admission is tracked in `TODO.md`. They do no estimator
+circular imports across the result classes named in `_APPLICABILITY` / the per-class handlers. `DurationDiDResults` (Deaner & Ku 2026) is rejected by type: its identification is an untreated-hazard restriction on an absorbing outcome, so the mean-outcome parallel-trends battery and narrative do not apply — use `results.summary()`, `results.pretest` and `results.aggregate("event_study")`; admission is tracked in `TODO.md`. `ForecastedTreatmentEffectsResults` is rejected by type as well: the method has no untreated group, so there are no parallel trends to describe — use `results.summary()` and `practitioner_next_steps(results)`. They do no estimator
 fitting; every effect, SE, p-value, CI, and sensitivity bound is
 either read from the fitted result, derived from the result's own
 post-fit `aggregate('event_study')` surface, or produced by an
@@ -326,7 +326,8 @@ what is reconciled.
 - **Note:** The HonestDiD tiers (breakdown value below 0.5, below 1, 1 or
   more) and the "x the pre-period variation" phrasing apply to
   `method="relative_magnitude"` only, whose `M` is that multiple. A smoothness
-  `M` is in the outcome's units, and a combined `M` is both at once, so for
+  `M` is in the outcome's units, and a combined `M` is a multiple of the largest
+  pre-period second difference, for which no tiers are defined. For
   these methods the reports give the breakdown value without a tier:
   `conclusion` is `"fragile"` only when it is 0, and `"robust_to_M_<value>"`
   otherwise.
@@ -596,7 +597,7 @@ what is reconciled.
     likely have caught it."
   - `>= 0.25 and < 1.0` &rarr; `moderately_powered` &mdash; "the test
     is informative but not definitive; see the sensitivity analysis
-    below for bounded-violation guarantees."
+    below for intervals that allow for violations."
   - `>= 1.0` &rarr; `underpowered` &mdash; "the test has limited
     power &mdash; a non-rejection does not prove the assumption. See
     the HonestDiD sensitivity analysis below for a more reliable

@@ -7,6 +7,7 @@ unit on a side" (``diff_diff/_lone_clusters.py``).
 import pickle
 import tracemalloc
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pandas as pd
@@ -565,6 +566,682 @@ def test_a_cluster_that_the_design_fixes_withholds_nothing(name):
         assert has_se(SURVEY_FITS[name](df, SurveyDesign(**design, lonely_psu="certainty")))
         # "adjust" gives a lone PSU a variance again, whatever the FPC
         assert not has_se(SURVEY_FITS[name](df, SurveyDesign(**design, lonely_psu="adjust")))
+
+
+MORE_SURVEY_FITS = {
+    **SURVEY_FITS,
+    "did-absorb": lambda df, s: did(df, dict(survey_design=s, absorb=["unit", "t"])),
+    "etwfe": lambda df, s: etwfe(df, dict(survey_design=s)),
+    "etwfe-never": lambda df, s: etwfe(df, dict(survey_design=s), control_group="never_treated"),
+    "sunab-bootstrap": lambda df, s: sun_abraham(df, dict(survey_design=s), n_bootstrap=9, seed=1),
+    "edid-bootstrap": lambda df, s: edid(df, dict(survey_design=s), n_bootstrap=20, seed=1),
+    "imputation-bootstrap": lambda df, s: imputation(df, dict(survey_design=s), **BOOTSTRAP),
+    "two-stage-bootstrap": lambda df, s: two_stage(df, dict(survey_design=s), **BOOTSTRAP),
+}
+
+
+def with_side(side, kinds):
+    """A panel whose ``side`` has one PSU of two units for each of ``kinds``; the other side
+    has ten sampled ones.
+
+    "census" PSUs are all of their stratum, and a "single" one is alone in a sampled stratum.
+    """
+    n = 2 * len(kinds)
+    df = make_panel(*((n, 20) if side == "treated" else (20, n)))
+    psu, on_side = df.unit // 2, df.d == (side == "treated")
+    first = 0 if side == "treated" else 10
+    kind = np.where(on_side, np.array(kinds)[(psu - first).clip(0, len(kinds) - 1)], "sampled")
+    df["psu"] = psu
+    df["stratum"] = np.where(kind == "single", "single" + psu.astype(str), kind)
+    df["size"] = np.where(kind == "census", kinds.count("census"), 1000)
+    return df
+
+
+def fit_side(name, side, kinds, lonely_psu):
+    design = dict(weights="w", psu="psu", strata="stratum", fpc="size")
+    survey = SurveyDesign(**design, lonely_psu=lonely_psu)
+    return fit_with_warnings(lambda d: MORE_SURVEY_FITS[name](d, survey), with_side(side, kinds))
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("side", ["treated", "comparison"])
+@pytest.mark.parametrize("name", MORE_SURVEY_FITS)
+def test_only_psus_that_the_variance_uses_count(name, side):
+    """#1133: a census PSU has no sampling variance, and ``remove`` drops that of a PSU alone
+    in its stratum, so neither shows how a single sampled PSU varies."""
+    for kinds, lonely_psu in (
+        (["sampled", "census"], "remove"),
+        (["sampled", "single"], "certainty"),
+        (["sampled", "single"], "remove"),
+        (["single", "single"], "remove"),
+        (["single"], "remove"),
+        (["single", "census"], "remove"),
+    ):
+        result, told = fit_side(name, side, kinds, lonely_psu)
+        estimates = np.atleast_1d(result.att)
+        se = np.atleast_1d(result.se)
+        if hasattr(result, "is_reference"):
+            estimates, se = (a[~np.asarray(result.is_reference)] for a in (estimates, se))
+        assert np.isfinite(estimates).all() and np.isnan(se).all(), (kinds, lonely_psu)
+        if not hasattr(result, "event_time"):
+            assert_nan_inference(
+                dict(se=result.se, t_stat=result.t_stat, p_value=result.p_value)
+                | dict(conf_int=result.conf_int)
+            )
+        (warning,) = told
+        assert "(census or certainty PSUs and those left out by" in str(warning.message)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("side", ["treated", "comparison"])
+@pytest.mark.parametrize("name", MORE_SURVEY_FITS)
+def test_sides_with_a_variance_or_without_any_keep_their_inference(name, side):
+    """Two PSUs that count are enough, "adjust" keeps single ones, and a side in PSUs without
+    sampling variance is exempt."""
+    for kinds, lonely_psu in (
+        (["sampled", "sampled", "census", "single"], "remove"),
+        (["single", "single"], "adjust"),
+        (["census", "census"], "remove"),
+        (["single", "census"], "certainty"),
+    ):
+        result, told = fit_side(name, side, kinds, lonely_psu)
+        assert has_se(result) and not told, (kinds, lonely_psu)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("name", ["imputation", "two-stage", "etwfe", "sunab"])
+def test_each_estimate_of_a_staggered_fit_counts_its_own_psus(name):
+    """Cohort 4: one sampled and one census PSU. Cohort 5: three sampled ones."""
+    df = make_panel(10, 16)
+    df["g"] = np.select([df.unit < 4, df.unit < 10], [4, 5], 0)
+    df["on"] = ((df.g > 0) & (df.t >= df.g)).astype(int)
+    df["psu"] = df.unit // 2
+    df["stratum"], df["size"] = (df.psu != 0).astype(int), np.where(df.psu == 0, 1, 1000)
+    survey = SurveyDesign(weights="w", psu="psu", strata="stratum", fpc="size")
+    result, told = fit_with_warnings(lambda d: MORE_SURVEY_FITS[name](d, survey), df)
+    assert np.isfinite(result.se) and result.p_value < 1
+    if name in ("sunab", "etwfe"):  # their cells are judged in the fit
+        cells = result.cohort_effects if name == "sunab" else result.group_time_effects
+        assert all(np.isnan(row["se"]) == (g == 4) for (g, _), row in cells.items())
+        assert len(told) == 1
+    # Only cohort 4 reaches event time 2
+    if name in ("imputation", "two-stage"):
+        with pytest.warns(UserWarning, match="treated side of .* rests on a single unit or PSU"):
+            assert without_se(result, "group") == {4}
+        assert without_se(result) == {2}
+    elif name == "etwfe":
+        by_cohort = result.aggregate("group").group_effects
+        assert {g for g, row in by_cohort.items() if np.isnan(row["se"])} == {4}
+        by_event = result.aggregate("event_study").event_study_effects
+        assert {e for e, row in by_event.items() if np.isnan(row["se"])} == {2}
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_psu_left_out_of_the_variance_does_not_restore_inference():
+    """SunAbraham: cohort 5 is one sampled PSU and one that is left out and seen only from
+    period 5 on. Its cells need the sampled one, whether or not the other is in the fit."""
+    df = make_panel(5, 6)
+    df["g"] = np.select([df.unit < 3, df.unit < 5], [4, 5], 0)
+    df = df[(df.unit != 4) | (df.t >= 5)]
+    df["stratum"] = (df.unit == 4).astype(int)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", lonely_psu="remove")
+    result, told = fit_with_warnings(lambda d: sun_abraham(d, dict(survey_design=survey)), df)
+    assert np.isfinite(result.event_study_effects[0]["effect"]) and len(told) == 1
+    assert np.isnan([result.se, result.event_study_effects[0]["se"]]).all()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_a_unit_that_its_own_effect_absorbs_does_not_count(fit, bootstrap):
+    """The comparison side is two census PSUs, and one sampled unit seen only at the first lead.
+    Its outcome changes nothing, so the side stays exempt."""
+    df = make_panel(4, 5, periods=6, start=3)
+    df = df[(df.unit != 8) | (df.t == 0)]
+    df["stratum"] = df.unit.isin([4, 5, 6, 7]).astype(int)
+    df["size"] = np.where(df.stratum == 1, 4, 1000)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    fits = []
+    for data in (df, df.assign(w=df.w.where(df.unit != 8, 0.0))):
+        with warnings.catch_warnings(record=True) as told:
+            warnings.simplefilter("always")
+            result = fit(
+                data,
+                dict(survey_design=survey),
+                **(BOOTSTRAP if bootstrap else dict(pretrends=True)),
+            )
+            lost = without_se(result)
+        assert not lost and not [x for x in told if "rests on" in str(x.message)]
+        if fit is imputation:
+            test = result.pretrend_test()
+            assert np.isfinite([test["f_stat"], test["p_value"]]).all()
+            fits.append(test["f_stat"])
+    assert len(fits) < 2 or fits[0] == pytest.approx(fits[1], rel=1e-9)
+    # Seen in all periods it counts, and it is the only one of its side that does
+    df = make_panel(4, 5, periods=6, start=3)
+    df["stratum"] = df.unit.isin([4, 5, 6, 7]).astype(int)
+    df["size"] = np.where(df.stratum == 1, 4, 1000)
+    result = fit(
+        df, dict(survey_design=survey), **(BOOTSTRAP if bootstrap else dict(pretrends=True))
+    )
+    assert np.isnan(result.se) and without_se(result) >= {-3, -2, 0, 1, 2}
+    if fit is imputation:
+        assert np.isnan(result.pretrend_test()["f_stat"])
+
+
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_cohorts_compare_for_a_lead_that_they_have_in_another_period(fit):
+    """Cohorts 2 and 3 have lead -2 in periods 0 and 1, each against the other one and the
+    never-treated units: one in a sampled PSU and one in a census PSU."""
+    start = np.array([2, 2, 3, 3, 0, 0])
+    df = pd.DataFrame({"unit": np.repeat(np.arange(6), 4), "t": np.tile(np.arange(4), 6)})
+    df["g"] = start[df.unit]
+    df["y"] = ((df.unit == 4) & (df.t == 0)).astype(float)
+    df["stratum"] = (df.unit == 5).astype(int)
+    df = df.assign(size=np.where(df.stratum == 1, 1, 50), w=1.0)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+
+    def leads(data):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = fit(data, dict(survey_design=survey), pretrends=True)
+            return result, result.aggregate("event_study").to_dataframe().set_index("event_time")
+
+    result, events = leads(df)
+    assert np.isfinite(events.loc[-2, ["se", "p_value"]].astype(float)).all()
+    if fit is imputation:
+        # The regression of the untreated rows on unit and period effects and lead -2, with
+        # the variance between the five sampled PSUs
+        rows = df[(df.g == 0) | (df.t < df.g)]
+        lead = ((rows.g > 0) & (rows.t - rows.g == -2)).to_numpy(float)
+        X = np.column_stack([dummies(rows.unit), dummies(rows.t)])
+        net = lead - X @ np.linalg.pinv(X) @ lead
+        X = np.column_stack([X, lead])
+        beta = np.linalg.pinv(X) @ rows.y.to_numpy()
+        scores = np.bincount(rows.unit, net * (rows.y - X @ beta) / (net @ net))[:5]
+        variance = (1 - 5 / 50) * 5 * np.var(scores, ddof=1)
+        test = result.pretrend_test(n_leads=1)
+        assert test["f_stat"] == pytest.approx(beta[-1] ** 2 / variance, rel=1e-8)
+        assert test["f_stat"] == pytest.approx(0.2400483, rel=1e-6)
+        assert 0 < test["p_value"] < 1
+    # Cohort 3 in census PSUs and not seen in period 1: the lead is that of cohort 2 alone. Its
+    # own later rows compare for nothing, so one sampled PSU is left to compare with.
+    census = df.assign(stratum=df.unit.isin([2, 3, 5]).astype(int))
+    census["size"] = np.where(census.stratum == 1, 3, 50)
+    census = census[(census.g != 3) | (census.t != 1)]
+    assert np.isnan(leads(census)[1].loc[-2, "se"])
+
+
+def exact_shares(X, y, w):
+    """The weight of each outcome in the coefficient of ``y`` next to the columns of ``X``, over
+    the largest one, and columns of ``X`` that span it. Integers and fractions: no rounding."""
+    X, w = X.astype(int).tolist(), [Fraction(float(v)) for v in w]
+    k = len(X[0])
+    Z = [[*x, v] for x, v in zip(X, y)]
+    A = [[sum(wi * z[a] * z[b] for wi, z in zip(w, Z)) for b in range(k + 1)] for a in range(k)]
+    pivots = []
+    for c in range(k):
+        r = len(pivots)
+        at = next((i for i in range(r, k) if A[i][c]), None)
+        if at is None:
+            continue
+        A[r], A[at] = A[at], A[r]
+        A[r] = [v / A[r][c] for v in A[r]]
+        for i in range(k):
+            if i != r and A[i][c]:
+                A[i] = [v - A[i][c] * p for v, p in zip(A[i], A[r])]
+        pivots.append(c)
+    slopes = {c: A[r][k] for r, c in enumerate(pivots)}
+    parts = [abs(wi * (v - sum(b * x[c] for c, b in slopes.items()))) for wi, x, v in zip(w, X, y)]
+    largest = max(parts)
+    return np.array([float(p / largest) if largest else 0.0 for p in parts]), pivots
+
+
+@pytest.mark.parametrize("covariate", ["none", "some", "close to collinear"])
+def test_the_outcomes_that_move_a_coefficient(covariate):
+    """Against exact arithmetic: weights by arm, unit or row whose ratio goes up to 1e8."""
+    from diff_diff._lone_clusters import _moves, moving_outcomes
+
+    seen = {True: 0, False: 0}
+    for seed in range(300):
+        rng = np.random.default_rng(seed)
+        n = rng.integers(10, 40)
+        effects = [rng.integers(0, 10, n), rng.integers(0, 2, n), rng.integers(0, 2, n)]
+        lead = effects[1] * effects[2]
+        ratio = [1.0, 6.0, 1e3, 1e6, 1e8][seed % 5]
+        high = [effects[1] == 1, (rng.random(10) < 0.5)[effects[0]], rng.random(n) < 0.5][seed % 3]
+        w = np.where(high, ratio, 1.0)
+        X, x = np.column_stack([dummies(c) for c in effects]), None
+        if covariate != "none":
+            x = rng.integers(-5, 6, (n, 1)) + (covariate != "some") * 10**5 * lead[:, None]
+            X = np.column_stack([X, x])
+            x = x.astype(float)
+        share, columns = exact_shares(X, lead.tolist(), w)
+        if not share.any():
+            continue
+        Z = np.column_stack([X[:, columns], lead]).astype(float)
+        for got in (
+            _moves(effects, lead, w, x),
+            moving_outcomes(Z, [len(columns)], np.ones(len(columns) + 1), w)[:, 0],
+        ):
+            # The limit is 1e-7. Next to it rounding decides
+            assert got[share > 2e-7].all() and not got[share < 3e-8].any(), seed
+        seen[True] += int((share > 2e-7).sum())
+        seen[False] += int((share == 0).sum())
+    assert min(seen.values()) > 200
+
+
+@pytest.mark.parametrize("solved", ["slowly", "directly", "not"])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_the_count_with_many_periods_in_a_chain(monkeypatch, fit, solved):
+    """Every pair of neighbouring periods has four comparison units, so the solve behind the
+    count is slow, or stops early if weights differ too. A direct one then decides, or, if that is
+    too large, nothing does and the warning says so. In the last pair three units are in census
+    PSUs. A sampled unit that is seen in the last period only has no weight, so the comparison
+    side there has one sampled PSU."""
+    rng = np.random.default_rng(0)
+    n, powers = (999, 8) if solved == "slowly" else (240, 15)
+    if solved == "not":
+        monkeypatch.setattr("diff_diff._lone_clusters._DENSE", 0)
+    pair = np.repeat(np.arange(n), 4)
+    size = 2.0 ** np.repeat(rng.integers(0, powers, n), 4)
+    size[-4:] = [128, 1, 1, 1]
+    census = np.zeros(len(pair) + 5, dtype=int)
+    census[len(pair) - 3 : len(pair)] = 1
+    first = np.concatenate([pair, [0] * 4, [n]])
+    last = np.concatenate([pair + 1, [n] * 5])
+    unit = np.arange(len(first))
+    df = pd.DataFrame({"unit": np.tile(unit, 2), "t": np.concatenate([first, last])})
+    df = df.drop_duplicates()
+    df["g"] = np.where((df.unit >= len(pair)) & (df.unit < len(pair) + 4), n, 0)
+    df["w"] = np.concatenate([size, np.ones(5)])[df.unit]
+    df["stratum"] = census[df.unit]
+    df["size"] = np.where(df.stratum == 1, 3, 10_000)
+    df["y"] = rng.normal(size=len(df))
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    said = "comparison side of the overall ATT rests on"
+    if solved == "not":
+        said = (
+            "PSUs on the comparison side of the overall ATT could not be counted, because the sol"
+        )
+    with pytest.warns(UserWarning, match=said):
+        result = fit(df, dict(survey_design=survey))
+    assert np.isfinite(result.att)
+    assert_nan_inference(
+        dict(se=result.se, t_stat=result.t_stat, p_value=result.p_value, conf_int=result.conf_int)
+    )
+
+
+@pytest.mark.parametrize("fit", [imputation, two_stage, sun_abraham, etwfe])
+def test_without_a_solve_only_estimates_that_need_the_count_lose_their_se(monkeypatch, fit):
+    """Units 0-3 are treated in period 4 and not seen in period 1. Units 4-7 are seen before
+    period 4, and units 8-11 in periods 1 and 4, so only a chain links them with the treated
+    ones. Unit 12 is a census PSU."""
+    monkeypatch.setattr("diff_diff._lone_clusters._moves", lambda *a, **k: None)
+    df = pd.DataFrame({"unit": np.repeat(np.arange(13), 5), "t": np.tile(np.arange(5), 13)})
+    df["g"] = np.where(df.unit < 4, 4, 0)
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+    df["w"] = 1.0
+    df["stratum"] = (df.unit == 12).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 50)
+    df = df[~df.unit.between(4, 7) | (df.t < 4)]
+    chain = df[(df.unit > 3) | (df.t != 1)]
+    chain = chain[~chain.unit.between(8, 11) | chain.t.isin([1, 4])].reset_index(drop=True)
+    census = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    with pytest.warns(UserWarning, match="could not be counted, because the solve"):
+        result = fit(chain, dict(survey_design=census))
+    assert np.isfinite(result.att)
+    assert_nan_inference(
+        dict(se=result.se, t_stat=result.t_stat, p_value=result.p_value, conf_int=result.conf_int)
+    )
+    assert "could not be counted" in result._inference_withheld_reason
+    # Where all PSUs count, or the units compare directly, no solve is needed
+    sampled = SurveyDesign(weights="w", psu="unit")
+    for data, design in [(chain, sampled), (chain, None), (df.reset_index(drop=True), census)]:
+        assert np.isfinite(fit(data, dict(survey_design=design)).se)
+    monkeypatch.undo()
+    assert np.isfinite(fit(chain, dict(survey_design=census)).se)
+
+
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_a_lead_without_a_solve_has_no_se(monkeypatch, fit):
+    monkeypatch.setattr("diff_diff._lone_clusters._moves", lambda *a, **k: None)
+    df = make_panel(6, 6)
+    df["w"] = 1.0
+    df["stratum"] = (df.unit == df.unit.max()).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 50)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    result = fit(df, dict(survey_design=survey), pretrends=True)
+    assert np.isfinite(result.se)
+    with pytest.warns(UserWarning, match="event time -2.* could not be counted, because the solve"):
+        events = result.aggregate("event_study").to_dataframe().set_index("event_time")
+    assert np.isfinite(events.loc[-2, "att"]) and np.isnan(events.loc[-2, "se"])
+    assert np.isfinite(events.loc[0, "se"])
+
+
+CENSUS = dict(weights="w", psu="psu", strata="stratum", fpc="size")
+COVARIATE_FITS = {
+    "did": lambda df, f: did(df, dict(covariates=["x"], unit="unit", **f)),
+    "did-absorb": lambda df, f: did(df, dict(covariates=["x"], absorb=["unit", "t"], **f)),
+    "twfe": lambda df, f: twfe(df, dict(covariates=["x"], **f)),
+    "event": lambda df, f: event_study(df, dict(covariates=["x"], **f)),
+    "sunab": lambda df, f: sun_abraham(df, dict(covariates=["x"], **f)),
+    "sunab-bootstrap": lambda df, f: sun_abraham(
+        df, dict(covariates=["x"], **f), n_bootstrap=9, seed=1
+    ),
+    "lpdid": lambda df, f: lpdid(df, dict(covariates=["x"], **f), pre_window=2, post_window=0),
+    "etwfe": lambda df, f: etwfe(df, dict(xtvar=["x"], **f)),
+    "etwfe-never": lambda df, f: etwfe(df, dict(xtvar=["x"], **f), control_group="never_treated"),
+    "imputation": lambda df, f: imputation(df, dict(covariates=["x"], **f)),
+    "two-stage": lambda df, f: two_stage(df, dict(covariates=["x"], **f)),
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("side", ["treated", "comparison"])
+@pytest.mark.parametrize("name", COVARIATE_FITS)
+def test_a_psu_that_a_covariate_takes_out_of_the_estimate_does_not_count(name, side):
+    """#1133: two sampled PSUs and a census one, and a policy of one sampled PSU as covariate."""
+    if name.startswith("etwfe") and side == "treated":
+        pytest.skip("refuses the covariate: it is the effect of that PSU")
+    periods = 4 if name == "lpdid" else 2
+    df = make_panel(*((6, 20) if side == "treated" else (20, 6)), periods, periods - 1)
+    first = 0 if side == "treated" else 10
+    df["psu"] = df.unit // 2
+    df["stratum"] = (df.psu == first + 2).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 1000)
+    survey = dict(survey_design=SurveyDesign(**CENSUS))
+    policy = 1.0 * ((df.psu == first + 1) & (df.post == 1))
+    change = 5.0 * policy
+    with_policy, told = fit_with_warnings(
+        lambda d: COVARIATE_FITS[name](d, survey), df.assign(x=policy)
+    )
+    moved = COVARIATE_FITS[name](df.assign(x=policy, y=df.y + change), survey)
+    assert np.isfinite(with_policy.att).all()
+    np.testing.assert_allclose(moved.att, with_policy.att, atol=1e-8)
+    assert not has_se(with_policy) and told
+    # An ordinary covariate leaves both PSUs in the estimate
+    ordinary, told = fit_with_warnings(lambda d: COVARIATE_FITS[name](d, survey), df)
+    assert has_se(ordinary) and not told
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_a_covariate_that_the_fit_leaves_out_changes_no_count(fit, bootstrap):
+    """The second covariate is the first one but for 1e-9, which the first step ignores."""
+    df = make_panel(20, 6, periods=2, start=1)
+    df["psu"] = np.where(df.d == 1, df.unit, 20 + (df.unit - 20) // 2)
+    df["stratum"] = (df.psu == 22).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 1000)
+    df["policy"] = 1.0 * ((df.psu == 21) & (df.post == 1))
+    df["near"] = df.policy / 2 + 1e-9 * df.x
+    options = dict(rank_deficient_action="silent", **(BOOTSTRAP if bootstrap else {}))
+    survey = SurveyDesign(**CENSUS)
+    results = [
+        fit(df, dict(covariates=x, survey_design=survey), **options)
+        for x in (["policy"], ["policy", "near"])
+    ]
+    assert results[0].att == pytest.approx(results[1].att, abs=1e-6)
+    assert np.isnan([r.se for r in results]).all()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_only_covariates_that_the_fit_kept_enter_the_count(fit, monkeypatch):
+    """The fixed effects contain the covariate "age", so the first step drops it."""
+    given, build = [], ImputedSides.__init__
+
+    def spy(self, *args, covariates=None, **kwargs):
+        given.append(covariates)
+        build(self, *args, covariates=covariates, **kwargs)
+
+    monkeypatch.setattr(ImputedSides, "__init__", spy)
+    df = with_side("treated", ["sampled", "census"])
+    df["age"] = 30.0 + df.unit + df.t
+    survey = dict(survey_design=SurveyDesign(**CENSUS))
+    result = fit(df, dict(covariates=["age", "x"], **survey), pretrends=True)
+    without_se(result)  # the aggregation builds its own
+    assert len(given) >= 2
+    for covariates in given:
+        np.testing.assert_array_equal(covariates, df[["x"]])
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_covariates_of_rows_without_weight_change_no_count(fit, bootstrap):
+    """The comparison side is two sampled PSUs, the policy of one of them as covariate, and a
+    census PSU. A PSU of weight zero has a code for a missing value in the covariate."""
+    df = make_panel(8, 4, periods=2, start=1)
+    df["x"] = ((df.unit == 8) & (df.t == 1)).astype(float)
+    df["w"] = np.where(df.unit == 11, 0.0, 1.0)
+    df["stratum"] = (df.unit == 10).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 1000)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    fits = [
+        fit(
+            df.assign(x=df.x.where((df.unit != 11) | (df.t == 0), code)),
+            dict(covariates=["x"], survey_design=survey),
+            **(dict(n_bootstrap=49, seed=1) if bootstrap else {}),
+        )
+        for code in (0.0, 1e12)
+    ]
+    assert fits[0].att == pytest.approx(fits[1].att, rel=1e-9)
+    for result in fits:
+        assert np.isnan(result.se) and 0 in without_se(result)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_leads_with_a_covariate_and_a_large_heavy_comparison_side(fit, bootstrap):
+    """One sampled and one census comparison PSU of 3,750 units with weight 5e7 each."""
+    df = make_panel(4, 7500, periods=6, start=3)
+    df["psu"] = np.where(df.d == 1, df.unit, 4 + (df.unit - 4) // 3750)
+    df["w"] = np.where(df.d == 1, 1.0, 5e7)
+    df["stratum"] = (df.psu == 5).astype(int)
+    df["size"] = np.where(df.stratum == 1, 1, 1000)
+    survey = dict(covariates=["x"], survey_design=SurveyDesign(**CENSUS))
+    result = fit(df, survey, **(BOOTSTRAP if bootstrap else dict(pretrends=True)))
+    assert without_se(result) >= {-3, -2, 0, 1, 2}
+    if fit is imputation:
+        test = result.pretrend_test()
+        assert np.isnan([test["f_stat"], test["p_value"]]).all()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("seed", [1, 5, 12])
+def test_covariates_decide_which_psus_count_in_a_panel_with_gaps(seed):
+    """SunAbraham: a cell has a standard error exactly if, on each side, two sampled PSUs, or
+    census ones only, move it when their outcomes change."""
+    rng = np.random.default_rng(seed)
+    cohorts = [0] * rng.integers(2, 6) + [3] * rng.integers(2, 5) + [4] * rng.integers(2, 4)
+    df = make_panel(0, 2 * len(cohorts), periods=5)
+    df["psu"] = df.unit // 2
+    df["g"] = np.array(cohorts)[df.psu]
+    census = rng.random(len(cohorts)) < 0.4
+    df["stratum"] = census[df.psu].astype(int)
+    df["size"] = np.where(df.stratum == 1, max(census.sum(), 1), 1000)
+    df = df[rng.random(len(df)) > 0.3].reset_index(drop=True)
+    fit = dict(covariates=["x"], survey_design=SurveyDesign(**CENSUS))
+    cells, change = sun_abraham(df, fit).cohort_effects, rng.normal(size=len(df))
+    moves = {}
+    for psu, t in set(zip(df.psu, df.t)):
+        here = (df.psu == psu) & (df.t == t)
+        moved = sun_abraham(df.assign(y=df.y + here * change), fit).cohort_effects
+        for cell, row in cells.items():
+            moves[cell, psu, t] = abs(moved[cell]["effect"] - row["effect"]) > 1e-7
+    for (g, e), row in cells.items():
+        few = False
+        for treated in (True, False):
+            counted = [
+                census[p]
+                for p in range(len(cohorts))
+                if (cohorts[p] == g) == treated
+                and moves.get(((g, e), p, g + e))
+                and (treated or cohorts[p] in (0, g + e + 1))
+            ]
+            few |= bool(counted) and not all(counted) and counted.count(False) < 2
+        assert np.isnan(row["se"]) == few, (g, e)
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+def test_etwfe_rows_left_out_of_the_variance_stay_out(control_group):
+    """PSU L is alone in its stratum. Without it, cohort 2 rests on PSU A in period 2, and A is
+    on both sides of that cell. With never-treated comparisons only L has the reference period of
+    cohort 2, so the cohort is lost on its treated side and the averages rest on cohort 3."""
+    df = pd.DataFrame(
+        [
+            (f"{psu}{g}{i}", t, g, psu, "L" if psu == "L" else "S")
+            for g, psu, periods in (
+                (2, "A", (0, 2)),
+                (2, "L", (1, 2)),
+                (3, "D", (1, 2, 3)),
+                (3, "E", (1, 2, 3)),
+                (0, "A", (0, 2)),
+                (0, "B", (1, 2, 3)),
+                (0, "C", (1, 2, 3)),
+            )
+            for i in range(3)
+            for t in periods
+        ],
+        columns=["unit", "t", "g", "psu", "stratum"],
+    )
+    df["y"], df["w"] = np.random.default_rng(0).normal(size=len(df)), 1.0
+    survey = SurveyDesign(weights="w", psu="psu", strata="stratum", lonely_psu="remove")
+    result = etwfe(df, dict(survey_design=survey), control_group=control_group)
+    by_event = result.aggregate("event_study").event_study_effects
+    both_sides = control_group == "not_yet_treated"
+    assert np.isfinite(result.att) and np.isnan(result.se) == both_sides
+    assert np.isfinite(by_event[0]["att"]) and np.isnan(by_event[0]["se"]) == both_sides
+    assert np.isnan(result.group_time_effects[(2, 2)]["se"])
+    assert np.isfinite(result.group_time_effects[(3, 3)]["se"])
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(
+    "left_out, se", [((0, 1, 9), 0.860604), ((0, 1), 0.858768), ((9,), 0.845714)]
+)
+def test_etwfe_a_cohort_left_out_of_the_variance_is_a_loss_of_the_treated_side(left_out, se):
+    """PSUs 0 and 1 are all of cohort 2, and PSU 9 is one of five never-treated ones. Without
+    them cohort 2 has no treated side. Cohort 3 and the comparisons are not affected."""
+    cohort = np.array([2, 2, 3, 3, 3, 0, 0, 0, 0, 0])
+    df = pd.DataFrame({"unit": np.repeat(np.arange(10), 4), "t": np.tile(np.arange(4), 10)})
+    df["g"], df["w"] = cohort[df.unit], 1.0
+    df["y"] = ((7 * df.unit + 11 * df.t + 5 * df.unit * df.t) % 19) / 4
+    df["stratum"] = np.where(df.unit.isin(left_out), 100 + df.unit, 0)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", lonely_psu="remove")
+    result = etwfe(df, dict(survey_design=survey), cohort_shares="fixed")
+    assert result.se == pytest.approx(se, abs=1e-6)
+    lone = {cell for cell, row in result.group_time_effects.items() if np.isnan(row["se"])}
+    assert lone == ({(2, 2), (2, 3)} if 0 in left_out else set())
+    events = withheld_keys(result.aggregate("event_study").event_study_effects)
+    assert events == ({1} if 0 in left_out else set())  # only cohort 2 has event time 1
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("every_psu_counts", [True, False])
+def test_etwfe_looks_at_all_rows_only_for_a_count(monkeypatch, every_psu_counts):
+    looked_at, build = [], LoneSides.__init__
+
+    def spy(self, *args, rows=None, **kwargs):
+        looked_at.append(len(rows))
+        build(self, *args, rows=rows, **kwargs)
+
+    monkeypatch.setattr(LoneSides, "__init__", spy)
+    df = make_panel(20, 20, periods=4, start=2)
+    df["psu"] = df.unit // 5
+    df["stratum"] = 0 if every_psu_counts else (df.psu == 7).astype(int)
+    survey = SurveyDesign(weights="w", psu="psu", strata="stratum")
+    etwfe(df, dict(xtvar=["x"], survey_design=survey))
+    assert looked_at == [4 * 16 if every_psu_counts else len(df)]
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_sun_abraham_builds_the_psu_layout_once(monkeypatch):
+    import diff_diff.survey as survey_module
+
+    calls, build = [], survey_module.variance_status
+    monkeypatch.setattr(
+        survey_module, "variance_status", lambda design: calls.append(1) or build(design)
+    )
+    result, told = fit_side("sunab", "treated", ["sampled", "census"], "remove")
+    assert np.isnan(result.se) and told and len(calls) == 1
+
+
+def test_the_rows_that_move_a_coefficient_of_a_fit_with_covariates():
+    """Against the exact weights of a regression, with a column left out and row weights."""
+    from diff_diff._lone_clusters import moving_outcomes
+
+    for seed in range(100):
+        rng = np.random.default_rng(seed)
+        n = 40
+        place = rng.integers(0, 6, n)
+        alone = 1.0 * (np.arange(n) == 7)
+        X = np.column_stack([dummies(place), rng.normal(size=n) * 1e4, alone, alone])
+        w = rng.choice([0.5, 1.0, 3.0], n)
+        coefficients = np.r_[np.zeros(X.shape[1] - 1), np.nan]
+        root = np.sqrt(w)[:, None]
+        weight = np.linalg.pinv(X[:, :-1] * root, rcond=1e-14) * root.T
+        columns = [0, X.shape[1] - 3]
+        expected = np.abs(weight[columns].T)
+        got = moving_outcomes(X, columns, coefficients, w)
+        assert (got == (expected > 1e-9 * expected.max(axis=0))).all(), seed
+        assert not got[7].any() and got[:, 1].sum() > n / 2
+    # Many rows with large weights on one side
+    d = np.r_[np.ones(8), np.zeros(40_000)]
+    post = np.tile([0.0, 1.0], len(d) // 2)
+    X = np.column_stack([np.ones(len(d)), d * post, d, post])
+    assert moving_outcomes(X, [1], np.zeros(4), np.where(d == 1, 1.0, 1e8)).all()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("fit", [imputation, two_stage])
+def test_leads_of_a_side_with_very_large_weights(fit, bootstrap):
+    """One sampled and one census treated PSU whose weights are 1e8 times the others."""
+    df = make_panel(6, 18, periods=6, start=3)
+    df["psu"] = df.unit // 3
+    df["w"] = np.where(df.psu < 2, 1e8, 1.0)
+    df["stratum"] = (df.psu == 0).astype(int)
+    df["size"] = np.where(df.psu == 0, 1, 1000)
+    survey = SurveyDesign(weights="w", psu="psu", strata="stratum", fpc="size")
+    result = fit(
+        df, dict(survey_design=survey), **(BOOTSTRAP if bootstrap else dict(pretrends=True))
+    )
+    assert without_se(result) >= {-3, -2, 0, 1, 2}
+    if fit is imputation:
+        assert np.isnan(result.pretrend_test()["f_stat"])
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("name", ["did-absorb", "etwfe", "sunab", "imputation", "two-stage"])
+def test_a_comparison_unit_seen_once_does_not_end_the_exemption(name):
+    """The comparison side is a census PSU, without and with a sampled unit seen in one period."""
+    df = make_panel(4, 6, periods=6, start=4)
+    df["stratum"], df["size"] = (df.unit == 4).astype(int), np.where(df.unit == 4, 1, 1000)
+    alone = df[~df.unit.isin([5, 6, 7, 8, 9])]
+    absorbed = df[~df.unit.isin([6, 7, 8, 9]) & ((df.unit != 5) | (df.t == 5))]
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", fpc="size")
+    for data in (alone, absorbed):
+        result, told = fit_with_warnings(lambda d: MORE_SURVEY_FITS[name](d, survey), data)
+        assert has_se(result) and not told
+
+
+@pytest.mark.parametrize("lonely_psu, withheld", [("remove", True), ("certainty", False)])
+def test_fixed_effects_that_absorb_all_psus_but_those_left_out(lonely_psu, withheld):
+    """Three treated PSUs move to a place of their own as treatment starts; the two that stay
+    are alone in their strata."""
+    df = make_panel(5, 12)
+    df["place"] = np.where((df.unit < 3) & (df.post == 1), "B", "A")
+    alone = df.unit.isin([3, 4])
+    df["stratum"] = np.where(alone, "s" + df.unit.astype(str), "rest")
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", lonely_psu=lonely_psu)
+    fit = dict(survey_design=survey, unit="unit", absorb=["unit", "t", "place"])
+    result, told = fit_with_warnings(lambda d: did(d, fit), df)
+    assert np.isfinite(result.att) and np.isnan(result.se) == bool(told) == withheld
 
 
 def test_a_census_counted_in_rows_withholds_nothing():
@@ -1375,12 +2052,17 @@ def test_etwfe_link_of_a_unit_with_fixed_and_sampled_rows(sampled_link):
     assert len(told) == sampled_link and np.isfinite(result.se) != sampled_link
 
 
+@pytest.mark.parametrize("left_out", [False, True])
 @pytest.mark.parametrize("kind", ["unit", "pair of units", "row", "mover"])
-def test_links_against_the_rank_of_the_design(kind):
-    """Leave out every label in turn and ask the least-squares design for each cell."""
-    from diff_diff._lone_clusters import LoneSides
+def test_links_against_the_rank_of_the_design(kind, left_out):
+    """Leave out every label in turn and ask the least-squares design for each cell. Labels that
+    the variance leaves out go too. Where a cell is lost without them alone, they go on one side
+    at a time, so that the loss counts for the side whose rows cause it."""
+    from diff_diff.survey import LEFT_OUT, SAMPLED
 
     def identified(group, mean, cell, period, n):
+        if not len(group):
+            return False
         design = np.zeros((len(group), group.max() + 1 + n))
         design[np.arange(len(group)), group] = 1
         design[np.arange(len(group)), group.max() + 1 + mean] = 1
@@ -1407,11 +2089,17 @@ def test_links_against_the_rank_of_the_design(kind):
             "row": np.arange(len(unit)),
             "mover": rng.integers(0, 4, len(unit)),
         }[kind]
-        links = LoneSides(cohort > 0, {"x": label}, unit_effects=group).links(mean, cohort, 3 * t)
+        out = np.zeros(len(unit), dtype=bool)
+        if left_out:
+            out = np.isin(label, [x for x in np.unique(label) if rng.random() < 0.3])
+        status = np.where(out, LEFT_OUT, SAMPLED)
+        sides = LoneSides(cohort > 0, {"x": label}, unit_effects=group, status=status)
+        links = sides.links(mean, cohort, 3 * t)
         for cell in np.unique(mean[treated]):
             g, at = (3 if cell >= 2 * t else 2), cell % t
             whole = identified(group, mean, cell, at, 3 * t)
             assert links.identified(cell, at) == whole
+            rest = identified(group[~out], mean[~out], cell, at, 3 * t)
             alone: set = set()
             for side, spared in (
                 ("treated", cohort != g),
@@ -1420,14 +2108,18 @@ def test_links_against_the_rank_of_the_design(kind):
             ):
                 needed = [
                     x
-                    for x in np.unique(label)
-                    for left in [(label != x) | spared]
+                    for x in [*np.unique(label[~out]), *([-1] if out.any() else [])]
+                    for left in [((label != x) & ~out | spared) & ~(out & rest)]
                     if whole and not identified(group[left], mean[left], cell, at, 3 * t)
                 ]
-                codes = pd.unique(label)  # the check numbers the labels as they come
-                assert {codes[c] for _, c in links.needed(side, cell, at, g)} == set(needed) - (
-                    alone if side == "treated and comparison" else set()
-                )
+                # The check numbers the labels as they come, and -1 are only those left out
+                codes = {**dict(enumerate(pd.unique(label))), -1: -1}
+                if side == "treated and comparison":
+                    needed = [x for x in needed if x not in alone]
+                told = {codes[c] for _, c in links.needed(side, cell, at, g)}
+                # A cell that is lost without the left-out labels alone is lost with any other
+                # one gone as well. The check names only those that another cell may need.
+                assert told <= set(needed) if -1 in told & set(needed) else told == set(needed)
                 alone |= set(needed)
                 found, checked = found + bool(needed), checked + 1
     assert found > 20 and checked - found > 20
@@ -2617,7 +3309,8 @@ def test_periods_that_no_treated_unit_uses_are_not_searched(monkeypatch, base):
 
 
 def test_imputed_sides_against_leaving_out_each_cluster():
-    """Random panels with gaps, clusters of both sides, rows of weight zero or fixed ones."""
+    """Random panels with gaps, clusters of both sides, rows of weight zero, and PSUs that a
+    survey variance leaves out or that have no sampling variance."""
     seen = {}
 
     def note(kind, got, expected, seed):
@@ -2629,7 +3322,7 @@ def test_imputed_sides_against_leaving_out_each_cluster():
         with_lead = np.column_stack([X, lead[keep]])
         return np.linalg.matrix_rank(with_lead) == np.linalg.matrix_rank(X)
 
-    for seed in range(120):
+    for seed in [*range(120), *range(120, 420, 5)]:
         rng = np.random.default_rng(seed)
         n, periods = rng.integers(3, 9), rng.integers(3, 7)
         start = rng.choice([99, *range(1, periods)], n)
@@ -2645,7 +3338,11 @@ def test_imputed_sides_against_leaving_out_each_cluster():
             rng.integers(0, 6, len(unit)),
         ][seed % 4]
         w = np.where(rng.random(len(unit)) < 0.1 * (seed % 3 == 0), 0.0, 1.0)
-        varies = rng.random(cluster.max() + 1)[cluster] > 0.2 * (seed % 5 == 0)
+        status = np.ones(len(unit), dtype=int)
+        if seed % 5 == 0:  # a survey design is constant within units
+            cluster = rng.integers(0, 6, n)[unit]
+            status = rng.choice([0, 1, 2], 6, p=[0.2, 0.6, 0.2])[cluster]
+        counts, stays = status == 1, status != 2
         imputed = ~untreated & (w > 0) & _linked_through_untreated(unit, t, untreated, w)
 
         def sides():
@@ -2657,10 +3354,24 @@ def test_imputed_sides_against_leaving_out_each_cluster():
                 imputed=imputed,
                 levels={"it": cluster},
                 weights=w,
-                varies=varies,
+                status=status,
             )
 
-        names = np.unique(cluster[untreated & varies & (w > 0)])
+        def too_few(side):
+            """By count: fewer than two clusters that count, unless all are fixed."""
+            return side.any() and status[side].any() and len(set(cluster[side & counts])) < 2
+
+        def comparison(i):
+            """The rows of other cohorts in the period of row i with a weight in the mean of
+            the imputed effects of its cohort then."""
+            free = untreated & (w > 0)
+            X = np.column_stack([dummies(unit), dummies(t)])
+            cell = imputed & (cohort == cohort[i]) & (t == t[i])
+            weight = X @ np.linalg.pinv(X[free].T @ X[free]) @ X[cell].mean(axis=0)
+            return free & (cohort != cohort[i]) & (t == t[i]) & (abs(weight) > 1e-9)
+
+        # -1: nothing but the clusters that the variance leaves out
+        names = [-1, *np.unique(cluster[untreated & counts & (w > 0)])]
         for row in np.flatnonzero(imputed)[:4]:
             # With rows of two clusters the treated side has several: the comparison is judged
             others = np.flatnonzero(imputed & (cluster != cluster[row]))
@@ -2668,14 +3379,29 @@ def test_imputed_sides_against_leaving_out_each_cluster():
                 continue
             rows = np.isin(np.arange(len(unit)), [row, others[0]])
             expected = False
+            if not counts.all():
+                expected = any(map(too_few, (rows, comparison(row), comparison(others[0]))))
             for one in names:
-                gone = (cluster == one) & varies
+                gone = (cluster == one) & counts | ~stays
                 still = _linked_through_untreated(unit, t, untreated & ~gone, w)
                 expected |= not (still & rows & ~gone).any()
                 for i in (row, others[0]):
                     left = untreated & ~(gone & (unit != unit[i]))
                     expected |= not _linked_through_untreated(unit, t, left, w)[i]
             note("effect", sides().check("it", rows), expected, seed)
+
+        def sides_of_lead(lead, columns):
+            """The rows with a weight in the coefficient of ``lead``, by side."""
+            X = np.column_stack([dummies(c) for c in columns])[used]
+            weight = np.zeros(len(at))
+            weight[used] = lead[used] - X @ np.linalg.pinv(X) @ lead[used]
+            moves = abs(weight) > 1e-9
+            others = ~lead & np.isin(t[at], t[at][lead & moves])
+            for side in (lead, others):
+                rows = np.zeros(len(unit), dtype=bool)
+                rows[at[side & moves]] = True
+                yield rows
+
         at = np.flatnonzero(untreated)
         used, event = w[at] > 0, np.where(cohort == 99, 0, t - cohort)[at]
         for h in np.unique(event[event < 0]):
@@ -2689,9 +3415,11 @@ def test_imputed_sides_against_leaving_out_each_cluster():
                 if in_span(lead, columns, used):
                     expected = "absorbed"
                 elif any(
-                    in_span(lead, columns, used & ~((cluster[at] == one) & varies[at]))
+                    in_span(lead, columns, used & stays[at] & ~((cluster[at] == one) & counts[at]))
                     for one in names
                 ):
+                    expected = "withheld"
+                elif not counts[at][used].all() and any(map(too_few, sides_of_lead(lead, columns))):
                     expected = "withheld"
                 lone = sides()
                 lone.check_lead("it", lead, more, absorbed=True)

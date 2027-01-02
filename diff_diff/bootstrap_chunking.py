@@ -177,6 +177,7 @@ def iter_survey_multiplier_weight_blocks(
         _center_survey_multipliers,
         _unstratified_fpc_fraction,
         generate_survey_multiplier_weights_batch,
+        iter_copy_multiplier_blocks,
     )
 
     if block_size < 1:
@@ -184,6 +185,11 @@ def iter_survey_multiplier_weight_blocks(
 
     # Callers only reach the survey-multiplier path with a resolved design.
     assert resolved_survey is not None
+    if getattr(resolved_survey, "psu_copies", None) is not None:
+        # Frequency weights: drawn one replicate at a time, whatever the block size
+        return iter_copy_multiplier_blocks(
+            n_bootstrap, resolved_survey, weight_type, rng, block_size=block_size
+        )
     psu = getattr(resolved_survey, "psu", None)
     strata = getattr(resolved_survey, "strata", None)
     if psu is None:

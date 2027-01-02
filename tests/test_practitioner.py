@@ -11,6 +11,7 @@ from diff_diff import (
     DifferenceInDifferences,
     HeterogeneousAdoptionDiDEventStudyResults,
     HeterogeneousAdoptionDiDResults,
+    SunAbraham,
     SurveyDesign,
     generate_did_data,
     generate_staggered_data,
@@ -385,6 +386,20 @@ class TestResultTypeDispatch:
         # Bacon should suggest switching to a robust estimator
         labels = [s["label"] for s in output["next_steps"]]
         assert any("heterogeneity-robust" in lbl for lbl in labels)
+
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    def test_sa_comparison_example(self, anticipation):
+        """The advised fit runs, with one more anticipation period than the fit at hand."""
+        data = generate_staggered_data(n_units=90, n_periods=8, seed=3)
+        columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+        fit = SunAbraham(anticipation=anticipation).fit(data, **columns)
+        steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
+        (code,) = [s["code"] for s in steps if "sa_alt" in s["code"]]
+        (line,) = [x[2:] for x in code.split("\n") if "sa_alt = " in x]
+        made = {}
+        exec(line, {"SunAbraham": SunAbraham}, made)
+        assert made["sa_alt"].anticipation == anticipation + 1
+        assert np.isfinite(made["sa_alt"].fit(data, **columns).att)
 
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)

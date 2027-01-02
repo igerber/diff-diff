@@ -46,6 +46,7 @@ from diff_diff.efficient_did_aggregation import (
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
     EfficientDiDBootstrapMixin,
+    bootstrap_design,
 )
 from diff_diff.fit_ledger import _user_helper
 
@@ -72,6 +73,7 @@ from diff_diff.efficient_did_weights import (
     compute_eif_nocov,
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
+    covariance_weights,
     enumerate_valid_triples,
     omega_zero_floor,
 )
@@ -223,7 +225,9 @@ def _build_edid_aggregation_kit(
             n_units=int(n_units),
             weight_type=bootstrap_results.weight_type,
             backend=bootstrap_results._replay_backend,
-            multiplier_scheme=replay_multiplier_scheme(resolved_survey_unit),
+            multiplier_scheme=replay_multiplier_scheme(
+                bootstrap_design(resolved_survey_unit, cluster_indices)
+            ),
         )
     return AggregationKit(
         bookkeeping={
@@ -1070,6 +1074,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         changes = OutcomeChanges(
             outcome_wide, {**cohort_masks, np.inf: never_treated_mask}, unit_level_weights
         )
+        omega_unit_weights = (
+            None
+            if unit_level_weights is None or self._unit_resolved_survey is None
+            else covariance_weights(
+                unit_level_weights, cohort_masks.values(), self._unit_resolved_survey.weight_type
+            )
+        )
         missing_baselines: List[Tuple[Any, Any]] = []
         for g in treatment_groups:
             # Under PT-Post, use per-group baseline Y_{g-1-anticipation}
@@ -1362,7 +1373,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         period_to_col=period_to_col,
                         period_1_col=effective_p1_col,
                         cohort_fractions=cohort_fractions,
-                        unit_weights=unit_level_weights,
+                        unit_weights=omega_unit_weights,
                     )
 
                     weights, _, cond_num = compute_efficient_weights(
@@ -1522,7 +1533,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 cohort_fractions=cohort_fractions,
                 unit_cohorts=unit_cohorts,
                 cluster_indices=unit_cluster_indices,
-                n_clusters=n_clusters,
                 resolved_survey=self._unit_resolved_survey,
                 unit_level_weights=self._unit_level_weights,
                 time_periods=time_periods,

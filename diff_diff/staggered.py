@@ -29,6 +29,9 @@ from diff_diff._covariate_support import (
     UNCOVERED_COVARIATES,
     ComparisonSupport,
     covariate_names,
+    is_poor_overlap,
+    poor_overlap_message,
+    share_outside_range,
     uncovered_message,
 )
 from diff_diff._dr_scores import (
@@ -38,7 +41,7 @@ from diff_diff._dr_scores import (
     logit_working_weights,
     odds_move,
 )
-from diff_diff._lone_clusters import LoneSide
+from diff_diff._lone_clusters import LEVEL_IN_VARIANCE, LoneSide
 from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
@@ -448,6 +451,7 @@ def check_universal_bases(
     *,
     refuse: bool = True,
     weighted: bool = False,
+    covariates: Sequence[Any] = (),
 ) -> set:
     """Refuse a universal base period at which the cohort has no observed outcome.
 
@@ -465,7 +469,8 @@ def check_universal_bases(
     Returns the cohorts whose base is empty. With ``refuse=False`` (a
     delete-one jackknife refit, whose cohorts the caller then leaves out)
     nothing is raised. ``weighted`` names the survey-weight rule in the
-    message.
+    message, and ``covariates`` those with missing values, when a row also
+    needs complete covariates to count.
     """
     if base_period != "universal":
         return set()
@@ -476,15 +481,23 @@ def check_universal_bases(
             empty[g] = b
     if empty and refuse:
         what = (
-            "has no observed outcome with a positive survey weight among the cohort's units"
-            if weighted
-            else "has no observed outcome among the cohort's units"
+            "has no observed outcome"
+            + (
+                f" with complete covariates (missing values in {', '.join(map(repr, covariates))})"
+                if covariates
+                else ""
+            )
+            + (" with a positive survey weight" if weighted and not covariates else "")
+            + (" and a positive survey weight" if weighted and covariates else "")
+            + " among the cohort's units"
         )
         listed = ", ".join(f"cohort {g} (base period {b})" for g, b in empty.items())
         raise ValueError(
             f"{owner}(base_period='universal'): the universal base period of "
             f"{listed} {what}, so the cohort's effects "
-            "cannot be measured against it. Use base_period='varying', or remove "
+            "cannot be measured against it. "
+            + ("Fill in the covariates at that period, use " if covariates else "Use ")
+            + "base_period='varying', or remove "
             "those cohorts from the data (docs/input-contract.md, IC-03)."
         )
     return set(empty)
@@ -497,6 +510,7 @@ def universal_base_support(
     cohort: str,
     groups: List,
     weights: Optional[np.ndarray],
+    complete: Optional[np.ndarray] = None,
 ) -> Tuple[List, set]:
     """Cohorts to check and ``(cohort, period)`` pairs with an observed outcome.
 
@@ -504,9 +518,12 @@ def universal_base_support(
     (``weights=None``) every row with an observed outcome counts. With one,
     only rows with a positive weight count, and a cohort with no
     positive-weight row (outside the domain) is not checked: it has no mass
-    and gets no reference cell. ``weights`` is row-aligned with ``df``.
+    and gets no reference cell. ``weights`` is row-aligned with ``df``, and so
+    is ``complete``: when given, only the rows it marks count.
     """
     seen = df[outcome].notna().to_numpy()
+    if complete is not None:
+        seen = seen & complete
     if weights is not None:
         pos = np.asarray(weights, dtype=float) > 0
         seen = seen & pos
@@ -514,6 +531,149 @@ def universal_base_support(
         groups = [g for g in groups if g in in_domain]
     pairs = set(zip(df.loc[seen, cohort].tolist(), df.loc[seen, time].tolist()))
     return groups, pairs
+
+
+class _MissingCovariates:
+    """What missing covariate values take out of a ``CallawaySantAnna`` fit.
+
+    Built from the caller's rows, before any of them leaves: which units have an
+    observed outcome (``seen``) and complete covariates (``complete``) in each period.
+    Only built when a value is missing. Units (rows, with ``panel=False``) are counted
+    when they have a positive survey weight. On the repeated-cross-section route
+    (``use_rc``) the grids hold one line per cohort instead of one per unit, which is all
+    that its cells need.
+    """
+
+    def __init__(
+        self,
+        data: pd.DataFrame,
+        complete: np.ndarray,
+        names: List[Any],
+        outcome: str,
+        unit: str,
+        time: str,
+        first_treat: str,
+        weights: Optional[np.ndarray],
+        *,
+        use_rc: bool,
+        rows_leave: bool,
+        in_design: bool,
+    ):
+        periods, labels = pd.factorize(pd.to_numeric(data[time]))
+        cohort = pd.to_numeric(data[first_treat]).to_numpy(dtype=np.float64)
+        units = pd.factorize(cohort if use_rc else data[unit])[0]
+        observed = np.isfinite(data[outcome].to_numpy(dtype=np.float64, na_value=np.nan))
+        named = (units >= 0) & (periods >= 0)
+        shape = (int(units.max(initial=-1)) + 1, len(labels))
+
+        def grid(rows: np.ndarray) -> np.ndarray:
+            out = np.zeros(shape, dtype=bool)
+            rows = rows & named
+            out[units[rows], periods[rows]] = True
+            return out
+
+        self.names = names
+        self.column = {t: j for j, t in enumerate(labels)}
+        counted = observed if weights is None else observed & (weights > 0)
+        self.seen = grid(counted)
+        self.use_rc = use_rc
+        self.complete = grid(complete)
+        self.cohort = np.zeros(shape[0])
+        self.cohort[units[named]] = np.where(np.isinf(cohort[named]), 0.0, cohort[named])
+        self.rows_leave = rows_leave  # incomplete rows leave at entry, not units
+        self.in_design = in_design  # units that leave keep zero weight in the design
+        self.lost = np.zeros(shape, dtype=bool)
+        incomplete = counted & named & ~complete
+        self.lost_rows = int(np.count_nonzero(incomplete))
+        self.lost_units = int(data.loc[incomplete, unit].nunique())
+        self.usable = grid(counted & complete)
+        self.emptied: List[Tuple[Any, Any]] = []
+        self.gone_periods: List[Any] = []
+        self.gone_cohorts: List[Any] = []
+        self.unit_left_a_cell = False
+
+    def record(self, estimator: Any, cells: Dict, grid: List) -> None:
+        """Compare each cell's units with and without the covariate condition."""
+        seen, complete = self.seen, self.complete
+        without = ~complete.any(axis=1)  # units with no complete row
+        had = seen.any(axis=1)
+        if self.rows_leave:
+            kept = self.usable.any(axis=1)
+            gone = np.atleast_1d(seen.any(axis=0) & ~self.usable.any(axis=0))
+            self.gone_periods = sorted(t for t, j in self.column.items() if gone[j])
+        else:
+            kept = had & ~without
+            self.lost[without] = seen[without]
+        self.gone_cohorts = sorted(set(self.cohort[had]) - set(self.cohort[kept]) - {0.0})
+        for (g, t), cell in cells.items():
+            base = estimator._select_base_period(g, t, grid)
+            if base is None or base not in self.column or t not in self.column:
+                continue
+            b, j = self.column[base], self.column[t]
+            treated = self.cohort == g
+            control = self.cohort == 0
+            if estimator.control_group != "never_treated":
+                later = max(t, base) + estimator.anticipation
+                control = control | ((self.cohort > later) & ~treated)
+            if not self.rows_leave:
+                out = (treated | control) & ~complete[:, b]
+                self.lost[out & seen[:, b] & seen[:, j] & ~without, b] = True
+                if not self.in_design:
+                    out &= ~without
+                self.unit_left_a_cell |= bool(np.any(out & seen[:, b] & seen[:, j]))
+            if cell.get("skip_reason") in ("zero_treated_control", "zero_weight_mass"):
+                if self.use_rc:
+                    filled = all(seen[side, k].any() for side in (treated, control) for k in (b, j))
+                else:
+                    both = seen[:, b] & seen[:, j]
+                    filled = bool(np.any(both & treated) and np.any(both & control))
+                if filled:
+                    self.emptied.append((g, t))
+
+    @property
+    def listed(self) -> str:
+        return ", ".join(map(repr, self.names))
+
+    def message(self, owner: str, *, panel: bool, estimated: bool = True) -> Optional[str]:
+        """The warning (error text, if nothing was ``estimated``), or ``None``."""
+        rows = self.lost_rows if self.rows_leave else int(np.count_nonzero(self.lost))
+        if not rows:
+            return None
+        units = self.lost_units if self.rows_leave else np.count_nonzero(self.lost.any(axis=1))
+        text = f"{owner}: Missing values in covariates ({self.listed}): "
+        if not panel:
+            text += f"{rows} row(s) with an observed outcome are left out of the fit."
+        elif self.rows_leave:
+            text += f"{rows} row(s) of {units} unit(s) with an observed outcome are left out."
+        else:
+            text += (
+                f"{units} unit(s) have none in {rows} row(s) that the fit needs. A unit is left "
+                "out of each (group, time) cell whose base period lacks them, and of the whole "
+                "fit if no row of it is complete."
+            )
+        text += (
+            " The estimates are for the treated units that remain, and parallel trends given "
+            "the covariates has to hold among the remaining units."
+        )
+        if self.gone_cohorts:
+            text += (
+                f" No unit is left in cohort(s) {', '.join(f'{g:g}' for g in self.gone_cohorts)}."
+            )
+        if self.gone_periods:
+            text += f" No row is left in period(s) {', '.join(map(str, self.gone_periods))}."
+        if self.emptied:
+            shown = ", ".join(f"({g}, {t})" for g, t in self.emptied[:8])
+            if len(self.emptied) > 8:
+                shown += f" and {len(self.emptied) - 8} more"
+            text += f" In {len(self.emptied)} cell(s) no treated or no comparison unit is left: {shown}."
+            if estimated:
+                text += " They are NaN, and all averages use the remaining cells only."
+        if self.emptied or self.gone_periods or self.gone_cohorts:
+            text += (
+                " A covariate measured only once, for example at baseline, has to be filled "
+                "into every period of its unit."
+            )
+        return text + " See the CallawaySantAnna section of docs/methodology/REGISTRY.md."
 
 
 def cohorts_without_estimates(group_time_effects: Dict) -> set:
@@ -535,9 +695,16 @@ def cohorts_without_estimates(group_time_effects: Dict) -> set:
 
 
 def _observed_at(precomputed: Dict[str, Any], rows: np.ndarray, period: Any) -> int:
-    """Units (rows on repeated cross-sections) of ``rows`` with an outcome at ``period``."""
+    """Units (rows on repeated cross-sections) of ``rows`` with an outcome at ``period``.
+
+    Where the panel records which units have complete covariates in each period, a
+    unit without them does not count.
+    """
     if precomputed.get("is_panel", True):
         key = "period_to_col" if "period_to_col" in precomputed else "time_to_col"
+        complete = precomputed.get("covariates_complete")
+        if complete is not None:
+            rows = rows & complete[period]
         y = precomputed["outcome_matrix"][rows, precomputed[key][period]]
     else:
         y = precomputed["obs_outcome"][rows & (precomputed["obs_time"] == period)]
@@ -756,12 +923,6 @@ def _nan_gt_entry(
     return entry
 
 
-#: What a cell with fewer than two sampling units rests on when the design has other PSUs.
-_LEVEL_IN_VARIANCE = (
-    "unit or PSU, or on none, that the variance uses (census or certainty PSUs and "
-    "those left out by lonely_psu='remove' do not count)"
-)
-
 _SamplingUnits = Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]
 _NO_DESIGN: _SamplingUnits = (None, None, None)
 
@@ -777,17 +938,13 @@ def _sampling_units(design: Any) -> _SamplingUnits:
     if design is None or design.uses_replicate_variance:
         return _NO_DESIGN
     from diff_diff.continuous_did import _control_design_info
-    from diff_diff.survey import rows_that_vary
+    from diff_diff.survey import FIXED, LEFT_OUT, variance_status
 
     info = _control_design_info(design)
     assert info is not None
-    known_zero = info["known_zero"]
-    if design.strata is None:
-        return info["psu"], known_zero if known_zero.any() else None, None
-    removed = ~rows_that_vary(design) & ~known_zero
-    if design.fpc is not None:  # a population of one PSU is a census too
-        known_zero = known_zero | (removed & (np.asarray(design.fpc) <= 1))
-        removed = removed & ~known_zero
+    status = variance_status(design)
+    known_zero = info["known_zero"] if design.strata is None else status == FIXED
+    removed = status == LEFT_OUT
     return (
         info["psu"],
         known_zero if known_zero.any() else None,
@@ -984,10 +1141,10 @@ class CallawaySantAnna(
         of a single unit's cells, with a warning that it is usually understated, and
         ``vcov_type="jackknife"`` has its own inference
         (REGISTRY, panel cells whose variance is not identified). One exception: with fewer
-        comparison units than regression parameters, ``dr``, ``reg`` with a
-        survey design or ``cluster=``, and ``reg`` with
-        ``rank_deficient_action="error"`` raise instead of fitting the cell
-        (plain ``reg`` fits the reduced design). With
+        comparison units (with a positive weight) than regression parameters, ``dr``,
+        and ``reg`` with a survey design or ``cluster=``, leave the cell ``NaN``
+        (plain ``reg`` fits the reduced design), and
+        ``rank_deficient_action="error"`` raises. With
         ``panel=False``, a cell
         in which a comparison group has a single
         positive-weight observation or all of them in one cluster (PSU), or
@@ -1440,8 +1597,12 @@ class CallawaySantAnna(
         # Pre-compute covariate matrices by time period if needed
         # (covariates are retrieved from the base period of each comparison)
         covariate_by_period = None
+        # Per period, the units with a value in every covariate. A cell uses only
+        # those that have one at its base period.
+        covariates_complete = None
         if covariates:
             covariate_by_period = {}
+            covariates_complete = {}
             # One float64 matrix whatever each covariate's storage (bool next to
             # float, nullable or Arrow-backed columns); missing values are NaN.
             cov_values = _covariate_matrix(df[covariates])
@@ -1450,6 +1611,7 @@ class CallawaySantAnna(
                 period_cov = pd.DataFrame(cov_values[in_t], index=df.loc[in_t, unit])
                 # Shape: (n_units, n_covariates)
                 covariate_by_period[t] = period_cov.reindex(all_units).to_numpy()
+                covariates_complete[t] = ~np.isnan(covariate_by_period[t]).any(axis=1)
 
         is_balanced = not np.any(np.isnan(outcome_matrix))
 
@@ -1478,6 +1640,7 @@ class CallawaySantAnna(
             "cohort_masks": cohort_masks,
             "never_treated_mask": never_treated_mask,
             "covariate_by_period": covariate_by_period,
+            "covariates_complete": covariates_complete,
             "time_periods": time_periods,
             "is_balanced": is_balanced,
             "is_panel": True,
@@ -1510,11 +1673,10 @@ class CallawaySantAnna(
         - its comparison group's positive-weight units span fewer than two
           sampling units;
         - with covariates, the comparison group's covariate design puts a unit
-          or PSU at leverage 1 (skipped when the cell fell back to
-          unconditional estimation on a missing covariate): ``reg`` and ``dr``
-          regress the comparison outcomes on that design; under ``ipw`` it is a
-          conservative proxy for the propensity correction, which absorbs these
-          directions exactly when saturated in them and in part otherwise.
+          or PSU at leverage 1: ``reg`` and ``dr`` regress the comparison
+          outcomes on that design; under ``ipw`` it is a conservative proxy for
+          the propensity correction, which absorbs these directions exactly when
+          saturated in them and in part otherwise.
 
         A cell whose positive-weight treated units are one sampling unit keeps its
         influence function and is marked ``lone_treated``: ``fit()`` withholds the
@@ -1570,20 +1732,16 @@ class CallawaySantAnna(
                     assert cov_by_period is not None
                     base = self._select_base_period(g, t, observed_sorted)
                     X = cov_by_period[base]
-                    # Same test as the fit's fallback to unconditional
-                    # estimation: any missing covariate among the cell's valid
-                    # treated or comparison units, zero-weight units included.
-                    if not (np.isnan(X[treated_idx]).any() or np.isnan(X[control_idx]).any()):
-                        key = (base, control_idx.tobytes())
-                        lev = leverage_cache.get(key)
-                        if lev is None:
-                            lev = max_regression_leverage(
-                                X[control_idx],
-                                None if survey_w is None else survey_w[control_idx],
-                                None if psu is None else psu[control_idx],
-                            )
-                            leverage_cache[key] = lev
-                        unidentified = lev >= _HC_LEVERAGE_THRESHOLD
+                    key = (base, control_idx.tobytes())
+                    lev = leverage_cache.get(key)
+                    if lev is None:
+                        lev = max_regression_leverage(
+                            X[control_idx],
+                            None if survey_w is None else survey_w[control_idx],
+                            None if psu is None else psu[control_idx],
+                        )
+                        leverage_cache[key] = lev
+                    unidentified = lev >= _HC_LEVERAGE_THRESHOLD
             if not unidentified:
                 treated_rows = positive(treated_idx)
                 if exempt(treated_rows):
@@ -1599,7 +1757,7 @@ class CallawaySantAnna(
                     row = int(next(iter(_in_variance(treated_rows, units)), treated_rows[0]))
                     level = "unit" if treated_rows.size == 1 else "cluster (PSU)"
                     info["lone_treated"] = (
-                        level if known_zero is None and removed is None else _LEVEL_IN_VARIANCE,
+                        level if known_zero is None and removed is None else LEVEL_IN_VARIANCE,
                         row if psu is None else psu[row],
                     )
             if unidentified:
@@ -1693,6 +1851,23 @@ class CallawaySantAnna(
         self._uncovered_cells.append(((g, t), names))
         return True
 
+    def _record_overlap(
+        self,
+        g: Any,
+        t: Any,
+        pairs: Sequence[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]],
+    ) -> None:
+        """Record cell ``(g, t)`` if at least half of its treated units lack a counterpart.
+
+        For the methods that weight by the propensity score. Each pair holds the
+        covariates of treated and of comparison units, then their weights.
+        """
+        if self.estimation_method == "reg":
+            return
+        share = max(share_outside_range(*pair) for pair in pairs)
+        if is_poor_overlap(share):
+            self._poor_overlap_cells[(g, t)] = share
+
     def _uncovered_message(self, consequence: str = "") -> str:
         found = [(f"({g}, {t})", names) for (g, t), names in self._uncovered_cells]
         return uncovered_message(type(self).__name__, found, consequence)
@@ -1726,7 +1901,8 @@ class CallawaySantAnna(
         skip_reason : str or None
             When ``att_gt is None`` (non-estimable cell), the machine-readable
             reason (``"missing_period"`` / ``"zero_treated_control"`` /
-            ``"zero_weight_mass"`` / ``"uncovered_covariates"``) so the caller can materialize a NaN cell with
+            ``"zero_weight_mass"`` / ``"uncovered_covariates"`` /
+            ``"non_finite_regression"``) so the caller can materialize a NaN cell with
             a ``skip_reason``. ``None`` on a successful return.
         """
         period_to_col = precomputed["period_to_col"]
@@ -1769,8 +1945,11 @@ class CallawaySantAnna(
         # Compute outcome changes (vectorized)
         outcome_change = y_post - y_base
 
-        # Filter to units with valid data (no NaN in either period)
+        # Filter to units with valid data (no NaN in either period, and complete
+        # covariates at the base period)
         valid_mask = ~(np.isnan(y_base) | np.isnan(y_post))
+        if covariates and covariate_by_period is not None:
+            valid_mask &= precomputed["covariates_complete"][base_period_val]
 
         # Get treated and control with valid data
         treated_valid = treated_mask & valid_mask
@@ -1805,22 +1984,25 @@ class CallawaySantAnna(
             X_treated = cov_matrix[treated_valid]
             X_control = cov_matrix[control_valid]
 
-            # Check for missing values
-            if np.any(np.isnan(X_treated)) or np.any(np.isnan(X_control)):
-                warnings.warn(
-                    f"Missing values in covariates for group {g}, time {t}. "
-                    "Falling back to unconditional estimation.",
-                    UserWarning,
-                    stacklevel=3,
-                )
-                X_treated = None
-                X_control = None
-
         if X_treated is not None and X_control is not None:
             support = ComparisonSupport(X_control, sw_control)
             if self._is_uncovered(g, t, covariates, [(support, X_treated, sw_treated)]):
                 n_t, n_c = int(n_treated), int(n_control)
                 return None, 0.0, n_t, n_c, None, None, UNCOVERED_COVARIATES
+            # Fewer comparison units than coefficients: the outcome regression has no
+            # unique solution and its solve would stop the whole fit. As on repeated
+            # cross-sections, only this cell is left unestimated, and only units with a
+            # positive weight count.
+            n_regressed = n_control if sw_control is None else np.count_nonzero(sw_control > 0)
+            if (
+                self.estimation_method != "ipw"
+                and self.rank_deficient_action != "error"
+                and n_regressed < X_control.shape[1] + 1
+            ):
+                n_t, n_c = int(n_treated), int(n_control)
+                return None, 0.0, n_t, n_c, None, None, "non_finite_regression"
+
+            self._record_overlap(g, t, [(X_treated, X_control, sw_treated, sw_control)])
 
         # Compute cache key for propensity score reuse
         pscore_key = None
@@ -2208,6 +2390,8 @@ class CallawaySantAnna(
             first_g, first_t, base_period_val, first_base_col, first_post_col = tasks[0]
 
             cov_matrix = covariate_by_period[base_period_val]
+            # Units without complete covariates at the base period leave the cells.
+            cov_complete = precomputed["covariates_complete"][base_period_val]
 
             # Build control mask (same for all tasks in this group)
             if self.control_group == "never_treated":
@@ -2219,19 +2403,16 @@ class CallawaySantAnna(
                     (unit_cohorts > nyt_threshold) & (unit_cohorts != first_g)
                 )
 
-            # For balanced panels, valid_mask is all True so control_valid = control_mask
+            # On balanced panels no outcome is missing
             if is_balanced:
-                control_valid_base = control_mask
+                control_valid_base = control_mask & cov_complete
             else:
                 y_base_first = outcome_matrix[:, first_base_col]
                 y_post_first = outcome_matrix[:, first_post_col]
                 valid_first = ~(np.isnan(y_base_first) | np.isnan(y_post_first))
-                control_valid_base = control_mask & valid_first
+                control_valid_base = control_mask & valid_first & cov_complete
 
             X_ctrl_raw = cov_matrix[control_valid_base]
-
-            # Check for NaN in control covariates
-            ctrl_has_nan = bool(np.any(np.isnan(X_ctrl_raw)))
 
             # Build X_ctrl with intercept
             n_c_base = int(np.sum(control_valid_base))
@@ -2241,43 +2422,41 @@ class CallawaySantAnna(
                 # treated count (computed as in the per-pair loop), not a hardcoded 0.
                 for g, t, _bp, base_col, post_col in tasks:
                     if is_balanced:
-                        n_t_task = int(np.sum(cohort_masks[g]))
+                        n_t_task = int(np.sum(cohort_masks[g] & cov_complete))
                     else:
                         valid_pair = ~(
                             np.isnan(outcome_matrix[:, base_col])
                             | np.isnan(outcome_matrix[:, post_col])
                         )
-                        n_t_task = int(np.sum(cohort_masks[g] & valid_pair))
+                        n_t_task = int(np.sum(cohort_masks[g] & valid_pair & cov_complete))
                     group_time_effects[(g, t)] = _nan_gt_entry(
                         n_treated=n_t_task, n_control=0, skip_reason="zero_treated_control"
                     )
                 continue
 
-            X_ctrl = None
             # With a shared control regression, its influence-function score is
             # too: computed by the first task, reused by the others.
             group_score = None
             group_support: Optional[ComparisonSupport] = None
             rank_message: Optional[str] = None
             n_uncovered_before = len(self._uncovered_cells)
-            if not ctrl_has_nan:
-                X_ctrl = np.column_stack([np.ones(n_c_base), X_ctrl_raw])
+            X_ctrl = np.column_stack([np.ones(n_c_base), X_ctrl_raw])
 
-                # One-time rank check per control group — for the informative
-                # warning ONLY. The OR coefficient solve now routes through the
-                # shared scale-robust solver (`solve_ols` -> equilibrated SVD),
-                # which does its own rank handling, so we no longer pre-factor
-                # X'X here (a large-scale covariate would have made the
-                # normal-equations Cholesky / cond=1e-7 lstsq scale-sensitive).
-                rank, dropped_cols, _ = _detect_rank_deficiency(X_ctrl)
-                if len(dropped_cols) > 0 and self.rank_deficient_action == "warn":
-                    col_info = _format_dropped_columns(dropped_cols)
-                    rank_message = (
-                        f"Rank-deficient covariate design (control_key={control_key}): "
-                        f"dropped columns {col_info}. Rank {rank} < {X_ctrl.shape[1]}. "
-                        "Using a rank-reduced least-squares solution (dropped columns "
-                        "excluded from the prediction)."
-                    )
+            # One-time rank check per control group — for the informative
+            # warning ONLY. The OR coefficient solve now routes through the
+            # shared scale-robust solver (`solve_ols` -> equilibrated SVD),
+            # which does its own rank handling, so we no longer pre-factor
+            # X'X here (a large-scale covariate would have made the
+            # normal-equations Cholesky / cond=1e-7 lstsq scale-sensitive).
+            rank, dropped_cols, _ = _detect_rank_deficiency(X_ctrl)
+            if len(dropped_cols) > 0 and self.rank_deficient_action == "warn":
+                col_info = _format_dropped_columns(dropped_cols)
+                rank_message = (
+                    f"Rank-deficient covariate design (control_key={control_key}): "
+                    f"dropped columns {col_info}. Rank {rank} < {X_ctrl.shape[1]}. "
+                    "Using a rank-reduced least-squares solution (dropped columns "
+                    "excluded from the prediction)."
+                )
 
             # Process each (g, t) pair in this group
             for g, t, bp_val, base_col, post_col in tasks:
@@ -2296,9 +2475,9 @@ class CallawaySantAnna(
                 outcome_change = y_post - y_base
 
                 if is_balanced:
-                    valid_mask_pair = np.ones(len(y_base), dtype=bool)
+                    valid_mask_pair = cov_complete
                 else:
-                    valid_mask_pair = ~(np.isnan(y_base) | np.isnan(y_post))
+                    valid_mask_pair = ~(np.isnan(y_base) | np.isnan(y_post)) & cov_complete
 
                 treated_valid = treated_mask & valid_mask_pair
                 # For balanced + never_treated, control_valid is same as control_valid_base
@@ -2323,144 +2502,124 @@ class CallawaySantAnna(
                 X_treated_pair = cov_matrix[treated_valid]
                 X_control_pair = cov_matrix[control_valid]
 
-                # Check for NaN in this pair's covariates
-                if np.any(np.isnan(X_treated_pair)) or np.any(np.isnan(X_control_pair)):
-                    # Fall back to unconditional (difference in means)
-                    warnings.warn(
-                        f"Missing values in covariates for group {g}, time {t}. "
-                        "Falling back to unconditional estimation.",
-                        UserWarning,
-                        stacklevel=3,
+                shared_controls = is_balanced and self.control_group == "never_treated"
+                support = group_support if shared_controls else None
+                if support is None:
+                    support = group_support = ComparisonSupport(X_control_pair)
+                if self._is_uncovered(g, t, covariates, [(support, X_treated_pair, None)]):
+                    group_time_effects[(g, t)] = _nan_gt_entry(
+                        n_treated=n_t, n_control=n_c, skip_reason=UNCOVERED_COVARIATES
                     )
-                    mu_t_fb = float(np.mean(treated_change))
-                    mu_c_fb = float(np.mean(control_change))
-                    att = mu_t_fb - mu_c_fb
-                    inf_treated = (treated_change - mu_t_fb) / n_t
-                    inf_control = -(control_change - mu_c_fb) / n_c
-                    # SE from the same IF that feeds aggregation (DRDID
-                    # convention sqrt(sum(phi^2)); prior ddof=1 plug-in).
-                    se = float(np.sqrt(np.sum(inf_treated**2) + np.sum(inf_control**2)))
+                    continue
+
+                # Build per-pair X_ctrl if control_valid differs from base
+                if is_balanced and self.control_group == "never_treated":
+                    pair_X_ctrl = X_ctrl
+                    pair_n_c = n_c_base
                 else:
-                    shared_controls = is_balanced and self.control_group == "never_treated"
-                    support = group_support if shared_controls else None
-                    if support is None:
-                        support = group_support = ComparisonSupport(X_control_pair)
-                    if self._is_uncovered(g, t, covariates, [(support, X_treated_pair, None)]):
-                        group_time_effects[(g, t)] = _nan_gt_entry(
-                            n_treated=n_t, n_control=n_c, skip_reason=UNCOVERED_COVARIATES
-                        )
-                        continue
+                    pair_X_ctrl = np.column_stack([np.ones(n_c), X_control_pair])
+                    pair_n_c = n_c
 
-                    # Build per-pair X_ctrl if control_valid differs from base
-                    if is_balanced and self.control_group == "never_treated" and X_ctrl is not None:
-                        pair_X_ctrl = X_ctrl
-                        pair_n_c = n_c_base
-                    else:
-                        pair_X_ctrl = np.column_stack([np.ones(n_c), X_control_pair])
-                        pair_n_c = n_c
-
-                    # Solve for beta via the shared scale-robust solver
-                    # (`solve_ols` -> column-equilibrated SVD/gelsd; matches
-                    # TripleDifference._fit_predict_mu and R's lm()/QR). This
-                    # replaces the prior cached/per-pair `cho_solve(X'X)` +
-                    # `lstsq(cond=1e-7)` fallbacks, which were NOT scale-
-                    # equilibrated. `rank_deficient_action="silent"` preserves
-                    # this path's pre-existing never-raise behavior — the
-                    # informative rank warning is emitted once per control group
-                    # above.
-                    with np.errstate(all="ignore"):
-                        if pair_X_ctrl.shape[0] < pair_X_ctrl.shape[1]:
-                            # Underdetermined control cell (fewer controls than
-                            # covariate columns): solve_ols raises on n < k *before*
-                            # it can rank-drop, so reproduce the documented R-style /
-                            # solve_ols column-drop contract here — detect the rank-
-                            # deficient columns, fit the reduced (full-column-rank)
-                            # design via the equilibrated lstsq, and leave dropped
-                            # coefficients NaN (zero-filled for prediction below, so
-                            # a dropped covariate contributes 0). This matches the
-                            # prior reduced-lstsq's no-crash handling under
-                            # warn/silent AND avoids the non-unique minimum-norm
-                            # extrapolation of a full n<k solve (the rank-deficiency
-                            # warning already fired for this control group above).
-                            pair_rank, _, pair_pivot = _detect_rank_deficiency(pair_X_ctrl)
-                            kept_cols = np.sort(pair_pivot[:pair_rank])
-                            beta = np.full(pair_X_ctrl.shape[1], np.nan)
-                            if kept_cols.size:
-                                beta[kept_cols] = _equilibrated_lstsq(
-                                    pair_X_ctrl[:, kept_cols], control_change
-                                )
-                        else:
-                            beta, _, _ = solve_ols(
-                                pair_X_ctrl,
-                                control_change,
-                                rank_deficient_action="silent",
-                                return_vcov=False,
+                # Solve for beta via the shared scale-robust solver
+                # (`solve_ols` -> column-equilibrated SVD/gelsd; matches
+                # TripleDifference._fit_predict_mu and R's lm()/QR). This
+                # replaces the prior cached/per-pair `cho_solve(X'X)` +
+                # `lstsq(cond=1e-7)` fallbacks, which were NOT scale-
+                # equilibrated. `rank_deficient_action="silent"` preserves
+                # this path's pre-existing never-raise behavior — the
+                # informative rank warning is emitted once per control group
+                # above.
+                with np.errstate(all="ignore"):
+                    if pair_X_ctrl.shape[0] < pair_X_ctrl.shape[1]:
+                        # Underdetermined control cell (fewer controls than
+                        # covariate columns): solve_ols raises on n < k *before*
+                        # it can rank-drop, so reproduce the documented R-style /
+                        # solve_ols column-drop contract here — detect the rank-
+                        # deficient columns, fit the reduced (full-column-rank)
+                        # design via the equilibrated lstsq, and leave dropped
+                        # coefficients NaN (zero-filled for prediction below, so
+                        # a dropped covariate contributes 0). This matches the
+                        # prior reduced-lstsq's no-crash handling under
+                        # warn/silent AND avoids the non-unique minimum-norm
+                        # extrapolation of a full n<k solve (the rank-deficiency
+                        # warning already fired for this control group above).
+                        pair_rank, _, pair_pivot = _detect_rank_deficiency(pair_X_ctrl)
+                        kept_cols = np.sort(pair_pivot[:pair_rank])
+                        beta = np.full(pair_X_ctrl.shape[1], np.nan)
+                        if kept_cols.size:
+                            beta[kept_cols] = _equilibrated_lstsq(
+                                pair_X_ctrl[:, kept_cols], control_change
                             )
-                    # Dropped (collinear) columns come back NaN; zero them for
-                    # prediction (a dropped covariate contributes 0 to the
-                    # column-space projection), matching the prior reduced-lstsq.
-                    or_kept = np.isfinite(beta)
-                    beta = np.where(np.isnan(beta), 0.0, beta)
+                    else:
+                        beta, _, _ = solve_ols(
+                            pair_X_ctrl,
+                            control_change,
+                            rank_deficient_action="silent",
+                            return_vcov=False,
+                        )
+                # Dropped (collinear) columns come back NaN; zero them for
+                # prediction (a dropped covariate contributes 0 to the
+                # column-space projection), matching the prior reduced-lstsq.
+                or_kept = np.isfinite(beta)
+                beta = np.where(np.isnan(beta), 0.0, beta)
 
-                    nan_cell = False
+                nan_cell = False
 
-                    if beta is None or np.any(~np.isfinite(beta)):
+                if beta is None or np.any(~np.isfinite(beta)):
+                    nan_cell = True
+                    n_nan_cells += 1
+
+                if not nan_cell:
+                    X_treated_w_intercept = np.column_stack([np.ones(n_t), X_treated_pair])
+                    with np.errstate(all="ignore"):
+                        predicted_control = X_treated_w_intercept @ beta
+                    treated_residuals = treated_change - predicted_control
+                    if np.any(~np.isfinite(predicted_control)):
                         nan_cell = True
                         n_nan_cells += 1
 
-                    if not nan_cell:
-                        X_treated_w_intercept = np.column_stack([np.ones(n_t), X_treated_pair])
-                        with np.errstate(all="ignore"):
-                            predicted_control = X_treated_w_intercept @ beta
-                        treated_residuals = treated_change - predicted_control
-                        if np.any(~np.isfinite(predicted_control)):
-                            nan_cell = True
-                            n_nan_cells += 1
+                if not nan_cell:
+                    att = float(np.mean(treated_residuals))
+                    with np.errstate(all="ignore"):
+                        residuals = control_change - pair_X_ctrl @ beta
+                    if np.any(~np.isfinite(residuals)):
+                        nan_cell = True
+                        n_nan_cells += 1
 
-                    if not nan_cell:
-                        att = float(np.mean(treated_residuals))
-                        with np.errstate(all="ignore"):
-                            residuals = control_change - pair_X_ctrl @ beta
-                        if np.any(~np.isfinite(residuals)):
-                            nan_cell = True
-                            n_nan_cells += 1
-
-                    if nan_cell:
-                        att = np.nan
+                if nan_cell:
+                    att = np.nan
+                else:
+                    # DRDID::reg_did_panel influence function. The control
+                    # leg carries the OLS estimation-effect term: the
+                    # control residual projected through the bread of the
+                    # control regression and evaluated at the treated
+                    # covariate mean (phi convention — every R 1/n factor
+                    # cancels). Omitting this term left ATTs exact (it
+                    # is mean-zero by the OLS normal equations) while SEs
+                    # sat 4-13% from R per-cell.
+                    or_score = group_score
+                    if or_score is None:
+                        or_score = first_stage_score(
+                            pair_X_ctrl,
+                            np.ones(pair_n_c),
+                            or_kept,
+                            _OUTCOME_SOLVE_COND,
+                            self._first_stage_tracker,
+                        )
+                        if is_balanced and self.control_group == "never_treated":
+                            group_score = or_score
+                    with np.errstate(all="ignore"):
+                        inf_treated = (treated_residuals - att) / n_t
+                        inf_control = -residuals * (or_score @ X_treated_w_intercept.mean(axis=0))
+                    # Per-cell SE from the same IF that feeds aggregation
+                    # (sqrt(sum(phi^2)), the DR convention).
+                    var_psi = float(np.sum(inf_treated**2) + np.sum(inf_control**2))
+                    if not np.isfinite(var_psi):
+                        se = float("nan")
+                    elif var_psi > 0:
+                        se = float(np.sqrt(var_psi))
                     else:
-                        # DRDID::reg_did_panel influence function. The control
-                        # leg carries the OLS estimation-effect term: the
-                        # control residual projected through the bread of the
-                        # control regression and evaluated at the treated
-                        # covariate mean (phi convention — every R 1/n factor
-                        # cancels). Omitting this term left ATTs exact (it
-                        # is mean-zero by the OLS normal equations) while SEs
-                        # sat 4-13% from R per-cell.
-                        or_score = group_score
-                        if or_score is None:
-                            or_score = first_stage_score(
-                                pair_X_ctrl,
-                                np.ones(pair_n_c),
-                                or_kept,
-                                _OUTCOME_SOLVE_COND,
-                                self._first_stage_tracker,
-                            )
-                            if is_balanced and self.control_group == "never_treated":
-                                group_score = or_score
-                        with np.errstate(all="ignore"):
-                            inf_treated = (treated_residuals - att) / n_t
-                            inf_control = -residuals * (
-                                or_score @ X_treated_w_intercept.mean(axis=0)
-                            )
-                        # Per-cell SE from the same IF that feeds aggregation
-                        # (sqrt(sum(phi^2)), the DR convention).
-                        var_psi = float(np.sum(inf_treated**2) + np.sum(inf_control**2))
-                        if not np.isfinite(var_psi):
-                            se = float("nan")
-                        elif var_psi > 0:
-                            se = float(np.sqrt(var_psi))
-                        else:
-                            se = 0.0
+                        se = 0.0
 
                 # Non-estimable (non-finite regression) cell: materialize NaN with
                 # NO influence-function entry — uniform with the missing-period /
@@ -2585,7 +2744,15 @@ class CallawaySantAnna(
             Name of column indicating when unit was first treated.
             Use 0 (or np.inf) for never-treated units.
         covariates : list, optional
-            List of covariate column names for conditional parallel trends.
+            List of covariate column names for conditional parallel trends. A
+            unit with a missing value in any of them at the base period of a
+            (group, time) cell is left out of that cell, and a unit with no
+            complete row (a row, with ``panel=False`` or, without a survey
+            design, ``allow_unbalanced_panel=True``) out of the sample, with one
+            warning. The estimates are then for the treated units that remain, and
+            parallel trends given the covariates has to hold among the remaining
+            units (see the API page). A covariate measured only once, for example at baseline, has to be
+            filled into every period.
         survey_design : SurveyDesign, optional
             Survey design specification. Supports pweight with strata/PSU/FPC.
             Analytical aggregated SEs (overall, event study, group) use
@@ -2631,6 +2798,9 @@ class CallawaySantAnna(
         # Cells whose comparison units do not cover the covariates of the
         # treated units, with the covariates' names. One warning per fit.
         self._uncovered_cells: List[Tuple[Tuple[Any, Any], Tuple[str, ...]]] = []
+        # Cells in which most treated units lie outside the range of the comparison
+        # units, with their share. One warning per fit.
+        self._poor_overlap_cells: Dict[Tuple[Any, Any], float] = {}
 
         # Re-validate vcov_type at fit-time: __init__ and set_params (via
         # the BaseEstimator probe re-init) both validate eagerly, so this
@@ -2733,6 +2903,27 @@ class CallawaySantAnna(
                     "cluster=<column>: repeated cross-sections have no unit to "
                     "delete, so the clusters must be named."
                 )
+
+        # Read the covariate names once: the fit then has one list whatever container
+        # holds them, and the fresh weight columns below avoid every requested name.
+        if covariates is not None and not isinstance(covariates, str):
+            covariates = list(covariates)
+        # Missing covariates (REGISTRY.md, CallawaySantAnna): a row with a missing value
+        # in any covariate has no usable covariates and is handled as IC-03 handles a
+        # missing outcome. ``_complete`` marks the other rows, None when that is all.
+        _owner = type(self).__name__
+        _given_data, _given_design = data, survey_design
+        _complete, _incomplete_names = _input_boundary.complete_covariates(
+            data, covariates if isinstance(covariates, list) else None, owner=_owner
+        )
+        _given_complete = _complete
+        # R drops such rows before it looks at the balance of the panel.
+        _rows_leave = not self.panel or (self.allow_unbalanced_panel and survey_design is None)
+        if _complete is not None and self.panel and _rows_leave:
+            # For its error when no row has both an outcome and its covariates.
+            _input_boundary.observed_rows(data, owner=_owner, outcome=outcome, complete=_complete)
+            data = _input_boundary.take_rows(data, _complete, unit).reset_index(drop=True)
+            _complete = None
 
         # --- allow_unbalanced_panel routing (RC-on-panel = R's allow_unbalanced_panel) ---
         # Detect an unbalanced panel (some units unobserved in some periods).
@@ -2880,7 +3071,8 @@ class CallawaySantAnna(
                 )
 
         # IC-03 (docs/input-contract.md): without a survey design, units (rows,
-        # with panel=False) with no observed outcome leave the estimation sample
+        # with panel=False) with no observed outcome, or with no row of complete
+        # covariates (rows without them, with panel=False), leave the estimation sample
         # here, before the cluster design is resolved, so cohorts, controls,
         # masses and counts follow the observed units. The time axis is kept:
         # ``_input_times`` holds every input period, converted once on the full
@@ -2897,16 +3089,13 @@ class CallawaySantAnna(
         # delete a PSU and change the standard error. Their strata and PSUs stay
         # in the variance; cohort masses and counts follow the observed units.
         _unobserved = False
-        # Read the covariate names once, so that the fresh weight columns below
-        # avoid every requested name whatever container holds them.
-        if covariates is not None and not isinstance(covariates, str):
-            covariates = list(covariates)
         if survey_design is not None:
             _obs_keep = _input_boundary.observed_rows(
                 data,
                 owner=type(self).__name__,
                 outcome=outcome,
                 unit=unit if self.panel else None,
+                complete=_complete,
             )
             if _obs_keep is not None:
                 from diff_diff.survey import _zero_weight_rows
@@ -2932,6 +3121,7 @@ class CallawaySantAnna(
                 owner=type(self).__name__,
                 outcome=outcome,
                 unit=unit if self.panel else None,
+                complete=_complete,
             )
         if _keep is not None:
             if time in data.columns:
@@ -2939,6 +3129,8 @@ class CallawaySantAnna(
                 # converted raises even when only a dropped row carries it.
                 _input_times = pd.to_numeric(data[time])
             data = _input_boundary.take_rows(data, _keep, unit).reset_index(drop=True)
+            if _complete is not None:
+                _complete = _complete[_keep]
             _dropped_units = True
             if _input_times is not None:
                 _input_times_kept = _input_times.to_numpy()[_keep]
@@ -3151,10 +3343,17 @@ class CallawaySantAnna(
             time_periods = sorted(df[time].unique())
         treatment_groups = sorted([g for g in df[first_treat].unique() if g > 0])
 
-        # Counts follow the units (rows) with an observed outcome (IC-03). Without
-        # a survey design the others have already left; with one they stay in the
-        # design with zero weight and are not counted.
+        # Counts follow the units (rows) with an observed outcome (IC-03) and complete
+        # covariates (a unit: in one of its rows). Without a survey design the others
+        # have already left; with one they stay in the design with zero weight and are
+        # not counted.
         _observed_row = np.isfinite(df[outcome].to_numpy(dtype=np.float64))
+        if _complete is not None:
+            _observed_row = _observed_row & (
+                df[unit].isin(df.loc[_complete, unit].unique()).to_numpy()
+                if self.panel
+                else _complete
+            )
         _id_cols = df[[unit, first_treat, nt_col]]
         if self.panel:
             # Panel (incl. an unbalanced panel routed as RC): count unique
@@ -3181,9 +3380,15 @@ class CallawaySantAnna(
             raise ValueError(
                 "No never-treated units found. Check 'first_treat' column"
                 + (
-                    " (units with no observed outcome are left out; see "
-                    "docs/input-contract.md, IC-03)"
-                    if _dropped_units or _unobserved
+                    (
+                        " (units with no observed outcome, or without a value in every "
+                        f"covariate, are left out; missing: "
+                        f"{', '.join(map(repr, _incomplete_names))})"
+                        if _incomplete_names
+                        else " (units with no observed outcome are left out; see "
+                        "docs/input-contract.md, IC-03)"
+                    )
+                    if _dropped_units or _unobserved or _incomplete_names
                     else ""
                 )
                 + ". Use control_group='not_yet_treated' if all units are eventually treated."
@@ -3195,6 +3400,12 @@ class CallawaySantAnna(
                 raise ValueError(
                     "not_yet_treated control group requires at least 2 treatment "
                     "cohorts when there are no never-treated units."
+                    + (
+                        " Units without a value in every covariate are left out; missing: "
+                        f"{', '.join(map(repr, _incomplete_names))}."
+                        if _incomplete_names
+                        else ""
+                    )
                 )
 
         # Note: CallawaySantAnna supports survey weights, strata, PSU, and FPC.
@@ -3234,6 +3445,7 @@ class CallawaySantAnna(
                 first_treat,
                 treatment_groups,
                 resolved_survey.weights if resolved_survey is not None else None,
+                complete=_complete,
             )
             # A delete-one jackknife refit leaves such a cohort out instead of
             # refusing (REGISTRY, cluster jackknife, deleted cells).
@@ -3246,6 +3458,7 @@ class CallawaySantAnna(
                 _observed_pairs,
                 refuse=not self._jackknife_refit,
                 weighted=survey_design is not None,
+                covariates=_incomplete_names,
             )
 
         # Recompute survey metadata from the unit-level resolved survey so
@@ -3497,6 +3710,27 @@ class CallawaySantAnna(
                         if inf_info is not None:
                             influence_func_info[(g, t)] = inf_info
 
+        _missing_cov: Optional[_MissingCovariates] = None
+        if _given_complete is not None:
+            _weights = getattr(_given_design, "weights", None)
+            _missing_cov = _MissingCovariates(
+                _given_data,
+                _given_complete,
+                _incomplete_names,
+                outcome,
+                unit,
+                time,
+                first_treat,
+                None if _weights is None else _given_data[_weights].to_numpy(dtype=np.float64),
+                use_rc=_use_rc,
+                rows_leave=_rows_leave,
+                in_design=_given_design is not None,
+            )
+            _missing_cov.record(self, group_time_effects, precomputed["observed_sorted"])
+            # Read by ``_build_aggregation_kit``: a cell does not rest on all its units.
+            if _missing_cov.unit_left_a_cell:
+                precomputed["complete_case_drops"] = True
+
         if not group_time_effects or not any(
             np.isfinite(v["effect"]) for v in group_time_effects.values()
         ):
@@ -3504,9 +3738,27 @@ class CallawaySantAnna(
                 "Could not estimate any group-time effects. "
                 "Check that data has sufficient observations."
             )
+            _thin = [
+                gt
+                for gt, v in group_time_effects.items()
+                if v["skip_reason"] == "non_finite_regression"
+            ]
+            if _thin:
+                message += (
+                    f" In {len(_thin)} cell(s) a regression on the covariates had fewer "
+                    "observations than coefficients or no finite solution."
+                )
             if self._uncovered_cells:
                 message += " " + self._uncovered_message()
+            if _missing_cov is not None:
+                _text = _missing_cov.message(_owner, panel=self.panel, estimated=False)
+                message += "" if _text is None else " " + _text
             raise ValueError(message)
+        # A delete-one jackknife refit repeats what the fit itself reports.
+        if _missing_cov is not None and not self._jackknife_refit:
+            _text = _missing_cov.message(_owner, panel=self.panel)
+            if _text is not None:
+                warnings.warn(_text, UserWarning, stacklevel=2)
         if self._uncovered_cells and not self._jackknife_refit:
             consequence = (
                 "They are NaN, and the overall ATT and all other averages use the "
@@ -3519,6 +3771,25 @@ class CallawaySantAnna(
                 )
             warnings.warn(
                 self._uncovered_message(consequence),
+                UserWarning,
+                stacklevel=2,
+            )
+        _poor_overlap = [
+            (f"({gt[0]}, {gt[1]})", share)
+            for gt, share in self._poor_overlap_cells.items()
+            if np.isfinite(group_time_effects[gt]["effect"])
+        ]
+        if _poor_overlap and not self._jackknife_refit:
+            how_counted = []
+            if _use_rc:
+                how_counted.append(
+                    "The groups are compared within each of the two periods of a cell, and the "
+                    "larger share is given."
+                )
+            if survey_design is not None:
+                how_counted.append("The shares count units by their survey weight.")
+            warnings.warn(
+                poor_overlap_message(_owner, _poor_overlap, " ".join(how_counted)),
                 UserWarning,
                 stacklevel=2,
             )
@@ -3959,7 +4230,7 @@ class CallawaySantAnna(
             conf_int=overall_ci,
             groups=treatment_groups,
             time_periods=time_periods,
-            n_obs=int(np.isfinite(df[outcome].to_numpy(dtype=np.float64)).sum()),
+            n_obs=int(_observed_row.sum()),
             n_treated_units=n_treated_units,
             n_control_units=n_control_units,
             alpha=self.alpha,
@@ -4824,10 +5095,9 @@ class CallawaySantAnna(
         # SurveyDesign.subpopulation() exclusion) never enters an estimate: its
         # outcome and covariate values carry zero weight in every weighted mean,
         # regression and propensity fit. They are read as 0, so a missing value
-        # there does not leave the cell unestimated or force the unconditional
-        # fallback, and an extreme value does not reach the full-matrix rank
-        # check of the propensity fit. A missing value on a positive-weight row
-        # is handled per cell as before.
+        # there does not leave the cell unestimated, and an extreme value does not
+        # reach the full-matrix rank check of the propensity fit. No row with a
+        # positive weight has a missing value: such rows left at entry.
         if survey_weights_arr is not None:
             _zero_w = survey_weights_arr == 0
             if np.any(_zero_w):
@@ -5034,21 +5304,6 @@ class CallawaySantAnna(
             X_ct = obs_covariates[control_t]
             X_cs = obs_covariates[control_s]
 
-            # Check for NaN in covariates
-            if (
-                np.any(np.isnan(X_gt))
-                or np.any(np.isnan(X_gs))
-                or np.any(np.isnan(X_ct))
-                or np.any(np.isnan(X_cs))
-            ):
-                warnings.warn(
-                    f"Missing values in covariates for group {g}, time {t} (RCS). "
-                    "Falling back to unconditional estimation.",
-                    UserWarning,
-                    stacklevel=3,
-                )
-                has_covariates = False
-
         # Observations per group (treated/comparison at t and at the base),
         # counting only positive-weight rows under a survey design: a
         # zero-weight row carries no information into a weighted mean or WLS.
@@ -5082,6 +5337,13 @@ class CallawaySantAnna(
             ]
             if self._is_uncovered(g, t, covariates, pairs):
                 return None, 0.0, n_gt, n_ct, None, None, None, UNCOVERED_COVARIATES
+            self._record_overlap(
+                g,
+                t,
+                # Within each period: a shift of the covariates between the periods
+                # breaks another assumption, which the route warns about on its own.
+                [(X_gt, X_ct, sw_gt, sw_ct), (X_gs, X_cs, sw_gs, sw_cs)],
+            )
 
         # Variance identification, per group (treated/comparison at t and at the
         # base). A sampling unit is a PSU, or a row when the design has none. Each
@@ -5276,7 +5538,7 @@ class CallawaySantAnna(
             if self.allow_unbalanced_panel:
                 level = "unit or cluster (PSU)"
             if rc_known_zero is not None or rc_removed is not None:
-                level = _LEVEL_IN_VARIANCE
+                level = LEVEL_IN_VARIANCE
             inf_func_info["lone_treated"] = (level, frozenset(lone_labels))
         elif {0, 1} <= fixed_groups:
             inf_func_info["treated_fixed"] = True
@@ -6353,9 +6615,8 @@ def _build_aggregation_kit(
     # result whose cohort shares and E_t[D] are not those of a fixed unit set:
     # every unit-period outcome cell present and finite, AND the producer
     # dropped no unit from any cell by its own complete-case mask (DMLDiD
-    # sets ``complete_case_drops``; CS's NaN-covariate fallback keeps the
-    # masses intact and sets nothing). False for RCS precomputes (no outcome
-    # matrix). Stricter than CallawaySantAnna's own ``is_balanced`` (an
+    # and CallawaySantAnna set ``complete_case_drops``). False for RCS
+    # precomputes (no outcome matrix). Stricter than CallawaySantAnna's own ``is_balanced`` (an
     # ``isnan``-only check for its fast paths), which stays as it is.
     _pre = precomputed or {}
     _om = _pre.get("outcome_matrix")

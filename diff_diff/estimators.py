@@ -15,14 +15,15 @@ For backward compatibility, all estimators are re-exported from this module.
 
 import datetime
 import warnings
-from typing import Any, Dict, List, Optional, Tuple
+from itertools import repeat
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._lone_clusters import LoneSides, sampling_levels, two_by_two
+from diff_diff._lone_clusters import LoneSides, moving_outcomes, sampling_levels, two_by_two
 from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.linalg import (
@@ -1178,6 +1179,7 @@ class DifferenceInDifferences(BaseEstimator):
                     [data[c] for c in _effects] if np.isfinite(att) and not _uses_replicate else []
                 ),
                 design=resolved_survey,
+                moves=lambda: moving_outcomes(X, [att_idx], coefficients, survey_weights)[:, 0],
             )
             # A replicate design does not say which units its replicates resample.
             if lone.withheld and not _uses_replicate:
@@ -2702,10 +2704,16 @@ class DifferenceInDifferences(BaseEstimator):
         if not _uses_replicate_mp:
             row_periods = _time_values_for_matching(data[time])
             at_reference = row_periods == reference_period
-            for period, row in rows.items():
-                here = row_periods == period
-                if np.isfinite(row["effect"]) and lone.check(
-                    period, here, ~here, reference=at_reference
+            judged = [p for p, row in rows.items() if np.isfinite(row["effect"])]
+            by_rows: Iterable[np.ndarray] = repeat(np.ones(len(data), dtype=bool))
+            if judged and not lone.counts_all:
+                by_rows = moving_outcomes(
+                    X, [interaction_indices[p] for p in judged], coefficients, survey_weights
+                ).T
+            for period, by_row in zip(judged, by_rows):
+                row, here = rows[period], row_periods == period
+                if lone.check(
+                    period, here & by_row, ~here & by_row, reference=at_reference & by_row
                 ):
                     t_stat, p_value, conf_int = safe_inference(
                         row["effect"], np.nan, alpha=self.alpha

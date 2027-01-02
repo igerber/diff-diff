@@ -2331,7 +2331,8 @@ def compute_robust_vcov(
     return_dof : bool, default False
         When True, returns ``(vcov, dof_vec)`` tuple. ``dof_vec`` is a length-k
         array of per-coefficient degrees of freedom. For ``classical``,
-        ``hc1``, ``hc2``, ``hc3``: every element is ``n_eff - k``. For
+        ``hc1``, ``hc2``, ``hc3``: every element is ``n_eff - k`` (``classical``
+        returns NaN for it and for ``vcov`` when ``n_eff <= k``). For
         ``hc2_bm`` one-way: Imbens-Kolesar (2016) Satterthwaite DOF per
         contrast. The leverage-one fail-closed guard returns an entirely
         NaN vector for HC2, HC3, and unweighted one-way HC2-BM.
@@ -3629,6 +3630,13 @@ def _compute_robust_vcov_numpy(
     # Classical (non-robust) OLS SE.
     # ------------------------------------------------------------------
     if vcov_type == "classical":
+        # Without residual degrees of freedom sigma_hat^2 is undefined. Return NaN,
+        # as the HC1 / CR1 branch below does for a saturated design.
+        if n_eff <= k:
+            nan_vcov = np.full((k, k), np.nan)
+            if return_dof:
+                return nan_vcov, np.full(k, np.nan, dtype=np.float64)
+            return nan_vcov
         # sigma_hat^2 = sum(w * u^2) / (n_eff - k) for pweight/aweight; for
         # fweight, divide by (sum_w - k).
         if weights is not None:
@@ -5066,8 +5074,8 @@ class LinearRegression:
                 elif np.any(_fit_weights == 0):
                     n_eff_df = int(np.count_nonzero(_fit_weights > 0))
 
-            if k_effective == 0:
-                # All coefficients dropped - no valid inference
+            if k_effective == 0 or n_eff_df <= k_effective:
+                # All coefficients dropped, or no residual degrees of freedom
                 vcov = np.full((k, k), np.nan)
             elif np.any(nan_mask):
                 # Rank-deficient: compute vcov for identified coefficients only

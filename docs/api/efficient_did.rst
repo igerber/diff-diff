@@ -67,8 +67,10 @@ withholds the inference of the whole fit, and the warning names it.
 with a single unit withholds just the estimates that rest on that cohort alone, while a
 comparison side with a single unit still withholds every estimate. This assumption needs
 parallel trends only from the last untreated period on. ``hausman_pretest`` is inconclusive when a compared cohort or the
-comparison side is a single cluster or unit; that supports neither assumption. A survey
-PSU that the design fixes is exempt, and replicate weights are not checked.
+comparison side is a single cluster or unit; that supports neither assumption. Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt.
+Replicate weights are not checked.
 
 Not withheld, with standard errors that are still too small: two or three units in a
 cohort (under PT-All also when it only serves as a comparison), one unit whose weight

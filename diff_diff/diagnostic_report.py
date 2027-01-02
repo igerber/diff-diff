@@ -576,6 +576,18 @@ class DiagnosticReport:
                 "restriction on an absorbing outcome. Use results.pretest (the "
                 "Algorithm 2 hazard-restriction test) and results.summary()."
             )
+        # Rejected by type too: the battery checks parallel trends with an
+        # untreated group, and this estimator has none.
+        from diff_diff.forecasted_effects_results import ForecastedTreatmentEffectsResults
+
+        if isinstance(results, ForecastedTreatmentEffectsResults):
+            raise TypeError(
+                "DiagnosticReport does not support ForecastedTreatmentEffectsResults: its "
+                "checks are keyed to parallel trends with an untreated group, and this "
+                "estimator has no untreated group. Use results.summary() and "
+                "results.to_dataframe(level='placebo_dates') (the same calculation at "
+                "earlier dates) instead."
+            )
         # Marked diagnostic results (spec section 3.5, ledger row M-091)
         # are rejected BY TYPE — except Bacon, whose dedicated read-out
         # is retained. Before the marker, such inputs silently produced
@@ -2674,7 +2686,8 @@ class DiagnosticReport:
         elif bkd is None:
             conclusion = "robust_over_grid"
         elif method != "relative_magnitude":
-            # M is not a ratio to the pre-period variation here, so it has no tiers.
+            # The tiers are for a ratio to the largest pre-period first difference. M is
+            # in outcome units (smoothness) or a ratio of second differences (combined).
             conclusion = f"robust_to_M_{bkd:.3g}" if bkd > 0 else "fragile"
         elif bkd >= 1.0:
             conclusion = f"robust_to_M_{bkd:.2f}"
@@ -5037,8 +5050,8 @@ def _grid_robust_cis_undefined(sens: Dict[str, Any]) -> bool:
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
-    ``None`` for relative magnitudes, whose M is a multiple of the pre-period
-    variation and which has its own tiered sentences.
+    ``None`` for relative magnitudes, whose M is a multiple of the largest pre-period
+    first difference and which has its own tiered sentences.
     """
     method = sens.get("method")
     if method not in ("smoothness", "combined"):
@@ -5050,7 +5063,7 @@ def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
         )
     units = " in outcome units" if method == "smoothness" else ""
     return (
-        f"{_sensitivity_subject(sens)} first loses the significance or sign it has at M = 0 at about "
+        f"{_sensitivity_subject(sens)} loses the significance or sign it has at M = 0 at about "
         f"M = {sens['breakdown_M']:.3g}{units} ({method} restriction)."
     )
 
@@ -5573,7 +5586,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             " Interpret the headline alongside the sensitivity analysis below." if sens_ran else ""
         )
         sens_tail_bounded = (
-            " See the sensitivity analysis below for bounded-violation guarantees."
+            " See the sensitivity analysis below for intervals that allow for violations."
             if sens_ran
             else ""
         )

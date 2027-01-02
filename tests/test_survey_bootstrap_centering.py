@@ -485,6 +485,119 @@ class TestPerEstimatorMonteCarlo:
 
 
 # --------------------------------------------------------------------------- #
+# EfficientDiD: bare cluster= and weights-only designs (issue #1445)
+# --------------------------------------------------------------------------- #
+def _efficient_panel(n_units, seed=5):
+    """Two cohorts and a never-treated group; clusters of 4 units that share a shock."""
+    rng = np.random.default_rng(seed)
+    unit = np.arange(n_units)
+    g = np.array([3, 4, 0])[unit % 3]
+    cl = unit // 4
+    shock = rng.normal(size=(cl.max() + 1, 5))
+    w = rng.choice([0.5, 1.0, 2.5], size=n_units)
+    rows = [
+        (u, t, g[u], cl[u], w[u], (g[u] > 0 and t >= g[u]) * g[u] + shock[cl[u], t] + rng.normal())
+        for u in unit
+        for t in range(1, 5)
+    ]
+    return pd.DataFrame(rows, columns=["unit", "time", "g", "cl", "w", "y"])
+
+
+def _every_sign_vector(rows, n_gen, weight_type, rng):
+    """Stands in for the raw draws: all 2^n Rademacher vectors, mean 0 and covariance I."""
+    assert rows == 2**n_gen
+    return _signs(n_gen)
+
+
+class TestEfficientDiDBootstrapTargetsTheAnalyticalVariance:
+    """Over every sign vector the bootstrap SE is the analytical SE, up to the
+    ``ddof=1`` of the draws. Uncentered multipliers miss it by the ``n/(n-1)``
+    factor and by the mean of the cluster sums."""
+
+    @pytest.mark.parametrize(
+        "n_units, n_gen, est_kw, survey_design",
+        [
+            (32, 8, {"cluster": "cl"}, None),
+            (12, 12, {}, SurveyDesign(weights="w")),
+        ],
+        ids=["bare_cluster", "weights_only"],
+    )
+    def test_exact_over_all_sign_vectors(self, n_units, n_gen, est_kw, survey_design):
+        from diff_diff import EfficientDiD, bootstrap_chunking
+
+        data, draws = _efficient_panel(n_units), 2**n_gen
+        with (
+            warnings.catch_warnings(),
+            mock.patch.object(bootstrap_chunking, "HAS_RUST_BACKEND", False),
+            mock.patch.object(
+                bootstrap_chunking, "generate_bootstrap_weights_batch_numpy", _every_sign_vector
+            ),
+        ):
+            warnings.simplefilter("ignore")
+            want, got = (
+                EfficientDiD(n_bootstrap=b, seed=1, **est_kw).fit(
+                    data, **_KW, survey_design=survey_design
+                )
+                for b in (0, draws)
+            )
+            pairs = [(got.se, want.se)]
+            pairs += [
+                (got.group_time_effects[gt]["se"], row["se"])
+                for gt, row in want.group_time_effects.items()
+            ]
+            for level in ("event_study", "group"):
+                a, b = (r.aggregate(level).to_dataframe()["se"] for r in (got, want))
+                pairs += list(zip(a, b))
+        got_se, want_se = np.array(pairs, dtype=float).T
+        assert np.all(want_se > 0)
+        np.testing.assert_allclose(got_se * np.sqrt((draws - 1) / draws), want_se, rtol=1e-10)
+
+    def test_unit_level_bootstrap_is_unchanged(self):
+        """No cluster and no survey design: the analytical SE is uncentered, so
+        the raw draws stay."""
+        from diff_diff import EfficientDiD, bootstrap_chunking
+
+        with (
+            warnings.catch_warnings(),
+            mock.patch.object(bootstrap_chunking, "HAS_RUST_BACKEND", False),
+            mock.patch.object(
+                bootstrap_chunking, "generate_bootstrap_weights_batch_numpy", _every_sign_vector
+            ),
+        ):
+            warnings.simplefilter("ignore")
+            want, got = (
+                EfficientDiD(n_bootstrap=b, seed=1).fit(_efficient_panel(12), **_KW)
+                for b in (0, 2**12)
+            )
+        assert got._aggregation_kit.bootstrap.multiplier_scheme == "plain"
+        np.testing.assert_allclose(got.se * np.sqrt(1 - 2.0**-12), want.se, rtol=1e-10)
+
+
+def test_continuous_did_weights_only_targets_the_analytical_variance():
+    """ContinuousDiD had the same gap with weights only. The overall ATT and the event
+    study have no plug-in term, so over every sign vector the two SEs are equal."""
+    from diff_diff import ContinuousDiD, bootstrap_utils
+
+    data, draws = _efficient_panel(12), 2**12
+    data["dose"] = np.where(data["g"] > 0, 1.0 + data["unit"] % 2, 0.0)
+    with (
+        warnings.catch_warnings(),
+        mock.patch.object(bootstrap_utils, "generate_bootstrap_weights_batch", _every_sign_vector),
+    ):
+        warnings.simplefilter("ignore")
+        want, got = (
+            ContinuousDiD(treatment_type="discrete", n_bootstrap=b, seed=1).fit(
+                data, **_KW, dose="dose", survey_design=SurveyDesign(weights="w")
+            )
+            for b in (0, draws)
+        )
+        es = [r.aggregate("event_study").to_dataframe()["se"].to_numpy() for r in (got, want)]
+    got_se, want_se = np.r_[got.se, es[0]], np.r_[want.se, es[1]]
+    assert np.all(want_se > 0)
+    np.testing.assert_allclose(got_se * np.sqrt((draws - 1) / draws), want_se, rtol=1e-10)
+
+
+# --------------------------------------------------------------------------- #
 # post-fit replay of fits saved before the change fails closed
 # --------------------------------------------------------------------------- #
 def _replay_fit(cls_name, data, fit_kw, survey_design=None, **est_kw):
@@ -556,14 +669,17 @@ class TestReplayMultiplierScheme:
             res.aggregate("event_study")
 
     @pytest.mark.parametrize(
-        "survey_design",
-        [None, SurveyDesign(weights="w")],
-        ids=["no_survey", "weights_only"],
+        "cls_name, survey_design",
+        [
+            ("CallawaySantAnna", None),
+            ("CallawaySantAnna", SurveyDesign(weights="w")),
+            ("EfficientDiD", None),
+        ],
+        ids=["CallawaySantAnna-no_survey", "CallawaySantAnna-weights_only", "EfficientDiD"],
     )
-    @pytest.mark.parametrize("cls_name", ["CallawaySantAnna", "EfficientDiD"])
     def test_unchanged_streams_still_replay(self, cls_name, survey_design):
-        """Non-survey and weights-only fits draw unit multipliers, which did
-        not change: their old saved fits replay as before."""
+        """These fits draw unit multipliers, which did not change: their old
+        saved fits replay as before."""
         res = _replay_fit(cls_name, _cell_panel(), {}, survey_design)
         assert res._aggregation_kit.bootstrap.multiplier_scheme == "plain"
         with warnings.catch_warnings():
@@ -572,3 +688,27 @@ class TestReplayMultiplierScheme:
             _as_saved_before_the_change(res)
             got = res.aggregate("event_study")
         np.testing.assert_array_equal(np.asarray(got.se), np.asarray(want.se))
+
+    @pytest.mark.parametrize(
+        "survey_design, est_kw",
+        [(None, {"cluster": "stratum"}), (SurveyDesign(weights="w"), {})],
+        ids=["bare_cluster", "weights_only"],
+    )
+    @pytest.mark.parametrize("saved_scheme", ["plain", None])
+    def test_efficient_did_saved_with_uncentered_draws_refuses(
+        self, survey_design, est_kw, saved_scheme
+    ):
+        """Earlier releases drew these multipliers uncentered and stamped the fit
+        ``"plain"`` (or not at all), so a replay would not match the stored SEs."""
+        res = _replay_fit("EfficientDiD", _cell_panel(), {}, survey_design, **est_kw)
+        spec = res._aggregation_kit.bootstrap
+        assert spec.multiplier_scheme == "survey-centered-v1"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = res.aggregate("event_study")
+        assert np.any(np.isfinite(np.asarray(es.se, dtype=float)))
+        spec.multiplier_scheme = saved_scheme
+        for level in ("event_study", "group"):
+            with pytest.raises(NotImplementedError, match="did not center.*Refit"):
+                res.aggregate(level)
+        assert float(res.aggregate("simple").se[0]) == pytest.approx(res.se)

@@ -49,6 +49,11 @@ Which of these best describes your situation?
    Universal rollout with dose-only variation. Go to
    :ref:`section-no-untreated`.
 
+8. **I launched everywhere on the same date, with no variation at all** (a price change, a new feature)
+
+   No market is untreated and no market got more or less. Go to
+   :ref:`section-everywhere`.
+
 .. tip::
 
    In academic literature, "rolling out in waves" is called *staggered adoption*,
@@ -371,6 +376,48 @@ identification rests on stronger structural assumptions (Design 1).
    <tutorials/22_had_survey_design.ipynb>`_.
 
 
+.. _section-everywhere:
+
+Launched Everywhere at Once
+---------------------------
+
+**Your situation:** A price change or a new feature went live for everyone on the same date.
+There is no holdout, and nobody got more of it than anybody else.
+
+**Recommended method:** :class:`~diff_diff.ForecastedTreatmentEffects`. It forecasts each
+market from its own past and averages actual minus forecast. To judge how large a miss is
+normal, it repeats the calculation at earlier dates when nothing was launched.
+
+.. code-block:: python
+
+   import numpy as np
+   import pandas as pd
+   from diff_diff import ForecastedTreatmentEffects
+
+   rng = np.random.default_rng(3)
+   markets, weeks, launch = 30, 84, 81
+   sales = (
+       rng.normal(100, 10, (markets, 1))
+       + rng.normal(0, 1, (1, weeks))
+       + rng.normal(0, 2, (markets, weeks))
+   )
+   sales[:, launch - 1:] += 4
+   data = pd.DataFrame({
+       "market": np.repeat(np.arange(markets), weeks),
+       "week": np.tile(np.arange(1, weeks + 1), markets),
+       "sales": sales.ravel(),
+       "launch_week": launch,
+   })
+   results = ForecastedTreatmentEffects(forecast_window=8).fit(
+       data, outcome="sales", unit="market", time="week", first_treat="launch_week"
+   )
+   print(results.summary())
+
+.. warning::
+
+   Anything else that happened in the same weeks is counted as part of the effect. If you can
+   still hold back a few markets, do: a comparison group answers this question far better.
+
 .. _section-few-markets:
 
 Few Test Markets
@@ -535,6 +582,9 @@ At a Glance
    * - Universal rollout, no untreated markets
      - ``HeterogeneousAdoptionDiD``
      - Targets WAS / WAS_{d_lower} when no holdout exists
+   * - Launched everywhere at once, same dose
+     - ``ForecastedTreatmentEffects``
+     - Needs no comparison group, only a long history (experimental)
    * - Only a few test markets
      - ``SyntheticDiD`` or ``LWDiD``
      - ``SyntheticDiD`` builds a synthetic counterfactual; ``LWDiD`` adds exact small-sample inference (under classical error assumptions — see :ref:`section-few-markets`)
@@ -550,7 +600,7 @@ diff-diff has many more estimators (the full roster is the API catalog) covering
 interaction-weighted estimation, Imputation DiD and Two-Stage DiD for alternative
 staggered approaches, Local Projections DiD, Stacked DiD, Efficient DiD,
 Triple Difference, TROP, Changes-in-Changes for distributional/quantile effects, and more.
-The six scenarios above cover the most common business use cases.
+The scenarios above cover the most common business use cases.
 
 - **Want rolling-transformation approach?** → :class:`~diff_diff.LWDiD` (Lee & Wooldridge 2025, 2026)
 

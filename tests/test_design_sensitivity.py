@@ -176,8 +176,8 @@ class TestShiftIdentity:
     )
     @pytest.mark.parametrize(
         "method, M",
-        [("relative_magnitude", 1.0), ("smoothness", 0.0)],
-        ids=["rm", "sd0"],
+        [("relative_magnitude", 1.0), ("smoothness", 0.0), ("combined", 1.0)],
+        ids=["rm", "sd0", "sdrm"],
     )
     def test_injected_effect_equals_shifted_interval(self, panel, estimator, cohorts, method, M):
         # Seed 8: no draw gives a cohort a single unit, which would withhold its rows.
@@ -217,9 +217,11 @@ class TestShiftIdentity:
             assert passes
             assert row["power"] == pytest.approx(counted, abs=1e-12)
 
-    def test_relative_magnitude_rows_are_reported(self, cs_diagnosis):
+    @pytest.mark.parametrize("method", ["relative_magnitude", "combined"])
+    def test_relative_rows_are_reported(self, cs_diagnosis, method):
         """The identity test above is not vacuous: these rows pass the size rule."""
-        table = _table(HonestDiD(), cs_diagnosis, M_grid=[0.5, 1.0], effect_size=1.5)
+        honest = HonestDiD(method=method)
+        table = _table(honest, cs_diagnosis, M_grid=[0.5, 1.0], effect_size=1.5)
         assert np.all(np.isfinite(table["mde"])) and np.all(np.isfinite(table["power"]))
 
     def test_smoothness_with_positive_M(self, panel, cs):
@@ -276,7 +278,9 @@ class TestShiftIdentity:
             atol=1e-8,
         )
 
-    @pytest.mark.parametrize("method, M", [("relative_magnitude", 1.0), ("smoothness", 0.0)])
+    @pytest.mark.parametrize(
+        "method, M", [("relative_magnitude", 1.0), ("smoothness", 0.0), ("combined", 1.0)]
+    )
     def test_effect_that_differs_by_event_time(self, panel, cs, cs_diagnosis, method, M):
         """``effect_size`` is the value of ``l_vec' tau``, whatever the profile."""
         effects = {0: 0.4, 1: 1.3, 2: -0.2}
@@ -307,7 +311,7 @@ class TestShiftIdentity:
                 atol=1e-8,
             )
 
-    def test_linear_trend_does_not_move_the_smoothness_interval(self, panel, cs):
+    def test_linear_trend_does_not_move_second_difference_intervals(self, panel, cs):
         """Backs the docstring: a linear trend difference leaves it unchanged."""
         generator = design_module._make_placebo_generator(panel, "y", "id", "t", 10, [6], True)
         fit_kwargs = design_module._fit_kwargs(cs, "y", "id", "t", {})
@@ -322,9 +326,8 @@ class TestShiftIdentity:
                 containers.append(
                     design_module._clone(cs).fit(data, **fit_kwargs).aggregate("event_study")
                 )
-        honest = HonestDiD(method="smoothness")
-        for M in (0.0, 0.05):
-            both = _intervals(honest, containers, M)
+        for method, M in (("smoothness", 0.0), ("smoothness", 0.05), ("combined", 1.0)):
+            both = _intervals(HonestDiD(method=method), containers, M)
             np.testing.assert_allclose(both[1], both[0], rtol=0, atol=1e-6)
         # The relative-magnitudes interval does move: the trend enters its bound.
         both = _intervals(HonestDiD(), containers, 1.0)
@@ -703,13 +706,6 @@ class TestRefusals:
         for results in (fitted_cs, fitted_cs.aggregate("event_study")):
             with pytest.raises(TypeError, match="use sensitivity_analysis"):
                 HonestDiD().power_by_M(results, progress=False)
-
-    def test_combined_is_refused(self, cs_diagnosis):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            honest = HonestDiD(method="combined")
-        with pytest.raises(ValueError, match="does not plan method='combined'"):
-            honest.power_by_M(cs_diagnosis, progress=False)
 
     def test_diagnosis_without_the_keyword(self, panel, cs):
         diagnosis = _diagnose(panel, [cs], n_simulations=20, event_study=False)

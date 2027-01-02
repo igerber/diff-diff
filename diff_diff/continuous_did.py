@@ -64,6 +64,7 @@ from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _replicate_center,
+    _replicate_scale_of_weights,
     _replicate_term_factors,
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
@@ -133,6 +134,23 @@ _MIN_ERROR_DF = 20.0
 _MIN_BETWEEN_DF = 10.0
 # Replicate columns compared per block by the replicate-cluster check.
 _REP_CHECK_BLOCK = 16
+
+
+def _resolve_design(survey_design: Any, data: pd.DataFrame) -> Tuple[Any, Any, str, Any]:
+    """``_resolve_survey_for_fit``, with stored rows as the PSUs of strata and FPC designs.
+
+    Frequency weights without a named PSU make each copy of a unit a PSU. The jackknife
+    of designs with strata or an FPC does not count copies yet (#1479), so for these
+    designs no part of the variance does.
+    """
+    resolved, weights, weight_type, metadata = _resolve_survey_for_fit(
+        survey_design, data, "analytical"
+    )
+    if resolved is not None and resolved.psu_copies is not None:
+        if resolved.strata is not None or resolved.fpc is not None:
+            # The metadata are computed from the unit-level design further on.
+            resolved = dataclasses.replace(resolved, psu_copies=None)
+    return resolved, weights, weight_type, metadata
 
 
 def _native(v: Any) -> Any:
@@ -437,33 +455,6 @@ class _DesignRoot:
             self._codes = np.full(len(d.weights), -1, dtype=np.int64)
             self._codes[pos] = codes
         return self._codes
-
-
-def _replicate_scale_of_weights(unit_resolved: "ResolvedSurveyDesign") -> float:
-    """The replicates' average total weight relative to the full weights' total.
-
-    1 for JK1, JKn and balanced BRR weights on the scale of the full weights, and exactly
-    1 when the ratio is 1 up to rounding. Only replicates that enter the variance count.
-    Totals, not the units' ratios: a unit of tiny full weight can have a huge one.
-    REGISTRY ContinuousDiD Note #21.
-    """
-    d = unit_resolved
-    rep = d.replicate_weights
-    assert rep is not None
-    use = _DesignRoot(d)._contributing()
-    w = d.weights
-    top = float(np.max(w))
-    if not use.any() or not top > 0:
-        return 1.0
-    size = float(np.max(rep[:, use]))
-    of_unit = (w > 0).astype(float) if d.combined_weights else w / top
-    # Per column first: a column that does not count may be on any scale.
-    totals = np.array([of_unit @ (rep[:, j] / size) for j in np.flatnonzero(use)])
-    ratio = float(np.mean(totals) / np.sum(w / top))
-    scale = ratio * (size / top if d.combined_weights else size)
-    if not (np.isfinite(scale) and scale > 0) or abs(scale - 1.0) <= 1e-12:
-        return 1.0
-    return scale
 
 
 def _group_sums(codes: np.ndarray, X: np.ndarray, n_groups: int) -> np.ndarray:
@@ -2759,8 +2750,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_design=survey_design,
         )
 
-        resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
-            _resolve_survey_for_fit(survey_design, data, "analytical")
+        resolved_survey, survey_weights, survey_weight_type, survey_metadata = _resolve_design(
+            survey_design, data
         )
 
         # Validate within-unit constancy for panel survey designs
@@ -3106,8 +3097,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             _kept_row_mask = data[unit].isin(set(df[unit].unique())).to_numpy()
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                resolved_kept, survey_weights, _, _ = _resolve_survey_for_fit(
-                    survey_design, data[_kept_row_mask], "analytical"
+                resolved_kept, survey_weights, _, _ = _resolve_design(
+                    survey_design, data[_kept_row_mask]
                 )
             if resolved_kept is not None and resolved_kept.uses_replicate_variance:
                 # Replicate designs: the retained-row design is already the
@@ -6905,20 +6896,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             assert pre_unit_resolved is not None
             unit_resolved = pre_unit_resolved
 
-        # Generate bootstrap weights — PSU-level when survey design is present
-        _use_survey_bootstrap = unit_resolved is not None and (
-            unit_resolved.strata is not None
-            or unit_resolved.psu is not None
-            or unit_resolved.fpc is not None
-        )
-
-        if _use_survey_bootstrap:
+        # Generate bootstrap weights: centered PSU-level ones under every survey
+        # design, as in its analytical variance (with weights only each unit is
+        # its own PSU), raw unit-level ones otherwise.
+        if unit_resolved is not None:
             from diff_diff.bootstrap_utils import (
                 generate_survey_multiplier_weights_batch,
             )
 
-            # The survey bootstrap branch always has a resolved design.
-            assert unit_resolved is not None
             psu_weights, psu_ids = generate_survey_multiplier_weights_batch(
                 self.n_bootstrap, unit_resolved, self.bootstrap_weights, rng
             )
@@ -6928,9 +6913,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 unit_to_psu_col = np.array(
                     [psu_id_to_col[int(unit_resolved.psu[i])] for i in range(n_units)]
                 )
+                all_weights = psu_weights[:, unit_to_psu_col]
             else:
-                unit_to_psu_col = np.arange(n_units)
-            all_weights = psu_weights[:, unit_to_psu_col]
+                all_weights = psu_weights[:, :n_units]  # a view: one column per unit
         else:
             all_weights = generate_bootstrap_weights_batch(
                 self.n_bootstrap, n_units, self.bootstrap_weights, rng

@@ -70,6 +70,7 @@ def _get_critical_value(alpha: float, df: Optional[float] = None) -> float:
     ``1 - alpha / 2`` loses digits as ``alpha`` shrinks and rounds to 1 from about
     1e-16, so a very small ``alpha`` uses the upper tail directly.
     """
+    alpha = float(alpha)  # a float16 or float32 would round 1 - alpha / 2
     key = (alpha, df)
     if key not in _critical_value_cache:
         dist, args = (stats.norm, ()) if df is None else (stats.t, (df,))
