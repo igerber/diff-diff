@@ -377,6 +377,15 @@ class DiDResults(BaseResults):
         return _get_significance_stars(self.p_value)
 
 
+def _p_value_heading(*, percentile_bootstrap: bool) -> str:
+    """Summary-table heading of the p-value column.
+
+    A percentile bootstrap p-value is a share of the draws and does not come from the t-statistic
+    printed next to it, so its heading must not say ``P>|t|``.
+    """
+    return "Boot. p" if percentile_bootstrap else "P>|t|"
+
+
 def _get_significance_stars(p_value: float) -> str:
     """Return significance stars based on p-value.
 

@@ -22,7 +22,11 @@ from diff_diff.continuous_did_aggregation import (
     _ContinuousDiDAggregationMixin,
     _DoseRoundingScreen,
 )
-from diff_diff.results import _format_survey_block, _get_significance_stars
+from diff_diff.results import (
+    _format_survey_block,
+    _get_significance_stars,
+    _p_value_heading,
+)
 from diff_diff.results_base import (
     _SUMMARY_ALPHA_MESSAGE,
     BaseResults,
@@ -268,6 +272,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
         """
         alpha = _require_fit_alpha(alpha, self.alpha, message=_SUMMARY_ALPHA_MESSAGE)
         conf_level = _coverage_pct(alpha)
+        p_heading = _p_value_heading(percentile_bootstrap=self.n_bootstrap > 0)
         w = 85
 
         lines = [
@@ -313,7 +318,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
                 "Overall Summary Parameters".center(w),
                 "-" * w,
                 f"{'Parameter':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                f"{'t-stat':>10} {'P>|t|':>10} {'Sig.':>6}",
+                f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
                 "-" * w,
             ]
         )
@@ -386,7 +391,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
                     "Event Study (Dynamic) Effects (Binarized ATT)".center(w),
                     "-" * w,
                     f"{'Rel. Period':<15} {'Estimate':>12} {'Std. Err.':>12} "
-                    f"{'t-stat':>10} {'P>|t|':>10} {'Sig.':>6}",
+                    f"{'t-stat':>10} {p_heading:>10} {'Sig.':>6}",
                     "-" * w,
                 ]
             )
