@@ -999,7 +999,9 @@ class TestEdgeCases:
         y, cohorts = _panel(((0, 30), (4, 12), (6, 12)))
         y[:, 2] = y[:, 1]
         df = _frame(y, cohorts, c=np.arange(54) // 2)
-        tiny, ridged = (_fit(df, cluster=cluster, omega_ridge=r) for r in (1e-20, 1e-6))
+        # 1e-14 leaves Omega* ill-conditioned (not "regular" in LeaveOutScores.eif). Below the
+        # rounding of Omega* the estimate itself depends on the platform: not tested.
+        tiny, ridged = (_fit(df, cluster=cluster, omega_ridge=r) for r in (1e-14, 1e-6))
         assert tiny.se == pytest.approx(ridged.se, rel=1e-3)
 
     def test_moments_equal_but_for_one_unit(self):
