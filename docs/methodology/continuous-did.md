@@ -473,7 +473,7 @@ how much of the design variance the residuals leave out. The errors are pooled o
 or over treated and control units together when the treated ones have too few degrees of freedom. The part also
 covers units the regression fits exactly; when nothing estimates their error variance, the inference of
 ATT(d), ACRT(d) and ACRT^{glob} is NaN. Under frequency weights without a named PSU every copy of a unit is a
-sampling unit and a residual, as in the same data written out. In simulations the 95% interval of ATT(d) at the largest dose covers
+sampling unit and a residual, as in the same data written out, except that a lone stored control adds none. In simulations the 95% interval of ATT(d) at the largest dose covers
 the true value in 93-96% of samples, against 52-76% before. The part assumes the same error variance at all
 doses, so intervals at the highest doses are still too narrow when the noise is larger there. When
 nothing in the data estimates the shared shock (as many treated PSUs as basis functions, one dose each, and all
