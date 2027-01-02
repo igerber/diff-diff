@@ -10,7 +10,7 @@ All functions are pure (no state), operating on pre-pivoted numpy arrays.
 """
 
 import warnings
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -104,6 +104,29 @@ def enumerate_valid_triples(
             pairs.append((gp, t_pre))
 
     return pairs
+
+
+def covariance_weights(
+    unit_weights: np.ndarray, masks: Iterable[np.ndarray], weight_type: str
+) -> np.ndarray:
+    """Unit weights on the scale that the divisor ``sum(w) - 1`` of the covariances needs.
+
+    Frequency weights count observations and stay as they are. Probability and analytic
+    weights have no scale of their own: within each group of ``masks`` they are rescaled to
+    sum to the effective size ``sum(w)^2 / sum(w^2)``. The covariance is then the one with
+    the divisor ``1 - sum(wn^2)``, ``wn = w / sum(w)``, for any unit of the weights, and the
+    unweighted one when the weights of the group are equal.
+    """
+    if weight_type == "fweight":
+        return unit_weights
+    scaled = np.array(unit_weights, dtype=np.float64)
+    for mask in masks:
+        w = scaled[mask]
+        top = float(np.max(w, initial=0.0))
+        if top > 0:
+            w = w / top
+            scaled[mask] = w * (float(np.sum(w)) / float(np.sum(w**2)))
+    return scaled
 
 
 def _sample_cov(
