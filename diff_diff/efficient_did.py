@@ -1075,7 +1075,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         estimated_weights: Optional[EstimatedWeights] = None
         leave_out: Optional[LeaveOutScores] = None
         if self.pt_assumption == "all":
-            blocks, replicates = sampling_blocks(
+            blocks, moved = sampling_blocks(
                 n_units, unit_cluster_indices, self._unit_resolved_survey
             )
             estimated_weights = EstimatedWeights(
@@ -1083,7 +1083,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 cohorts=unit_cohorts,
                 blocks=blocks,
                 design=self._unit_resolved_survey,
-                replicates=replicates,
+                moved=moved,
             )
             if not use_covariates:
                 leave_out = LeaveOutScores(
@@ -1790,10 +1790,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             if reported:
                 counted, design = unit_level_weights, self._unit_resolved_survey
                 if design is not None:  # only the PSUs that the variance uses, as for lone units
-                    replicates = estimated_weights.replicates
-                    in_variance = (
-                        variance_status(design) == SAMPLED if replicates is None else replicates[1]
-                    )
+                    moved = estimated_weights.moved
+                    in_variance = variance_status(design) == SAMPLED if moved is None else moved
                     counted = np.where(in_variance, design.weights, 0.0)
                 _warn_few_units(
                     sorted(reported | compared),

@@ -554,6 +554,54 @@ class TestSamplingBlocks:
         assert added.df_inference == pytest.approx(without.df_inference, rel=1e-8)
         assert added.p_value == pytest.approx(without.p_value, rel=1e-8)
 
+    def test_jkn_strata_of_calibrated_replicates(self):
+        """Strata of 3 and 20 PSUs. One deletion has scale zero, and one replicate of the other
+        stratum is 10% smaller throughout: neither moves a PSU to the other stratum."""
+        y, cohorts = _panel(((0, 23), (4, 23)))
+        psu = np.arange(46) % 23
+        stratum = (psu >= 3).astype(int)
+        y = y * np.where(stratum == 0, 20.0, 1.0)[:, None]
+        sizes = np.array([3, 20])
+        of_column = np.repeat([0, 1], sizes)
+        n_h = sizes[of_column]
+        same = stratum[:, None] == of_column
+        replicates = np.where(same, (psu[:, None] != np.arange(23)) * n_h / (n_h - 1.0), 1.0)
+        replicates[:, 10] *= 0.9
+        scales = (n_h - 1) / n_h * (np.arange(23) != 0)
+        names = [f"r{k}" for k in range(23)]
+        design = SurveyDesign(
+            weights="w",
+            replicate_weights=names,
+            replicate_method="JKn",
+            replicate_strata=list(of_column),
+            replicate_rscales=list(scales),
+        )
+        df = _frame(y, cohorts, w=np.ones(46), **dict(zip(names, replicates.T)))
+        res = _fit(df, survey_design=design)
+        kit = res._aggregation_kit.bookkeeping["estimated_weights"]
+        one_cohort = dataclasses.replace(kit, cohorts=np.zeros(46))
+        psi = res.influence_functions[4, 5]
+        used = scales > 0  # the scale of the weights averages over these
+        estimates = (replicates / replicates[:, used].sum(axis=0).mean() * 46).T @ psi
+        shift = estimates - estimates[used].mean()  # mse=False, the default
+        terms = np.bincount(of_column, scales * shift**2)
+        by_hand = terms.sum() ** 2 / np.sum(terms**2 / np.array([1, 19]))
+        assert one_cohort.df(psi, [(4, 5)], np.inf) == pytest.approx(by_hand, rel=1e-8)
+
+    def test_scores_near_the_end_of_the_range(self):
+        """Weights times outcomes: the squares of their product overflow. Frequencies as large
+        as 1e8 already make the divisor of the covariances the sum of the weights."""
+        y, cohorts = _panel(((0, 40), (4, 4)))
+        df = _frame(1e55 * y, cohorts, f=np.full(44, 1e110), p=np.arange(44))
+        design = SurveyDesign(weights="f", weight_type="fweight", psu="p")
+        small = SurveyDesign(weights="g", weight_type="fweight", psu="p")
+        a, b = (_fit(df.assign(g=1e8), survey_design=d) for d in (design, small))
+        for cell, row in b.group_time_effects.items():
+            assert a.group_time_effects[cell]["df_used"] == pytest.approx(row["df_used"], rel=1e-6)
+        for level in ("group", "event_study"):
+            x, z = (r.aggregate(level).to_dataframe()["df"] for r in (a, b))
+            np.testing.assert_allclose(x, z, rtol=1e-6)
+
     @pytest.mark.parametrize("rho", [0.5, 0.9, 0.9999])
     @pytest.mark.parametrize("factor", [0.75, 0.0])
     def test_fay_replicate_on_another_scale_keeps_the_psus(self, factor, rho):
@@ -612,7 +660,7 @@ class TestSamplingBlocks:
         psi = res.influence_functions[4, 5]
         changed = np.where(np.arange(60) >= 44, 5.0 * psi, psi)
         df_of = res.group_time_effects[4, 5]["df_used"]
-        assert not weights.replicates[1][44:].any() and weights.replicates[1][:44].all()
+        assert np.array_equal(weights.moved, np.arange(60) < 44)
         assert weights.df(changed, [(4, 5)], np.inf) == pytest.approx(df_of, rel=1e-10)
 
     @pytest.mark.parametrize("fpc, scale", [(False, 1.0), (True, 1.0), (False, 0.9)])
@@ -660,8 +708,8 @@ class TestSamplingBlocks:
         assert len(np.unique(blocks)) == 8
 
     def test_units_by_default(self):
-        blocks, replicates = sampling_blocks(4, None, None)
-        assert np.array_equal(blocks, np.arange(4)) and replicates is None
+        blocks, moved = sampling_blocks(4, None, None)
+        assert np.array_equal(blocks, np.arange(4)) and moved is None
 
     def test_fpc_scales_the_same_scores(self):
         y, cohorts = _panel()
