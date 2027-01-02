@@ -38,6 +38,7 @@ from diff_diff._lone_clusters import ImputedSides
 from diff_diff._treated_support import EventSupport, support_from_rows, variance_use
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
 from diff_diff.utils import (
+    _covariates_net_of_effects,
     _identified_fe_levels,
     _iterative_fe_solve,
     _linked_through_untreated,
@@ -1369,6 +1370,10 @@ class _TwoStageAggregationMixin:
         linked rows keep the same fitted value. The two index dicts number all levels
         and do not locate a column.
 
+        The covariates enter net of the unit and period effects of those rows and scaled
+        (``_covariates_net_of_effects``), so that their level does not hide their variation in
+        the normal matrix. Linked rows keep the same fitted value here too.
+
         X_10 is identical to X_1 except that rows for treated observations are zeroed out.
 
         Returns
@@ -1393,6 +1398,21 @@ class _TwoStageAggregationMixin:
         # [intercept, unit_1..unit_{U-1}, time_1..time_{T-1}] — the intercept (col 0)
         # makes the column space span the constant / grand mean (see docstring).
         n_fe_cols = 1 + (n_units - 1) + (n_times - 1)
+
+        edge = omega_0 if weights is None else omega_0 & (weights > 0)
+        unit_codes = pd.Index(all_units).get_indexer(unit_vals)
+        time_codes = pd.Index(all_times).get_indexer(time_vals)
+        if n_cov > 0:
+            cov_net = _covariates_net_of_effects(
+                df[covariates].to_numpy(),
+                unit_codes,
+                time_codes,
+                n_units,
+                n_times,
+                edge,
+                weights,
+                method_name="TwoStageDiD variance: fixed effects of the covariates",
+            )
 
         def _build_rows(mask=None):
             """Build sparse matrix for given observation mask."""
@@ -1427,7 +1447,7 @@ class _TwoStageAggregationMixin:
             A_fe = sparse.csr_matrix((data, (rows, cols)), shape=(n, n_fe_cols))
 
             if n_cov > 0:
-                cov_data = df[covariates].values.copy()
+                cov_data = cov_net.copy()
                 if mask is not None:
                     cov_data[~mask] = 0.0
                 A_cov = sparse.csr_matrix(cov_data)
@@ -1440,12 +1460,8 @@ class _TwoStageAggregationMixin:
         X_1 = _build_rows(mask=None)
         X_10 = _build_rows(mask=omega_0)
 
-        edge = omega_0 if weights is None else omega_0 & (weights > 0)
         keep_units, keep_times = _identified_fe_levels(
-            pd.Index(all_units).get_indexer(unit_vals[edge]),
-            pd.Index(all_times).get_indexer(time_vals[edge]),
-            n_units,
-            n_times,
+            unit_codes[edge], time_codes[edge], n_units, n_times
         )
         keep = np.concatenate([keep_units, keep_times[1:], np.ones(n_cov, dtype=bool)])
         if not keep.all():

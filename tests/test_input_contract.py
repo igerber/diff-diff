@@ -5135,7 +5135,6 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # Any estimate or statistic, but no count, label or setting of the fit.
 _ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
-_ABSORBED_SE = "#1391"
 _CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
 _ROUNDED = "9.223372036854776e+18"  # 2**63 as a float
 _BM = ("SunAbraham-default+cov-hc2_bm", "TwoWayFixedEffects-unbalanced+cov-hc2_bm")
@@ -5158,8 +5157,6 @@ KNOWN_FAILURES = {
     },
     **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
     **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
-    ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
-    ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     **{
         (path, "plus-1e7"): ("IC-27", _ANY, "Could not estimate any group-time")
         for path in ("DMLDiD-default+cov", "DMLDiD-bad_control")

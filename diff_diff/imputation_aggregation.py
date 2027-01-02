@@ -41,6 +41,7 @@ from diff_diff.linalg import _LSTSQ_CUTOFF, solve_ols
 from diff_diff.utils import (
     ROUNDING_SE_RTOL,
     RoundingScreen,
+    _covariates_net_of_effects,
     _FixedEffectSystem,
     _identified_fe_levels,
     _iterative_fe_solve,
@@ -866,11 +867,40 @@ class _ImputationAggregationMixin:
         # unit dummy too -- with no intercept column -- would omit the baseline
         # level dimension and project onto a space one rank short of the true
         # two-way-FE span, biasing the imputation weights (and hence the SE).
-        # Columns the untreated rows do not identify are removed below.
+        # Columns the untreated rows do not identify are removed below. The
+        # covariates enter net of both effects, which changes no fitted value.
         n_fe_cols = n_units + (n_times - 1)
 
-        def _build_A_sparse(df_sub, unit_vals, time_vals):
-            n = len(df_sub)
+        # Keep the columns the positive-weight untreated rows identify, so the
+        # fixed-effect part of A_0'[W]A_0 has full rank. This leaves the column
+        # space of A_0 and the rows of linked treated cells unchanged; the other
+        # treated cells have a NaN effect and zero weight.
+        n_0 = len(df_0)
+        edge = np.ones(n_0, dtype=bool) if survey_weights_0 is None else survey_weights_0 > 0
+        unit_codes = pd.Index(all_units).get_indexer(np.concatenate([units_0, units_1]))
+        time_codes = pd.Index(all_times).get_indexer(np.concatenate([times_0, times_1]))
+        keep_units, keep_times = _identified_fe_levels(
+            unit_codes[:n_0][edge], time_codes[:n_0][edge], n_units, n_times
+        )
+
+        if n_cov > 0:
+            no_weight = np.zeros(len(df_1))
+            X_cov = _covariates_net_of_effects(
+                np.concatenate([df_0[covariates].to_numpy(), df_1[covariates].to_numpy()]),
+                unit_codes,
+                time_codes,
+                n_units,
+                n_times,
+                np.concatenate([edge, no_weight > 0]),
+                None if survey_weights_0 is None else np.concatenate([survey_weights_0, no_weight]),
+                method_name="ImputationDiD variance: fixed effects of the covariates",
+            )
+            cov_0, cov_1 = X_cov[:n_0], X_cov[n_0:]
+        else:
+            cov_0 = cov_1 = None
+
+        def _build_A_sparse(cov, unit_vals, time_vals):
+            n = len(unit_vals)
 
             # Unit dummies, none dropped (together they span the intercept).
             u_indices = np.array([unit_to_idx[u] for u in unit_vals])
@@ -890,28 +920,17 @@ class _ImputationAggregationMixin:
             A_fe = sparse.csr_matrix((data, (rows, cols)), shape=(n, n_fe_cols))
 
             # Covariates (dense, typically few columns)
-            if n_cov > 0:
-                A_cov = sparse.csr_matrix(df_sub[covariates].values)
+            if cov is not None:
+                A_cov = sparse.csr_matrix(cov)
                 A = sparse.hstack([A_fe, A_cov], format="csr")
             else:
                 A = A_fe
 
             return A
 
-        A_0 = _build_A_sparse(df_0, units_0, times_0)
-        A_1 = _build_A_sparse(df_1, units_1, times_1)
+        A_0 = _build_A_sparse(cov_0, units_0, times_0)
+        A_1 = _build_A_sparse(cov_1, units_1, times_1)
 
-        # Keep the columns the positive-weight untreated rows identify, so the
-        # fixed-effect part of A_0'[W]A_0 has full rank. This leaves the column
-        # space of A_0 and the rows of linked treated cells unchanged; the other
-        # treated cells have a NaN effect and zero weight.
-        edge = np.ones(len(df_0), dtype=bool) if survey_weights_0 is None else survey_weights_0 > 0
-        keep_units, keep_times = _identified_fe_levels(
-            pd.Index(all_units).get_indexer(units_0[edge]),
-            pd.Index(all_times).get_indexer(times_0[edge]),
-            n_units,
-            n_times,
-        )
         keep = np.concatenate([keep_units, keep_times[1:], np.ones(n_cov, dtype=bool)])
         if not keep.all():
             A_0 = A_0[:, np.flatnonzero(keep)]
