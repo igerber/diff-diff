@@ -3633,10 +3633,23 @@ class TestSimulateMDEConvergence:
         )
         assert 0.0100 < result.mde < 0.0115  # 0.0125 (power 0.95) with a width relative to sigma
 
-    def test_target_near_one_does_not_stop_at_full_power(self):
-        """A power of 1.00 is within tol of 0.99, also for effects far above the minimum."""
+    @pytest.mark.parametrize(
+        "seed, effect_range, largest", [(3, None, 1.35), (9, (0.0, 1.5), 1.3125)]
+    )
+    def test_power_close_to_the_target_does_not_stop_a_wide_search(
+        self, seed, effect_range, largest
+    ):
+        """Power 0.99 to 1.00 is close to 0.99, also for effects far above the minimum."""
         result = simulate_mde(
-            DifferenceInDifferences(), n_units=100, power=0.99, seed=3, progress=False
+            DifferenceInDifferences(),
+            n_units=100,
+            power=0.99,
+            effect_range=effect_range,
+            seed=seed,
+            progress=False,
         )
-        assert 0.99 <= result.power_at_mde
-        assert result.mde < 1.45  # 2.0 when any power within tol stops the search
+        assert result.power_at_mde >= 0.99
+        assert result.mde <= largest  # 2.0 and 1.5 when the power can stop the search
+        tested = [step["effect_size"] for step in result.search_path]
+        below = max(effect for effect in tested if effect < result.mde)
+        assert result.mde - below < 0.02 * result.mde
